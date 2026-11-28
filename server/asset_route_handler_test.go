@@ -186,13 +186,7 @@ func TestServeResolvedMediaAssetFromLocalCloudStoreKey(t *testing.T) {
 	rootDir := t.TempDir()
 	localSyncDir := t.TempDir()
 	keyName := filepath.Join("assets", "media")
-	fileName := "sample.bin"
-	contents := []byte("0123456789")
-	filePath := filepath.Join(rootDir, keyName, fileName)
-	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filePath, contents, 0644); err != nil {
+	if err := os.MkdirAll(filepath.Join(rootDir, keyName), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -206,8 +200,15 @@ func TestServeResolvedMediaAssetFromLocalCloudStoreKey(t *testing.T) {
 		},
 	}
 
-	for _, fileType := range []string{"audio/wav", "video/mp4"} {
-		t.Run(fileType, func(t *testing.T) {
+	for _, media := range []struct{ content, mediaType string }{
+		{"RIFF1234WAVE0123456789", "audio/wav"},
+		{"\x00\x00\x00\x18ftypmp41\x00\x00\x00\x00mp41isom", "video/mp4"},
+	} {
+		t.Run(media.mediaType, func(t *testing.T) {
+			fileName := strings.ReplaceAll(media.mediaType, "/", "-") + ".bin"
+			if err := os.WriteFile(filepath.Join(rootDir, keyName, fileName), []byte(media.content), 0644); err != nil {
+				t.Fatal(err)
+			}
 			file, err := assetCache.GetFileByName(fileName)
 			if err != nil {
 				t.Fatalf("GetFileByName: %v", err)
@@ -224,16 +225,19 @@ func TestServeResolvedMediaAssetFromLocalCloudStoreKey(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(response)
 			ctx.Request = request
 
-			serveResolvedMediaAsset(ctx, fileName, fileType, file, fileInfo)
+			serveResolvedMediaAsset(ctx, fileName, file, fileInfo)
 
 			if response.Code != http.StatusPartialContent {
 				t.Fatalf("status = %d, want %d", response.Code, http.StatusPartialContent)
 			}
-			if got, want := response.Body.String(), "2345"; got != want {
+			if got, want := response.Body.String(), media.content[2:6]; got != want {
 				t.Fatalf("body = %q, want %q", got, want)
 			}
-			if got := response.Header().Get("Content-Type"); got != fileType {
-				t.Fatalf("Content-Type = %q, want %q", got, fileType)
+			if response.Header().Get("Content-Security-Policy") != "sandbox allow-same-origin; default-src 'none'; media-src 'self'" || response.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("missing passive media protections: %v", response.Header())
+			}
+			if got := response.Header().Get("Content-Type"); got != media.mediaType {
+				t.Fatalf("Content-Type = %q, want %q", got, media.mediaType)
 			}
 		})
 	}

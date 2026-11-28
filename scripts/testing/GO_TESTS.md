@@ -57,6 +57,23 @@ For a focused run while developing:
 DAPTIN_REAL_E2E=1 go test -count=1 -run '^TestExampleRealE2E$' ./cmd/daptin
 ```
 
+## Asset browser acceptance
+
+`TestAssetPassiveDeliveryRealE2E` covers private uploads, SVG rejection, MIME
+spoofing defenses, cached responses, cookie/query identity and revocation.
+For its Chromium subtest, install Playwright and Google Chrome, then set
+`DAPTIN_E2E_PLAYWRIGHT_MODULE` to the absolute path of the Playwright package:
+
+```bash
+DAPTIN_REAL_E2E=1 DAPTIN_E2E_BINARY=/path/to/candidate \
+DAPTIN_E2E_PLAYWRIGHT_MODULE=/path/to/node_modules/playwright \
+go test ./cmd/daptin -run '^TestAssetPassiveDeliveryRealE2E$' -count=1 -v
+```
+
+The browser uses a temporary profile and the fixture's administrator cookie.
+It verifies that the attacker-token URL downloads without executing script or
+requesting `/_config`, and that PNG and WAV previews still load.
+
 ## Document processing acceptance
 
 `TestDocumentActionsRealE2E` runs the published document schema on an empty

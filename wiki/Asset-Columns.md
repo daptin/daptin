@@ -34,6 +34,30 @@ upload does not inspect the stored object to confirm its format.
 Inline binary values have no file metadata and keep their existing behavior;
 these checks apply to file-object arrays and direct uploads.
 
+## Safe Asset Responses
+
+`GET /asset/{table}/{reference_id}/{column}` uses bounded content inspection to
+choose a response type. PNG, JPEG, GIF, WebP, AIFF, MPEG audio, MIDI, Ogg,
+WAV, AVI, MP4, and WebM can render inline. Other files, including SVG, HTML,
+XML, JavaScript, and PDF, download as `application/octet-stream`. An uploaded
+filename or declared MIME type cannot enable inline rendering. This policy
+also applies to files uploaded before an upgrade and to cached responses.
+
+Asset responses include `X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: sandbox; default-src 'none'`. Byte-detected audio and
+video use `sandbox allow-same-origin; default-src 'none'; media-src 'self'` so
+native players can load authenticated streams; scripts remain disabled.
+Markdown previews remain escaped HTML under the strict sandbox. Image
+processing continues to return server-encoded raster images.
+
+SVG filenames and MIME declarations are rejected in `image` columns with
+HTTP 400. Use a general `file` column when an SVG must be stored and downloaded.
+
+Asset GET requests retain normal Daptin authentication through the bearer
+header, `token` query parameter, or session cookie, in that order. Table and
+row permissions still govern access. Query-token links cannot enable active
+content rendering; the response policy applies independently of authentication.
+
 ## Defining Asset Columns
 
 ```yaml

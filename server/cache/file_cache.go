@@ -216,28 +216,6 @@ func GetMimeType(filename string) string {
 	}
 }
 
-// ShouldBeDownloaded determines if the file should be served as a download
-func ShouldBeDownloaded(mimeType string, filename string) bool {
-	// Common download types
-	if strings.HasPrefix(mimeType, "application/") &&
-		mimeType != "application/javascript" &&
-		mimeType != "application/json" &&
-		mimeType != "application/xml" {
-		return true
-	}
-
-	// Add specific extensions that should always be downloads
-	downloadExtensions := []string{".zip", ".rar", ".7z", ".tar", ".gz", ".exe", ".msi", ".dmg", ".apk"}
-	ext := strings.ToLower(filepath.Ext(filename))
-	for _, downloadExt := range downloadExtensions {
-		if ext == downloadExt {
-			return true
-		}
-	}
-
-	return false
-}
-
 // FileStat stores file information for validation
 type FileStat struct {
 	ModTime time.Time

@@ -14,6 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
 	"html"
+	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,6 +26,7 @@ import (
 
 func AssetRouteHandler(cruds map[string]*resource.DbResource) func(c *gin.Context) {
 	return func(c *gin.Context) {
+		setAssetSecurityHeaders(c)
 		typeName := c.Param("typename")
 		resourceUuid := c.Param("resource_id")
 		columnNameWithExt := c.Param("columnname")
@@ -34,7 +37,7 @@ func AssetRouteHandler(cruds map[string]*resource.DbResource) func(c *gin.Contex
 		}
 
 		// Generate a cache key for this request
-		cacheKey := fmt.Sprintf("%s:%s:%s:%s:%s",
+		cacheKey := fmt.Sprintf("passive-v1:%s:%s:%s:%s:%s",
 			typeName,
 			resourceUuid,
 			columnNameWithoutExt,
@@ -91,7 +94,11 @@ func AssetRouteHandler(cruds map[string]*resource.DbResource) func(c *gin.Contex
 						c.AbortWithStatus(http.StatusNotFound)
 						return
 					}
-					serveCachedAsset(c, cachedFile)
+					if colInfo.ColumnType == "markdown" {
+						serveCachedAssetResponse(c, cachedFile, "text/html; charset=utf-8", false)
+					} else {
+						serveCachedAsset(c, cachedFile)
+					}
 					return
 				}
 			}
@@ -145,7 +152,7 @@ func AssetRouteHandler(cruds map[string]*resource.DbResource) func(c *gin.Contex
 				fileCache.Set(cacheKey, cachedMarkdown)
 			}
 
-			serveCachedAsset(c, cachedMarkdown)
+			serveCachedAssetResponse(c, cachedMarkdown, "text/html; charset=utf-8", false)
 			return
 		}
 
@@ -186,7 +193,7 @@ func AssetRouteHandler(cruds map[string]*resource.DbResource) func(c *gin.Contex
 		nameByQuery := c.Query("file")
 
 		// Logic to find the right file based on index or name
-		fileNameToServe, fileType := GetFileToServe(indexByQueryInt, colDataMapArray, nameByQuery)
+		fileNameToServe, _ := GetFileToServe(indexByQueryInt, colDataMapArray, nameByQuery)
 
 		if fileNameToServe == "" {
 			c.AbortWithStatus(http.StatusNotFound)
@@ -208,6 +215,8 @@ func AssetRouteHandler(cruds map[string]*resource.DbResource) func(c *gin.Contex
 		}
 		defer assetFileByName.Close() // Close the file after stat
 
+		fileType, isDownload, compressible := assetFileDeliveryType(assetFileByName)
+
 		// Check if it's an image that needs processing
 		if isImage := strings.HasPrefix(fileType, "image/"); isImage && c.Query("processImage") == "true" {
 			HandleImageProcessing(c, assetFileByName)
@@ -216,11 +225,11 @@ func AssetRouteHandler(cruds map[string]*resource.DbResource) func(c *gin.Contex
 
 		// Check if it's a video or audio file that should be streamed
 		isVideo := strings.HasPrefix(fileType, "video/")
-		isAudio := strings.HasPrefix(fileType, "audio/")
+		isAudio := strings.HasPrefix(fileType, "audio/") || fileType == "application/ogg"
 		if isVideo || isAudio {
 			// Serve the handle returned by GetFileByName. It may point beneath a
 			// cloud-store key or may have just been downloaded into the cache.
-			serveResolvedMediaAsset(c, fileNameToServe, fileType, assetFileByName, fileInfo)
+			serveResolvedMediaAsset(c, fileNameToServe, assetFileByName, fileInfo)
 			return
 		}
 
@@ -229,18 +238,7 @@ func AssetRouteHandler(cruds map[string]*resource.DbResource) func(c *gin.Contex
 			return
 		}
 
-		// Determine if this should be a download
-		isDownload := cache.ShouldBeDownloaded(fileType, fileNameToServe)
-
-		// Set response headers for all cases
-		c.Header("Content-Type", fileType)
-
-		// For downloads, add content disposition
-		if isDownload {
-			c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%v\"", fileNameToServe))
-		} else {
-			c.Header("Content-Disposition", fmt.Sprintf("inline; filename=\"%v\"", fileNameToServe))
-		}
+		setAssetDeliveryHeaders(c, fileType, fileNameToServe, isDownload)
 
 		// Calculate expiry time
 		expiryTime := cache.CalculateExpiry(fileType, filePath)
@@ -278,7 +276,7 @@ func AssetRouteHandler(cruds map[string]*resource.DbResource) func(c *gin.Contex
 			}
 
 			// Pre-compress text files for better performance
-			needsCompression := cache.ShouldCompress(fileType) && len(data) > cache.CompressionThreshold
+			needsCompression := compressible && len(data) > cache.CompressionThreshold
 			if needsCompression {
 				if compressedData, err := cache.CompressData(data); err == nil {
 					newCachedFile.GzipData = compressedData
@@ -301,14 +299,14 @@ func AssetRouteHandler(cruds map[string]*resource.DbResource) func(c *gin.Contex
 
 		// Stream larger files from the handle already resolved by the asset cache,
 		// using the same reusable gzip sidecar strategy as hosted sites.
-		serveResolvedAssetWithCompression(c, fileNameToServe, assetFileByName, fileInfo, assetCache.LocalSyncPath, cache.ShouldCompress(fileType))
+		serveResolvedAssetWithCompression(c, fileNameToServe, assetFileByName, fileInfo, assetCache.LocalSyncPath, compressible)
 	}
 }
 
-func serveResolvedMediaAsset(c *gin.Context, fileName, fileType string, file *os.File, fileInfo os.FileInfo) {
-	c.Header("Content-Type", fileType)
+func serveResolvedMediaAsset(c *gin.Context, fileName string, file *os.File, fileInfo os.FileInfo) {
+	fileType, download, _ := assetFileDeliveryType(file)
+	setAssetDeliveryHeaders(c, fileType, fileName, download)
 	c.Header("Accept-Ranges", "bytes")
-	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=\"%v\"", fileName))
 	setPrivateAssetCacheHeaders(c, 3600)
 
 	serveResolvedAsset(c, fileName, file, fileInfo)
@@ -486,6 +484,12 @@ func assetColumnFileList(colData interface{}) ([]map[string]interface{}, bool) {
 }
 
 func serveCachedAsset(c *gin.Context, cachedFile *cache.CachedFile) {
+	mediaType, download := assetDeliveryType(cachedFile.Data)
+	serveCachedAssetResponse(c, cachedFile, mediaType, download)
+}
+
+func serveCachedAssetResponse(c *gin.Context, cachedFile *cache.CachedFile, mediaType string, download bool) {
+	setAssetDeliveryHeaders(c, mediaType, filepath.Base(cachedFile.Path), download)
 	useGzip := cachedFile.GzipData != nil && len(cachedFile.GzipData) > 0 && c.GetHeader("Range") == "" && acceptsGzip(c.GetHeader("Accept-Encoding"))
 	etag := cachedFile.ETag
 	if cachedFile.GzipData != nil && len(cachedFile.GzipData) > 0 {
@@ -503,18 +507,11 @@ func serveCachedAsset(c *gin.Context, cachedFile *cache.CachedFile) {
 		return
 	}
 
-	c.Header("Content-Type", cachedFile.MimeType)
 	c.Header("ETag", etag)
 	setPrivateAssetCacheHeaders(c, int(time.Until(cachedFile.ExpiresAt).Seconds()))
 
-	if cachedFile.IsDownload {
-		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%v\"", filepath.Base(cachedFile.Path)))
-	} else {
-		c.Header("Content-Disposition", fmt.Sprintf("inline; filename=\"%v\"", filepath.Base(cachedFile.Path)))
-	}
-
 	if useGzip {
-		c.Data(http.StatusOK, cachedFile.MimeType, cachedFile.GzipData)
+		c.Data(http.StatusOK, mediaType, cachedFile.GzipData)
 		return
 	}
 
@@ -606,4 +603,51 @@ func GetFileToServe(indexByQueryInt int, colDataMapArray []map[string]interface{
 		}
 	}
 	return fileNameToServe, fileType
+}
+
+// Only detected passive formats may render inline. Uploaded names and MIME
+// metadata do not establish a file's response type.
+func assetDeliveryType(data []byte) (string, bool) {
+	switch mediaType := http.DetectContentType(data); mediaType {
+	case "audio/wave":
+		return "audio/wav", false
+	case "image/png", "image/jpeg", "image/gif", "image/webp",
+		"audio/aiff", "audio/mpeg", "audio/midi", "application/ogg",
+		"video/avi", "video/mp4", "video/webm":
+		return mediaType, false
+	default:
+		return "application/octet-stream", true
+	}
+}
+
+func assetFileDeliveryType(file *os.File) (string, bool, bool) {
+	var prefix [512]byte
+	n, err := file.ReadAt(prefix[:], 0)
+	if err != nil && err != io.EOF {
+		return "application/octet-stream", true, false
+	}
+	mediaType, download := assetDeliveryType(prefix[:n])
+	// Compression follows detected content, independently of download disposition.
+	return mediaType, download, cache.ShouldCompress(http.DetectContentType(prefix[:n]))
+}
+
+func setAssetSecurityHeaders(c *gin.Context) {
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "sandbox; default-src 'none'")
+}
+
+func setAssetDeliveryHeaders(c *gin.Context, mediaType, filename string, download bool) {
+	setAssetSecurityHeaders(c)
+	// Native media documents must retain their origin to load cookie-protected
+	// streams. Only byte-detected passive media gets this policy; scripts remain
+	// disabled by both the sandbox and default-src.
+	if !download && (strings.HasPrefix(mediaType, "audio/") || strings.HasPrefix(mediaType, "video/") || mediaType == "application/ogg") {
+		c.Header("Content-Security-Policy", "sandbox allow-same-origin; default-src 'none'; media-src 'self'")
+	}
+	disposition := "inline"
+	if download {
+		disposition = "attachment"
+	}
+	c.Header("Content-Type", mediaType)
+	c.Header("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filepath.Base(filename)}))
 }

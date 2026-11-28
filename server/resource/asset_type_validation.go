@@ -27,6 +27,9 @@ func ValidateAssetType(columnType, name, declaredType, content string) error {
 		return fmt.Errorf("invalid MIME type")
 	}
 	mediaType = strings.ToLower(mediaType)
+	if columnType == "image" && (ext == ".svg" || ext == ".svgz" || mediaType == "image/svg+xml") {
+		return fmt.Errorf("SVG is not allowed in image columns")
+	}
 	expectedType := mime.TypeByExtension(ext)
 	if expectedType == "" && (columnType == "image" || columnType == "video") {
 		return fmt.Errorf("unsupported file extension %q", ext)
