@@ -51,9 +51,10 @@ to standalone storage.
 
 Access follows the record's normal authorities:
 
-- `CanUpdate` grants read/write collaboration.
-- `CanRead` without `CanUpdate` grants a read-only connection; client edits are
-  discarded.
+- Non-administrators need `CanPeek` on the table's `world` record to connect.
+- `CanUpdate` on both the table and the record grants read/write collaboration.
+- Record access with `CanRead` or `CanUpdate` grants a read-only connection when
+  either the table or the record denies `CanUpdate`; client edits are discarded.
 - No read access, a missing record, an unknown table, or a non-file column is
   reported as not found.
 

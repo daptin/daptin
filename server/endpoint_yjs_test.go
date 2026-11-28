@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/daptin/daptin/server/auth"
@@ -76,10 +77,52 @@ func TestYjsPermissionAccess(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			user.Groups = test.groups
-			allowed, readOnly := yjsPermissionAccess(test.permission, user, daptinid.NullReferenceId)
+			allowed, readOnly := yjsPermissionAccess(permission.PermissionInstance{Permission: auth.GuestPeek | auth.GuestUpdate}, test.permission, user, daptinid.NullReferenceId)
 			if allowed != test.allowed || readOnly != test.readOnly {
 				t.Fatalf("allowed=%v readOnly=%v, want allowed=%v readOnly=%v", allowed, readOnly, test.allowed, test.readOnly)
 			}
 		})
+	}
+}
+
+func TestYjsPermissionAccessEnforcesTablePermissions(t *testing.T) {
+	userID := yjsTestReferenceId()
+	groupID := daptinid.DaptinReferenceId(uuid.MustParse("22222222-2222-2222-2222-222222222222"))
+	adminGroupID := daptinid.DaptinReferenceId(uuid.MustParse("33333333-3333-3333-3333-333333333333"))
+	user := &auth.SessionUser{UserReferenceId: userID}
+	owner := permission.PermissionInstance{UserId: userID, Permission: auth.UserCRUD}
+	editable := permission.PermissionInstance{Permission: auth.GuestPeek | auth.GuestUpdate}
+	tests := []struct {
+		name              string
+		table, row        permission.PermissionInstance
+		user              *auth.SessionUser
+		allowed, readOnly bool
+	}{
+		{name: "missing table permission denies owner", row: owner, user: user},
+		{name: "table update without peek denies owner", table: permission.PermissionInstance{Permission: auth.GuestUpdate}, row: owner, user: user},
+		{name: "table peek alone makes owner read only", table: permission.PermissionInstance{Permission: auth.GuestPeek}, row: owner, user: user, allowed: true, readOnly: true},
+		{name: "read only table makes owner read only", table: permission.PermissionInstance{Permission: auth.GuestPeek | auth.GuestRead}, row: owner, user: user, allowed: true, readOnly: true},
+		{name: "table and row allow updates", table: editable, row: owner, user: user, allowed: true},
+		{name: "table update cannot grant row access", table: editable, user: user},
+		{name: "row read only remains read only", table: editable, row: permission.PermissionInstance{UserId: userID, Permission: auth.UserRead}, user: user, allowed: true, readOnly: true},
+		{name: "table owner permissions", table: permission.PermissionInstance{UserId: userID, Permission: auth.UserPeek | auth.UserUpdate}, row: owner, user: user, allowed: true},
+		{name: "table group permissions", table: permission.PermissionInstance{UserGroupId: auth.GroupPermissionList{{GroupReferenceId: groupID, Permission: auth.GroupPeek | auth.GroupUpdate}}}, row: owner, user: &auth.SessionUser{UserReferenceId: userID, Groups: auth.GroupPermissionList{{GroupReferenceId: groupID}}}, allowed: true},
+		{name: "administrator group retains access", user: &auth.SessionUser{UserReferenceId: userID, Groups: auth.GroupPermissionList{{GroupReferenceId: adminGroupID}}}, allowed: true},
+		{name: "nil session denied", table: editable, row: owner},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			allowed, readOnly := yjsPermissionAccess(test.table, test.row, test.user, adminGroupID)
+			if allowed != test.allowed || readOnly != test.readOnly {
+				t.Fatalf("allowed=%v readOnly=%v, want allowed=%v readOnly=%v", allowed, readOnly, test.allowed, test.readOnly)
+			}
+		})
+	}
+}
+
+func TestAuthorizeYjsRoomRejectsNilSession(t *testing.T) {
+	room, readOnly, status, err := authorizeYjsRoom(nil, nil, "document", yjsTestReferenceId().String(), "content")
+	if room != "" || readOnly || status != http.StatusUnauthorized || err != nil {
+		t.Fatalf("room=%q readOnly=%v status=%d err=%v", room, readOnly, status, err)
 	}
 }

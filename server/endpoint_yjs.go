@@ -26,10 +26,13 @@ func canonicalYjsRoomParts(documentName string) ([]string, bool) {
 	return parts, true
 }
 
-func yjsPermissionAccess(objectPermission permission.PermissionInstance, user *auth.SessionUser,
+func yjsPermissionAccess(tablePermission, objectPermission permission.PermissionInstance, user *auth.SessionUser,
 	administratorGroupId daptinid.DaptinReferenceId) (bool, bool) {
+	if user == nil || !tablePermission.CanPeek(user.UserReferenceId, user.Groups, administratorGroupId) {
+		return false, false
+	}
 	if objectPermission.CanUpdate(user.UserReferenceId, user.Groups, administratorGroupId) {
-		return true, false
+		return true, !tablePermission.CanUpdate(user.UserReferenceId, user.Groups, administratorGroupId)
 	}
 	if objectPermission.CanRead(user.UserReferenceId, user.Groups, administratorGroupId) {
 		return true, true
@@ -39,6 +42,9 @@ func yjsPermissionAccess(objectPermission permission.PermissionInstance, user *a
 
 func authorizeYjsRoom(cruds map[string]*resource.DbResource, user *auth.SessionUser,
 	typename string, referenceId string, columnName string) (string, bool, int, error) {
+	if user == nil {
+		return "", false, http.StatusUnauthorized, nil
+	}
 	crud, ok := cruds[typename]
 	if !ok || crud == nil {
 		return "", false, http.StatusNotFound, nil
@@ -67,7 +73,11 @@ func authorizeYjsRoom(cruds map[string]*resource.DbResource, user *auth.SessionU
 	}
 
 	objectPermission := crud.GetRowPermission(object, tx)
-	allowed, readOnly := yjsPermissionAccess(objectPermission, user, crud.AdministratorGroupId)
+	allowed, readOnly := true, false
+	if !resource.IsAdminWithTransaction(user, tx) {
+		tablePermission := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", typename, tx)
+		allowed, readOnly = yjsPermissionAccess(tablePermission, objectPermission, user, crud.AdministratorGroupId)
+	}
 	if allowed {
 		return fmt.Sprintf("%s.%s.%s", typename, parsedId.String(), columnInfo.ColumnName), readOnly, 0, nil
 	}
