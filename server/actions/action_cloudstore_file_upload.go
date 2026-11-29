@@ -3,6 +3,7 @@ package actions
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"github.com/artpar/rclone/cmd"
 	"github.com/artpar/rclone/fs"
@@ -15,7 +16,6 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"net/http"
-	sync2 "sync"
 	"time"
 
 	//"os"
@@ -49,16 +49,34 @@ func decodeCloudStoreFileContent(value string) ([]byte, error) {
 	return base64.StdEncoding.Strict().DecodeString(value)
 }
 
-func unzip(archive, target string) error {
+// These limits apply across all ZIPs in one performer invocation, including
+// directory entries and repeated names. Declared sizes only provide an early
+// rejection; actual decompressed bytes consume the same shared budget.
+const (
+	cloudStoreZipMaxBytes   int64 = 1 << 30
+	cloudStoreZipMaxEntries       = 10000
+)
+
+var errCloudStoreZipLimit = errors.New("archive exceeds extraction limits")
+
+type zipExtractionBudget struct {
+	bytes   int64
+	entries int
+}
+
+func unzip(archive, target string, budget *zipExtractionBudget) error {
 	reader, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
-
+	defer reader.Close()
+	if len(reader.File) > budget.entries {
+		return errCloudStoreZipLimit
+	}
+	budget.entries -= len(reader.File)
 	if err := os.MkdirAll(target, 0755); err != nil {
 		return err
 	}
-
 	for _, file := range reader.File {
 		entryName, err := storagefs.ValidatePath(file.Name)
 		if err != nil {
@@ -72,33 +90,54 @@ func unzip(archive, target string) error {
 			return err
 		}
 		if file.FileInfo().IsDir() {
-			os.MkdirAll(safePath, file.Mode())
+			if err := os.MkdirAll(safePath, 0755); err != nil {
+				return err
+			}
 			continue
 		}
-
-		fileReader, err := file.Open()
-		if err != nil {
-			return err
-		}
-		defer fileReader.Close()
-
-		os.MkdirAll(filepath.Dir(safePath), 0755)
-		targetFile, err := os.OpenFile(safePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
-		if err != nil {
-			return err
-		}
-		defer targetFile.Close()
-
-		if _, err := io.Copy(targetFile, fileReader); err != nil {
+		if err := extractCloudStoreZipEntry(file, safePath, budget); err != nil {
 			return err
 		}
 	}
-
 	return nil
 }
 
-var cleanupmux = sync2.Mutex{}
-var cleanuppath = make(map[string]bool)
+// Close both descriptors before the next member. Never write more than the
+// remaining budget, even when an archive lies about its uncompressed size.
+func extractCloudStoreZipEntry(file *zip.File, destination string, budget *zipExtractionBudget) error {
+	if file.UncompressedSize64 > uint64(budget.bytes) {
+		return errCloudStoreZipLimit
+	}
+	source, err := file.Open()
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	if err := os.MkdirAll(filepath.Dir(destination), 0755); err != nil {
+		return err
+	}
+	target, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	written, copyErr := io.Copy(target, io.LimitReader(source, budget.bytes))
+	budget.bytes -= written
+	closeErr := target.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	// Reading through EOF also verifies the ZIP checksum at the exact limit.
+	var extra [1]byte
+	if n, err := io.ReadFull(source, extra[:]); n > 0 {
+		return errCloudStoreZipLimit
+	} else if err != io.EOF {
+		return err
+	}
+	return nil
+}
 
 func (actionPerformer *fileUploadActionPerformer) DoAction(request actionresponse.Outcome, inFields map[string]interface{}, transaction *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
 
@@ -183,6 +222,7 @@ func (actionPerformer *fileUploadActionPerformer) DoAction(request actionrespons
 		}
 	}()
 
+	budget := zipExtractionBudget{bytes: cloudStoreZipMaxBytes, entries: cloudStoreZipMaxEntries}
 	for _, fileInterface := range files {
 		file := fileInterface.(map[string]interface{})
 		fileName := file["name"].(string)
@@ -218,16 +258,14 @@ func (actionPerformer *fileUploadActionPerformer) DoAction(request actionrespons
 		file["size"] = len(fileBytes)
 
 		if EndsWithCheck(fileName, ".zip") {
-			err = unzip(temproryFilePath, filepath.Dir(temproryFilePath))
+			err = unzip(temproryFilePath, filepath.Dir(temproryFilePath), &budget)
 			resource.CheckErr(err, "Failed to unzip file")
+			if errors.Is(err, errCloudStoreZipLimit) {
+				return nil, nil, []error{api2go.NewHTTPError(err, err.Error(), http.StatusRequestEntityTooLarge)}
+			}
 			if err != nil {
 				return nil, nil, []error{err}
 			}
-			go func() {
-				time.Sleep(5 * time.Minute)
-				err = os.Remove(temproryFilePath)
-				resource.CheckErr(err, "Failed to remove zip file after extraction")
-			}()
 
 		}
 
@@ -262,37 +300,22 @@ func (actionPerformer *fileUploadActionPerformer) DoAction(request actionrespons
 	defaultConfig.LogLevel = fs.LogLevelDebug
 
 	queued = true
-	go cmd.Run(true, false, cobraCommand, func() error {
-		if fsrc == nil || fdst == nil {
-			log.Errorf("Source or destination is null")
-			return nil
-		}
-
-		defaultConfig.DeleteMode = fs.DeleteModeOff
-		defaultConfig.ErrorOnNoTransfer = true
-		err := sync.CopyDir(ctx, fdst, fsrc, false)
-		resource.InfoErr(err, "[187] Failed to sync files for upload to cloud")
-
-		go func() {
-			cleanupmux.Lock()
-			_, ok := cleanuppath[tempDirectoryPath]
-			if ok {
-				cleanupmux.Unlock()
-				return
-			}
-			cleanuppath[tempDirectoryPath] = true
-			cleanupmux.Unlock()
-
-			time.Sleep(10 * time.Minute)
-			cleanupmux.Lock()
-			delete(cleanuppath, tempDirectoryPath)
-			cleanupmux.Unlock()
-			err = os.RemoveAll(tempDirectoryPath)
-			resource.InfoErr(err, "Failed to remove temp directory after upload")
+	go func() {
+		// The transfer owns staging until all rclone attempts have finished.
+		defer func() {
+			resource.InfoErr(os.RemoveAll(tempDirectoryPath), "Failed to remove temp directory after upload")
 		}()
-
-		return err
-	})
+		cmd.Run(true, false, cobraCommand, func() error {
+			if fsrc == nil || fdst == nil {
+				return fmt.Errorf("upload source or destination is unavailable")
+			}
+			defaultConfig.DeleteMode = fs.DeleteModeOff
+			defaultConfig.ErrorOnNoTransfer = true
+			err := sync.CopyDir(ctx, fdst, fsrc, false)
+			resource.InfoErr(err, "[187] Failed to sync files for upload to cloud")
+			return err
+		})
+	}()
 
 	restartAttrs := make(map[string]interface{})
 	restartAttrs["type"] = "success"

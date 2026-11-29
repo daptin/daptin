@@ -40,6 +40,9 @@ curl -X POST http://localhost:6336/action/cloud_store/upload_file \
   }'
 ```
 
+ZIP uploads are extracted with the shared byte and entry limits described in
+[[Asset-Columns#zip-extraction|ZIP extraction]].
+
 ### delete_path
 
 ```bash

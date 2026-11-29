@@ -169,6 +169,29 @@ See [[Cloud-Storage|Cloud Storage]] for setup instructions.
 2. Define column with `ForeignKeyData` pointing to cloud store
 3. Files are uploaded to storage; only metadata is stored in DB
 
+### ZIP extraction
+
+REST create/update attachments and the cloud-store `upload_file` action extract
+files whose names end in `.zip` into the configured shared storage namespace.
+The archive itself is copied too. Direct streaming uploads store the supplied
+bytes without extracting them.
+
+ZIP extraction is limited to **1 GiB of expanded file data and 10,000 archive
+entries across all ZIPs in one upload performer call**. Directory entries and
+repeated names count toward the entry limit; actual decompressed bytes count
+toward the size limit. Exceeding either limit returns HTTP 413 before any files
+from that call are copied into storage. Archive permission bits are not applied;
+extracted files use server-controlled permissions.
+
+Staging is removed when the background transfer finishes or fails. A successful
+queue response acknowledges dispatch; it does not confirm the transfer completed.
+An abrupt process termination can still leave staging for operator cleanup.
+
+Extracted members are shared storage objects, not additional row attachments.
+Deleting the uploading row does not remove those members. Manage published
+content through the configured store and its permissioned cloud actions; see
+[[Cloud-Actions]] and the shared namespace explanation below.
+
 ### Define Cloud Storage Column
 
 Configure cloud storage at schema level using `ForeignKeyData`:
@@ -435,57 +458,40 @@ Daptin signs against that address. Do not rewrite a signed URL's host.
 
 #### Authorization & Permissions
 
-The asset endpoint checks permissions before serving files:
+Asset downloads require table `CanPeek` and row `CanRead`. Direct uploads
+and attachment deletion require table and row `CanUpdate`. These decisions use
+the active Daptin account, ownership, and usergroup grants described in
+[[Permissions|Permissions]]. Setting `DefaultPermission: 0` alone does not
+revoke separate owner or relationship grants.
 
-**Permission Model:**
-- Based on table's `default_permission` setting
-- Respects owner/usergroup/others permission levels
-- Requires `Authorization` header for restricted content
+##### Shared storage namespace by design
 
-**Permission Scenarios:**
+Cloud-store asset columns adapt a configured file namespace. A file's physical
+key is `{root_path}/{KeyName}/{path}/{name}`. The row's public `reference_id`
+is not automatically included: attaching an existing storage object to a row
+does not create a private copy or transfer exclusive ownership of the object.
 
-| Table Permission | User Type | API Access | Asset Access |
-|-----------------|-----------|------------|--------------|
-| Public (default_permission > 0) | Anyone | ✅ Allowed | ✅ Allowed |
-| Private (default_permission = 0) | Unauthenticated | ❌ 403 | ❌ 500 |
-| Private (default_permission = 0) | Owner | ✅ Allowed | ✅ Allowed |
-| Private (default_permission = 0) | Non-owner | ❌ 403 | ⚠️ See Note |
+Multiple rows may intentionally reference the same file. Rows with the same
+storage prefix, `path`, and `name` address the same object, so reading,
+replacing, or deleting that object through one row affects the file referenced
+by the others. Row deletion can also remove a shared object listed in that
+row's attachment metadata.
 
-**⚠️ Security Note (2026-01-26):** Asset endpoint permission checking has been verified to work for unauthenticated users and table owners. Non-owner access behavior should be tested in your specific deployment. For sensitive files, verify permissions work as expected before production use.
+Row permissions govern access to the requested record and its attachment
+metadata. They do not create a separate storage namespace for each row. This
+sharing behavior is intentional; per-row cloud-object isolation is not part of
+the asset-column contract.
 
-**Best Practices:**
-1. Always use `Authorization` header for non-public assets
-2. Set `default_permission=0` for tables with sensitive files
-3. Test permission behavior with your security model
-4. Consider using API endpoints (inline storage) for highly sensitive files
+Configure sharing through the schema's `cloud_store`, `Namespace`, and `KeyName`
+settings, and grant table, row, and relationship permissions to writers who
+are trusted within that namespace. Use separately configured storage prefixes
+and appropriately restricted writers for different trust boundaries. A
+client-selected `path` or unique filename convention organizes files but does
+not enforce ownership within a shared namespace.
 
-**Example: Restricted Asset Column**
-```yaml
-Tables:
-  - TableName: private_document
-    DefaultPermission: 0  # No public access
-    Columns:
-      - Name: confidential_file
-        DataType: text
-        ColumnType: file
-        IsForeignKey: true
-        ForeignKeyData:
-          DataSource: cloud_store
-          Namespace: private-storage
-          KeyName: documents
-```
-
-Access attempt without authorization:
-```bash
-# Without auth token
-curl http://localhost:6336/asset/private_document/{id}/confidential_file
-# Response: 500 Internal Server Error
-
-# With valid owner token
-curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:6336/asset/private_document/{id}/confidential_file
-# Response: 200 OK - File served
-```
+Validate the intended sharing and deletion behavior with disposable files
+before granting write access. See [[Cloud-Storage|Cloud Storage]] for store
+configuration and [[Permissions|Permissions]] for resource grants.
 
 ### Image Processing & Transformations
 
