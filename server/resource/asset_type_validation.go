@@ -7,6 +7,59 @@ import (
 	"strings"
 )
 
+// Asset validation is backend policy. Do not use mime.TypeByExtension here:
+// it lets host MIME files and the Windows registry change access to uploads.
+var assetMediaTypes = map[string]string{
+	".avif": "image/avif",
+	".bmp":  "image/bmp",
+	".gif":  "image/gif",
+	".ico":  "image/vnd.microsoft.icon",
+	".jpeg": "image/jpeg",
+	".jpg":  "image/jpeg",
+	".png":  "image/png",
+	".svg":  "image/svg+xml",
+	".svgz": "image/svg+xml",
+	".tif":  "image/tiff",
+	".tiff": "image/tiff",
+	".webp": "image/webp",
+	".avi":  "video/x-msvideo",
+	".m4v":  "video/x-m4v",
+	".mkv":  "video/x-matroska",
+	".mov":  "video/quicktime",
+	".mp4":  "video/mp4",
+	".mpeg": "video/mpeg",
+	".mpg":  "video/mpeg",
+	".ogv":  "video/ogg",
+	".webm": "video/webm",
+	".aac":  "audio/aac",
+	".flac": "audio/flac",
+	".m4a":  "audio/mp4",
+	".mp3":  "audio/mpeg",
+	".oga":  "audio/ogg",
+	".ogg":  "audio/ogg",
+	".wav":  "audio/wav",
+	".csv":  "text/csv",
+	".css":  "text/css",
+	".htm":  "text/html",
+	".html": "text/html",
+	".js":   "text/javascript",
+	".json": "application/json",
+	".md":   "text/markdown",
+	".mjs":  "text/javascript",
+	".txt":  "text/plain",
+	".xml":  "application/xml",
+	".pdf":  "application/pdf",
+	".doc":  "application/msword",
+	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".xls":  "application/vnd.ms-excel",
+	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".ppt":  "application/vnd.ms-powerpoint",
+	".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	".gz":   "application/gzip",
+	".tar":  "application/x-tar",
+	".zip":  "application/zip",
+}
+
 // ValidateAssetType checks the metadata supplied for a restricted asset column.
 // It does not inspect file contents.
 func ValidateAssetType(columnType, name, declaredType, content string) error {
@@ -30,7 +83,7 @@ func ValidateAssetType(columnType, name, declaredType, content string) error {
 	if columnType == "image" && (ext == ".svg" || ext == ".svgz" || mediaType == "image/svg+xml") {
 		return fmt.Errorf("SVG is not allowed in image columns")
 	}
-	expectedType := mime.TypeByExtension(ext)
+	expectedType := assetMediaTypes[ext]
 	if expectedType == "" && (columnType == "image" || columnType == "video") {
 		return fmt.Errorf("unsupported file extension %q", ext)
 	}

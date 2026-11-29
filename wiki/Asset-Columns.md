@@ -23,9 +23,14 @@ Daptin supports two ways to store files:
 **Note:** For large files, use Cloud Storage instead of inline storage.
 `image`, `video`, and restricted `file.<extension>` columns require a filename
 and declared MIME type. Daptin checks the allowed extension and compares its
-MIME type when the server knows that extension's MIME mapping, before storing
-a resource or accepting a direct upload. Image and video extensions require a
-known matching media MIME type.
+MIME type against Daptin's built-in extension mappings before storing a resource
+or accepting a direct upload. Host MIME files and registry settings do not affect
+validation. Image and video extensions require a known matching media MIME type.
+Supported image suffixes are `avif`, `bmp`, `gif`, `ico`, `jpeg`, `jpg`, `png`,
+`tif`, `tiff`, and `webp`. Supported video suffixes are `avi`, `m4v`, `mkv`,
+`mov`, `mp4`, `mpeg`, `mpg`, `ogv`, and `webm`. An explicitly allowed file
+suffix without a built-in mapping requires a valid declared MIME type but has
+no extension-to-MIME comparison.
 If a file object uses a data URL, its MIME type must also agree. A mismatch or
 missing metadata returns HTTP 400. Plain `file` and `file.*` columns are
 unrestricted. These checks use metadata; they do not verify the file's bytes.

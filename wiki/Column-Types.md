@@ -117,8 +117,9 @@ Start here if you're unsure which type to use:
 | `file.pdf` | text | File column with a `pdf` suffix |
 
 These suffixes restrict uploaded filenames and require a declared MIME type.
-Daptin checks the MIME type against known extensions but does not inspect file
-contents to verify their format. See [Asset Columns](Asset-Columns.md).
+Daptin uses the same built-in MIME mappings on every operating system. See
+[Asset Columns](Asset-Columns.md#asset-column-types) for supported media types
+and validation rules.
 
 File columns support:
 - Base64 encoding
