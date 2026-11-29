@@ -69,7 +69,7 @@ func (b *DaptinDAVBackend) PatchAddressBookProperties(_ context.Context, request
 	}
 	attrs["reference_id"] = daptinid.InterfaceToDIR(book["reference_id"]).String()
 	model := api2go.NewApi2GoModelWithData(addressBookTable, nil, 0, nil, attrs)
-	if _, err := b.cruds[addressBookTable].updateAfterAuthorizationWithTransaction(model,
+	if _, err := b.cruds[addressBookTable].UpdateWithTransaction(model,
 		b.request(http.MethodPatch, path.Clean(requestPath)), tx); err != nil {
 		return davResourceError(err)
 	}

@@ -458,6 +458,14 @@ itself, including table permissions. Direct GET and `addressbook-multiget` apply
 the same contact permissions as `addressbook-query`; a restricted contact is
 omitted from queries and returns 404 when fetched by its known URL.
 
+Creating an address book with `MKCOL` requires Create permission on the
+`address_book` table. Creating a contact with `PUT` requires Create permission
+on the `contact` table and Create and Refer permissions on the book row.
+Changing book metadata with `PROPPATCH` requires Update permission on both the
+`address_book` table and the book row. Book ownership or a share does not
+override table policy. Denied writes leave resource data and contact sync
+history unchanged.
+
 Replacing an existing contact with CardDAV `PUT` requires Update permission on
 its address book and on both the `contact` table and the contact row. A book
 share or ACL does not override a restricted contact. When the book is accessible,

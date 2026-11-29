@@ -460,12 +460,12 @@ func (b *DaptinDAVBackend) create(table, requestPath string, attrs map[string]in
 	if err != nil {
 		return nil, err
 	}
-	resp, err := crud.createAfterAuthorizationWithTransaction(
+	resp, err := crud.CreateWithTransaction(
 		api2go.NewApi2GoModelWithData(table, nil, int64(crud.TableInfo().DefaultPermission), nil, attrs),
 		b.request(http.MethodPost, requestPath), tx)
 	if err != nil {
 		_ = tx.Rollback()
-		return nil, err
+		return nil, davResourceError(err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -1320,6 +1320,11 @@ func (b *DaptinDAVBackend) PutAddressObject(_ context.Context, requestPath strin
 			return nil, err
 		}
 		etag = GetMD5Hash(current)
+	} else if !IsAdminWithTransaction(b.sessionUser, tx) {
+		table := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", addressObjectTable, tx)
+		if !table.CanCreate(b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId) {
+			return nil, webdav.NewHTTPError(http.StatusForbidden, errors.New("contact table create access denied"))
+		}
 	}
 	if err := checkDAVConditions(exists, etag, opts.IfMatch, opts.IfNoneMatch); err != nil {
 		return nil, err
