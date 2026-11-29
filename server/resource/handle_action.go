@@ -269,8 +269,11 @@ func (dbResource *DbResource) HandleActionRequest(actionRequest actionresponse.A
 	sessionUser := &auth.SessionUser{}
 
 	if user != nil {
-		sessionUser = user.(*auth.SessionUser)
+		// Outcome elevation and SWITCH_USER belong to this action, not its caller.
+		*sessionUser = *user.(*auth.SessionUser)
+		sessionUser.Groups = append(auth.GroupPermissionList(nil), sessionUser.Groups...)
 	}
+	req.PlainRequest = req.PlainRequest.WithContext(context.WithValue(req.PlainRequest.Context(), "user", sessionUser))
 
 	var err error
 	//adminUserGroupIds, err := dbResource.GetIdByWhereClause("usergroup", transaction, goqu.Ex{

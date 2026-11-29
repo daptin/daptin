@@ -4,6 +4,14 @@ Actions are named operations you can invoke via API to perform specific tasks. U
 
 For document extraction and DOCX/PPTX/PDF/SF/text conversion outcomes, see [[Document-Processing]].
 
+Action definitions are trusted server-side workflows. Daptin checks the caller's
+entity, action, and applicable subject-row execute permissions before running
+their configured outcomes with administrator authority. This authority stays
+within the action. `SWITCH_USER` selects the active account for subsequent
+outcomes without changing the caller of an independent operation. Other fields
+in the same GraphQL mutation retain the original caller's permissions, whether
+the action succeeds or fails.
+
 ---
 
 ## Quick Start
