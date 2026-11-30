@@ -24,6 +24,7 @@ func TestOAuthRandomPasswordRealE2E(t *testing.T) {
 		{"emailAddress": "oauth-email@test.local"},
 		{"id": "existing-subject", "email": "oauth-existing@test.local"},
 	} {
+		profile["email_verified"] = true
 		t.Run(fmt.Sprintf("profile-%d", i), func(t *testing.T) {
 			email, _ := profile["email"].(string)
 			if email == "" {

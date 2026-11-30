@@ -655,10 +655,10 @@ When `allow_login` is `true`, Daptin automatically creates user accounts for new
 ### User Creation Flow
 
 1. **Profile Retrieval**: Fetch user profile from `profile_url`
-2. **Email Extraction**: Extract email using `profile_email_path`
+2. **Email Verification**: Require a valid `profile.email` (or `profile.emailAddress`) and a boolean `email_verified: true` or `verified_email: true` before account lookup or creation
 3. **User Lookup**: Search for existing user by email
 4. **Create User**: If not found, create new user_account:
-   - `email`: From profile (via profile_email_path)
+   - `email`: The verified `profile.email` or `profile.emailAddress`
    - `name`: From profile.displayName or profile.name
    - `password`: A fresh cryptographically random secret, hashed through normal
      account creation. It is never returned or sent to the user. Profile IDs
@@ -669,10 +669,33 @@ When `allow_login` is `true`, Daptin automatically creates user accounts for new
 
 ### Existing User Linking
 
-If a user_account with matching email already exists:
-- OAuth token is linked to existing user
-- User is logged in with existing account
-- No duplicate account created
+For connections with `allow_login=true`, the provider profile must include a
+valid email and explicitly assert `email_verified: true` or `verified_email: true`.
+If both claims are present, both must be boolean `true`. Missing, false, null,
+string, numeric, or conflicting claims reject login before account lookup,
+creation, or Daptin session issuance. Caller-supplied action attributes cannot
+supply verification. Provider HTTP errors and malformed profiles also fail login.
+
+After verification, an existing account with the matching email is signed in;
+otherwise Daptin creates an account with a random local password. Existing local
+passwords remain unchanged. Email matching relies on the configured provider's
+verification and is not a persistent provider-subject binding.
+
+Providers without verification claims cannot be used for email-based Daptin
+login. Configure the provider to verify email and return the verification claim,
+or use local sign-in. Connections with `allow_login=false` can still authorize
+integration access and store provider tokens without these login claims.
+
+Daptin's own `/oauth/userinfo` endpoint returns email when requested by scope,
+but omits `email_verified`: local account authentication does not establish
+ownership of that email. Consequently another Daptin instance cannot use that
+response for email-based login without an authoritative verification mechanism.
+
+Upgrading prevents new unverified-email logins; it does not revoke previously
+issued sessions. If exploitation is suspected, rotate affected account passwords
+through the normal resource API to invalidate their existing Daptin sessions.
+OAuth state and provider tokens may already have been persisted before a profile
+is rejected; rejected login does not create local accounts or memberships.
 
 ### Upgrading Existing OAuth Accounts
 

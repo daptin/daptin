@@ -1,12 +1,14 @@
 package actions
 
 import (
+	"fmt"
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/resource"
 	"github.com/jmoiron/sqlx"
 	log "github.com/sirupsen/logrus"
 	"io"
+	"net/mail"
 
 	//"context"
 	"bytes"
@@ -49,6 +51,9 @@ func GetTokensScope(tokUrl string, scope string, clientId string, clientSecret s
 	tokUrl = tokUrl + urlParams
 
 	req, err := http.NewRequest("GET", tokUrl, body)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	if len(token) > 0 {
@@ -65,7 +70,13 @@ func GetTokensScope(tokUrl string, scope string, clientId string, clientSecret s
 	}
 
 	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("OAuth profile request failed: HTTP %d", resp.StatusCode)
+	}
 	rsBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
 	err = json.Unmarshal(rsBody, &dat)
 	if err != nil {
 		return dat, err
@@ -84,7 +95,7 @@ func (d *ouathProfileExchangePerformer) DoAction(request actionresponse.Outcome,
 	authenticator := inFieldMap["authenticator"].(string)
 	token := inFieldMap["token"].(string)
 
-	conf, _, _, err := GetOauthConnectionDescription(authenticator, d.cruds["oauth_connect"], transaction)
+	conf, _, connection, err := GetOauthConnectionDescription(authenticator, d.cruds["oauth_connect"], transaction)
 
 	if err != nil {
 		return nil, nil, []error{err}
@@ -136,6 +147,14 @@ func (d *ouathProfileExchangePerformer) DoAction(request actionresponse.Outcome,
 		tokenResponse["expiry"] = oauthToken.Expiry.Unix()
 	}
 
+	// Login selects a local account by email. Only a provider-verified email
+	// may reach the subsequent account lookup, creation, and JWT outcomes.
+	if oauthBool(connection["allow_login"]) {
+		if err := validateOAuthLoginProfile(tokenResponse); err != nil {
+			return nil, nil, []error{err}
+		}
+	}
+
 	responder := api2go.Response{
 		Res: api2go.NewApi2GoModelWithData("oauth_profile", nil, 0, nil, tokenResponse),
 	}
@@ -149,6 +168,34 @@ func (d *ouathProfileExchangePerformer) DoAction(request actionresponse.Outcome,
 				"delay":    2000,
 			},
 		}}, nil
+}
+
+func validateOAuthLoginProfile(profile map[string]interface{}) error {
+	emailValue := profile["email"]
+	if emailValue == nil || emailValue == "" {
+		emailValue = profile["emailAddress"]
+	}
+	email, ok := emailValue.(string)
+	if !ok {
+		return jwtTokenHTTPError(http.StatusUnauthorized, "OAuth login requires a verified email")
+	}
+	address, err := mail.ParseAddress(email)
+	if err != nil || address.Address != email {
+		return jwtTokenHTTPError(http.StatusUnauthorized, "OAuth login requires a verified email")
+	}
+	verified := false
+	for _, claim := range []string{"email_verified", "verified_email"} {
+		if value, present := profile[claim]; present {
+			if value != true {
+				return jwtTokenHTTPError(http.StatusUnauthorized, "OAuth login requires a verified email")
+			}
+			verified = true
+		}
+	}
+	if !verified {
+		return jwtTokenHTTPError(http.StatusUnauthorized, "OAuth login requires a verified email")
+	}
+	return nil
 }
 
 func NewOuathProfileExchangePerformer(initConfig *resource.CmsConfig, cruds map[string]*resource.DbResource) (actionresponse.ActionPerformerInterface, error) {

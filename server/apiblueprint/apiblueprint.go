@@ -2877,7 +2877,7 @@ func generateActionDescription(action actionresponse.Action) string {
 
 **Flow:** Redirects to provider → User authorizes → Callback to oauth.login.response`,
 
-		"oauth.login.response": "Handles OAuth provider callback. Processes the OAuth response and creates/updates user account with provider data. Merges accounts if email matches.",
+		"oauth.login.response": "Handles OAuth provider callback. Requires a provider-verified email for login, then signs in the matching account or creates a new account.",
 
 		"upload_xls_to_system_schema": `Imports Excel data with automatic schema detection and table creation.
 

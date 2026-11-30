@@ -1127,23 +1127,10 @@ http://localhost:6336/oauth/response?authenticator=google-real
 }
 ```
 
-**Current Behavior:** Daptin creates account anyway (no verification check)
-
-**Security Risk:** Someone could:
-1. Create Google account with email="admin@company.com"
-2. Not verify it
-3. Use OAuth to get Daptin account with admin email
-4. Potential privilege escalation if permissions based on email
-
-**Recommendation:** Add verified_email check:
-
-```javascript
-if (profile.verified_email !== true) {
-  return error("Email not verified. Please verify your email with Google.");
-}
-```
-
-**Current Status:** ⚠️ Daptin does NOT check `verified_email` field
+**Current Behavior:** Daptin rejects login before account lookup, creation, or
+session issuance unless the provider explicitly verifies the email. See
+[OAuth email verification and linking](OAuth-Authentication.md#existing-user-linking)
+for the supported claims and upgrade behavior.
 
 ### Edge Case 6: Profile Name Extraction Failure
 
@@ -1577,44 +1564,15 @@ same API. See [[Users-and-Groups]] for account updates.
 
 ### 4. Email Verification
 
-**Current Status:** ⚠️ **NOT CHECKED**
-
-**Risk:** Attacker could:
-1. Create Google account with `victim@company.com` (unverified)
-2. Complete OAuth with Daptin
-3. Get account with victim's email
-4. Potentially gain elevated permissions if role based on email
-
-**Solution:** Check `verified_email` field:
-
-```go
-if profile.verified_email != true {
-    return error("Email not verified")
-}
-```
-
-**Impact:** High for organizations with email-based permissions
+OAuth login requires an explicit boolean verification claim from the provider.
+See [OAuth email verification and linking](OAuth-Authentication.md#existing-user-linking).
 
 ### 5. Account Linking
 
-**Current Behavior:** Email is sole identifier - same email = same account
-
-**Risk:** Email collision between providers
-
-**Example:**
-1. User signs up via GitHub OAuth: `email=user@company.com`
-2. Attacker creates Google account: `email=user@company.com` (different provider)
-3. Attacker completes Google OAuth
-4. Attacker now has access to victim's Daptin account
-
-**Mitigation:** Google/GitHub verify email ownership, but:
-- ⚠️ Provider compromise could bypass this
-- ⚠️ Provider account takeover = Daptin account takeover
-
-**Solution:** Add provider verification:
-- Store provider ID with user (e.g., `google:107201678880522641136`)
-- Check provider matches on subsequent logins
-- Allow explicit linking flow for new providers
+A provider-verified email selects an existing local account. Daptin does not
+persist a provider-subject identity binding; configure only providers whose
+email verification you trust. See the canonical
+[linking requirements](OAuth-Authentication.md#existing-user-linking).
 
 ### 6. JWT Token Security
 

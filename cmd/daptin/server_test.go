@@ -1200,6 +1200,9 @@ func runOAuthProviderE2ETests(t *testing.T, baseAddress string, daptinToken stri
 	if userinfoResp.StatusCode != http.StatusOK || userinfo["sub"] == "" || userinfo["email"] != "test@gmail.com" {
 		return fmt.Errorf("unexpected userinfo response %d %v", userinfoResp.StatusCode, userinfo)
 	}
+	if _, present := userinfo["email_verified"]; present {
+		return fmt.Errorf("userinfo must not claim email verification without proof")
+	}
 
 	introspection, err := oauthFormRequest(noRedirectClient, baseAddress+"/oauth/introspect", clientID, clientSecret, url.Values{"token": {refreshedAccessToken}})
 	if err != nil {

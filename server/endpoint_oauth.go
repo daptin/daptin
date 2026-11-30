@@ -328,7 +328,7 @@ func oauthUserinfoHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 		}
 		if scopeHas(scope, "email") {
 			response["email"] = userRow["email"]
-			response["email_verified"] = true
+			// Local account authentication does not prove ownership of its email.
 		}
 		c.JSON(http.StatusOK, response)
 	}
