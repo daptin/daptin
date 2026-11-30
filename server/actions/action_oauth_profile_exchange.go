@@ -66,8 +66,6 @@ func GetTokensScope(tokUrl string, scope string, clientId string, clientSecret s
 
 	defer resp.Body.Close()
 	rsBody, err := io.ReadAll(resp.Body)
-	bstr := string(rsBody)
-	log.Printf("oauth token exchange response: %v", bstr)
 	err = json.Unmarshal(rsBody, &dat)
 	if err != nil {
 		return dat, err
@@ -118,7 +116,6 @@ func (d *ouathProfileExchangePerformer) DoAction(request actionresponse.Outcome,
 			log.Errorf("Failed to exchange code for token during profile exchange: %v", err)
 			return nil, nil, []error{err}
 		}
-		log.Printf("token response: %v", tokenResponse)
 
 		if token_type != nil {
 			oauthToken, err = d.cruds["oauth_token"].GetTokenByTokenName(token_type.(string), transaction)

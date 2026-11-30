@@ -660,7 +660,10 @@ When `allow_login` is `true`, Daptin automatically creates user accounts for new
 4. **Create User**: If not found, create new user_account:
    - `email`: From profile (via profile_email_path)
    - `name`: From profile.displayName or profile.name
-   - `password`: Set to profile.id (OAuth users don't need password)
+   - `password`: A fresh cryptographically random secret, hashed through normal
+     account creation. It is never returned or sent to the user. Profile IDs
+     and email addresses are identifiers, not passwords. Users can establish
+     a local password through the password reset flow.
 5. **Create Usergroup**: Create personal usergroup for user
 6. **JWT Token**: Generate JWT token for immediate login
 
@@ -670,6 +673,20 @@ If a user_account with matching email already exists:
 - OAuth token is linked to existing user
 - User is logged in with existing account
 - No duplicate account created
+
+### Upgrading Existing OAuth Accounts
+
+Older releases assigned a profile identifier or email address as the local
+password when creating an OAuth account. Updating Daptin protects new accounts
+but does not replace those existing passwords. Administrators must identify
+affected accounts and rotate their passwords using the normal `user_account`
+resource API, with a fresh cryptographically random secret for each account.
+Use the account's public reference ID and current resource version when
+updating it. A password update invalidates previously issued Daptin sessions;
+the user can sign in again with OAuth or use password reset to establish a
+local password. Do not treat every account with an OAuth connection as affected:
+an existing local account may also use OAuth and have an intentionally chosen
+password.
 
 ---
 

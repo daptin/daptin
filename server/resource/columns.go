@@ -1988,7 +1988,7 @@ var SystemActions = []actionresponse.Action{
 				Attributes: map[string]interface{}{
 					"email":    "!profile.email || profile.emailAddress",
 					"name":     "!profile.displayName || profile.name || profile.email || profile.emailAddress || profile.sub || profile.id",
-					"password": "!profile.id || profile.sub || profile.email || profile.emailAddress",
+					"password": "!OAuthRandomToken()",
 				},
 			},
 			{

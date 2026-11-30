@@ -123,6 +123,8 @@ func URLDecode(data string) []byte {
 
 // Map of frequently used cryptographic functions
 var CryptoFuncMap = map[string]interface{}{
+	"OAuthRandomToken": OAuthRandomToken,
+
 	"SHA256Hash":     SHA256Hash,
 	"SHA512Hash":     SHA512Hash,
 	"MD5Hash":        MD5Hash,
