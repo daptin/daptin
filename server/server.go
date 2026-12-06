@@ -85,13 +85,11 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	/// Start system initialise
 	log.Printf("Load config files")
 	initConfig, errs := LoadConfigFiles()
-	if errs != nil {
+	if len(errs) > 0 {
 		for _, err := range errs {
-			log.Errorf("Failed to load config indexFile: %v", err)
+			log.Errorf("Failed to load config file: %v", err)
 		}
-	}
-	if err := fatalSchemaEventError(errs); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load schema configuration: %w", errors.Join(errs...))
 	}
 
 	skipDbConfig, skipValueFound := os.LookupEnv("DAPTIN_SKIP_CONFIG_FROM_DATABASE")
@@ -125,12 +123,18 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	defaultConfig.LogLevel = fs.LogLevelDebug
 	defaultConfig.StatsLogLevel = fs.LogLevelDebug
 
+	if err := CompileAndValidateSchema(&initConfig); err != nil {
+		return nil, fmt.Errorf("validate schema configuration: %w", err)
+	}
+
 	skipResourceInitialise, ok := os.LookupEnv("DAPTIN_SKIP_INITIALISE_RESOURCES")
 	if ok && skipResourceInitialise == "true" {
 		log.Infof("Skipping db resource initialise: %v", skipResourceInitialise)
 	} else {
 		log.Infof("ENV[DAPTIN_SKIP_INITIALISE_RESOURCES] value: %v", skipResourceInitialise)
-		InitialiseServerResources(&initConfig, db)
+		if err := InitialiseServerResources(&initConfig, db); err != nil {
+			return nil, fmt.Errorf("initialize server resources: %w", err)
+		}
 	}
 	diskFileCache, err = lru.New(cacheSize)
 
@@ -401,7 +405,9 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 
 	ms := BuildMiddlewareSet(&initConfig, &cruds, &dtopicMap)
 	log.Tracef("Created middleware set")
-	AddResourcesToApi2Go(api, initConfig.Tables, db, &ms, configStore, olricDb, cruds)
+	if err := AddResourcesToApi2Go(api, initConfig.Tables, db, &ms, configStore, olricDb, cruds); err != nil {
+		return nil, fmt.Errorf("register API resources: %w", err)
+	}
 	defaultRouter.GET("/statistics", CreateStatisticsHandler(db, olricDb, localOlricAddr, cruds[resource.USER_ACCOUNT_TABLE_NAME]))
 	log.Tracef("Added ResourcesToApi2Go")
 	tablesPubSub, err := cruds["world"].OlricDb.NewPubSub(olric.ToAddress(localOlricAddr))
@@ -443,7 +449,10 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	}
 
 	streamProcessors := GetStreamProcessors(&initConfig, configStore, cruds)
-	AddStreamsToApi2Go(api, streamProcessors, db, &ms, configStore)
+	if err := AddStreamsToApi2Go(api, streamProcessors, db, &ms, configStore); err != nil {
+		_ = transaction.Rollback()
+		return nil, fmt.Errorf("register stream resources: %w", err)
+	}
 	feedHandler := CreateFeedHandler(cruds, streamProcessors, transaction)
 
 	integrationRuntimeInstanceID := uuid.NewString()

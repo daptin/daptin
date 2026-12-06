@@ -1,70 +1,80 @@
 package server
 
 import (
+	"fmt"
+
 	"github.com/daptin/daptin/server/database"
 	"github.com/daptin/daptin/server/resource"
 )
 
-func InitialiseServerResources(initConfig *resource.CmsConfig, db database.DatabaseConnection) {
+func InitialiseServerResources(initConfig *resource.CmsConfig, db database.DatabaseConnection) error {
 	resource.CheckRelations(initConfig)
 	resource.CheckAuditTables(initConfig)
 	resource.CheckTranslationTables(initConfig)
-	//lock := new(sync.Mutex)
-	//AddStateMachines(&initConfig, db)
 
-	var errc error
-
-	resource.CheckAllTableStatus(initConfig, db)
-	resource.CheckErr(errc, "Failed to commit transaction after creating tables")
+	if err := resource.CheckAllTableStatus(initConfig, db); err != nil {
+		return fmt.Errorf("check table status: %w", err)
+	}
 
 	resource.CreateRelations(initConfig, db)
-	resource.CheckErr(errc, "Failed to commit transaction after creating relations")
 
 	transaction, err := db.Beginx()
 	if err != nil {
 		resource.CheckErr(err, "Failed to begin transaction [1017]")
-		return
+		return fmt.Errorf("begin unique constraints transaction: %w", err)
 	}
 
 	if transaction != nil {
 		resource.CreateUniqueConstraints(initConfig, transaction)
-		errc = transaction.Commit()
-		resource.CheckErr(errc, "Failed to commit transaction after creating unique constrains")
+		if err := transaction.Commit(); err != nil {
+			resource.CheckErr(err, "Failed to commit transaction after creating unique constrains")
+			return fmt.Errorf("commit unique constraints transaction: %w", err)
+		}
 	}
 
 	resource.CreateIndexes(initConfig, db)
 
-	var errb error
 	transaction, err = db.Beginx()
-	resource.CheckErr(errb, "Failed to begin transaction [1031]")
+	if err != nil {
+		resource.CheckErr(err, "Failed to begin transaction [1031]")
+		return fmt.Errorf("begin world table transaction: %w", err)
+	}
 
 	if transaction != nil {
-		errb = resource.UpdateWorldTable(initConfig, transaction)
-		resource.CheckErr(errb, "Failed to update world tables")
-		errc := transaction.Commit()
-		resource.CheckErr(errc, "Failed to commit transaction after updating world tables")
+		if err := resource.UpdateWorldTable(initConfig, transaction); err != nil {
+			resource.CheckErr(err, "Failed to update world tables")
+			_ = transaction.Rollback()
+			return fmt.Errorf("update world tables: %w", err)
+		}
+		if err := transaction.Commit(); err != nil {
+			resource.CheckErr(err, "Failed to commit transaction after updating world tables")
+			return fmt.Errorf("commit world tables transaction: %w", err)
+		}
 	}
 
 	transaction, err = db.Beginx()
 	if err != nil {
 		resource.CheckErr(err, "Failed to begin transaction [1042]")
-		return
+		return fmt.Errorf("begin metadata transaction: %w", err)
 	}
 
 	resource.UpdateExchanges(initConfig, transaction)
-	//go func() {
 	resource.UpdateStateMachineDescriptions(initConfig, transaction)
 	resource.UpdateStreams(initConfig, transaction)
-	//resource.UpdateMarketplaces(initConfig, db)
-	err = resource.UpdateTasksData(initConfig, transaction)
-	resource.CheckErr(err, "[870] Failed to update cron jobs")
-	err = resource.UpdateActionTable(initConfig, transaction)
-	resource.CheckErr(err, "Failed to update action table")
-	if err == nil {
-		transaction.Commit()
-	} else {
-		transaction.Rollback()
+	if err := resource.UpdateTasksData(initConfig, transaction); err != nil {
+		resource.CheckErr(err, "[870] Failed to update cron jobs")
+		_ = transaction.Rollback()
+		return fmt.Errorf("update tasks data: %w", err)
 	}
-	//}()
+	if err := resource.UpdateActionTable(initConfig, transaction); err != nil {
+		resource.CheckErr(err, "Failed to update action table")
+		_ = transaction.Rollback()
+		return fmt.Errorf("update action table: %w", err)
+	}
+	if err := transaction.Commit(); err != nil {
+		resource.CheckErr(err, "Failed to commit metadata transaction")
+		return fmt.Errorf("commit metadata transaction: %w", err)
+	}
 
+	return nil
 }

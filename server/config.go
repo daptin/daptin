@@ -2,7 +2,6 @@ package server
 
 import (
 	json1 "encoding/json"
-	"errors"
 	"fmt"
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
@@ -10,6 +9,7 @@ import (
 	"github.com/daptin/daptin/server/resource"
 	"github.com/daptin/daptin/server/rootpojo"
 	"github.com/daptin/daptin/server/table_info"
+	"github.com/daptin/daptin/server/task"
 	yaml2 "github.com/ghodss/yaml"
 	"github.com/gobuffalo/flect"
 	log "github.com/sirupsen/logrus"
@@ -18,59 +18,75 @@ import (
 	"strings"
 )
 
-//import "github.com/daptin/daptin/datastore"
-
-// Load local schema files through the same parser as transactional uploads.
-func LoadConfigFiles() (resource.CmsConfig, []error) {
-
-	var err error
-
-	errs := make([]error, 0)
-	var globalInitConfig resource.CmsConfig
-	globalInitConfig = resource.CmsConfig{
-		Tables:                   make([]table_info.TableInfo, 0),
+func baseCmsConfig() resource.CmsConfig {
+	return resource.CmsConfig{
+		Tables:                   append([]table_info.TableInfo(nil), resource.StandardTables...),
 		Relations:                make([]api2go.TableRelation, 0),
 		Imports:                  make([]rootpojo.DataFileImport, 0),
 		EnableGraphQL:            false,
-		Actions:                  make([]actionresponse.Action, 0),
-		StateMachineDescriptions: make([]fsm.LoopbookFsmDescription, 0),
-		Streams:                  make([]resource.StreamContract, 0),
-		//Marketplaces:             make([]resource.Marketplace, 0),
+		Tasks:                    append([]task.Task(nil), resource.StandardTasks...),
+		Actions:                  append([]actionresponse.Action(nil), resource.SystemActions...),
+		StateMachineDescriptions: append([]fsm.LoopbookFsmDescription(nil), resource.SystemSmds...),
+		Streams:                  append([]resource.StreamContract(nil), resource.StandardStreams...),
+		ExchangeContracts:        append([]resource.ExchangeContract(nil), resource.SystemExchanges...),
 	}
+}
 
-	globalInitConfig.Tables = append(globalInitConfig.Tables, resource.StandardTables...)
-	globalInitConfig.Tasks = append(globalInitConfig.Tasks, resource.StandardTasks...)
-	globalInitConfig.Actions = append(globalInitConfig.Actions, resource.SystemActions...)
-	globalInitConfig.Streams = append(globalInitConfig.Streams, resource.StandardStreams...)
-	//globalInitConfig.Marketplaces = append(globalInitConfig.Marketplaces, resource.StandardMarketplaces...)
-	globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, resource.SystemSmds...)
-	globalInitConfig.ExchangeContracts = append(globalInitConfig.ExchangeContracts, resource.SystemExchanges...)
-
-	schemaPath, specifiedSchemaPath := os.LookupEnv("DAPTIN_SCHEMA_FOLDER")
-
-	var files1 []string
-	if specifiedSchemaPath {
-
+// Load local schema files through the same parser as transactional uploads.
+func LoadConfigFiles() (resource.CmsConfig, []error) {
+	dirs := []string{"."}
+	if schemaPath, specifiedSchemaPath := os.LookupEnv("DAPTIN_SCHEMA_FOLDER"); specifiedSchemaPath {
 		if len(schemaPath) == 0 {
 			schemaPath = "."
 		}
+		dirs = append(dirs, schemaPath)
+	}
+	return loadConfigFilesFromDirs(dirs...)
+}
 
-		if schemaPath[len(schemaPath)-1] != os.PathSeparator {
-			schemaPath = schemaPath + string(os.PathSeparator)
+func loadConfigFilesFromDirs(dirs ...string) (resource.CmsConfig, []error) {
+	errs := make([]error, 0)
+	globalInitConfig := baseCmsConfig()
+
+	type discoveredFile struct {
+		dir  string
+		path string
+	}
+
+	discovered := make([]discoveredFile, 0)
+	seenPaths := make(map[string]bool)
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
 		}
-		files1, _ = filepath.Glob(schemaPath + "schema_*.*")
+		pattern := "schema_*.*"
+		cleanDir := filepath.Clean(dir)
+		if cleanDir != "." {
+			pattern = filepath.Join(dir, "schema_*.*")
+		}
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("glob schema files in %q: %w", dir, err))
+			return globalInitConfig, errs
+		}
+		for _, fileName := range matches {
+			key := canonicalSchemaFilePath(fileName)
+			if seenPaths[key] {
+				continue
+			}
+			seenPaths[key] = true
+			discovered = append(discovered, discoveredFile{dir: dir, path: fileName})
+		}
 	}
 
-	files, err := filepath.Glob("schema_*.*")
-	files = append(files, files1...)
-	log.Printf("Found files to load: %v", files)
-
-	if err != nil {
-		errs = append(errs, err)
-		return globalInitConfig, errs
+	fileList := make([]string, 0, len(discovered))
+	for _, item := range discovered {
+		fileList = append(fileList, item.path)
 	}
+	log.Printf("Found files to load: %v", fileList)
 
-	for _, fileName := range files {
+	for _, item := range discovered {
+		fileName := item.path
 		switch strings.ToLower(filepath.Ext(fileName)) {
 		case ".json", ".yaml", ".yml":
 		default:
@@ -92,20 +108,18 @@ func LoadConfigFiles() (resource.CmsConfig, []error) {
 		}
 
 		globalInitConfig.Tables = append(globalInitConfig.Tables, initConfig.Tables...)
-
-		//globalInitConfig.Relations = append(globalInitConfig.Relations, initConfig.Relations...)
 		globalInitConfig.AddRelations(initConfig.Relations...)
 
+		cleanDir := filepath.Clean(item.dir)
 		for i, importPath := range initConfig.Imports {
-			if importPath.FilePath[0] != '/' {
-				importPath.FilePath = schemaPath + importPath.FilePath
+			if importPath.FilePath != "" && !filepath.IsAbs(importPath.FilePath) && cleanDir != "." {
+				importPath.FilePath = filepath.Join(item.dir, importPath.FilePath)
 				initConfig.Imports[i] = importPath
 			}
 		}
 
 		globalInitConfig.Imports = append(globalInitConfig.Imports, initConfig.Imports...)
 		globalInitConfig.Streams = append(globalInitConfig.Streams, initConfig.Streams...)
-		//globalInitConfig.Marketplaces = append(globalInitConfig.Marketplaces, initConfig.Marketplaces...)
 		globalInitConfig.Tasks = append(globalInitConfig.Tasks, initConfig.Tasks...)
 		globalInitConfig.Actions = append(globalInitConfig.Actions, initConfig.Actions...)
 		globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, initConfig.StateMachineDescriptions...)
@@ -114,10 +128,6 @@ func LoadConfigFiles() (resource.CmsConfig, []error) {
 		for _, action := range initConfig.Actions {
 			log.Infof("Action [%v][%v]", fileName, action.Name)
 		}
-
-		//for _, marketplace := range initConfig.Marketplaces {
-		//	log.Printf("Marketplace [%v][%v]", fileName, marketplace.Endpoint)
-		//}
 
 		for _, smd := range initConfig.StateMachineDescriptions {
 			log.Infof("StateMachineDescriptions  [%v][%v][%v]", fileName, smd.Name, smd.InitialState)
@@ -129,22 +139,137 @@ func LoadConfigFiles() (resource.CmsConfig, []error) {
 		}
 
 		log.Tracef("File added to config %v", fileName)
-
 	}
 
 	return globalInitConfig, errs
-
 }
 
-type eventHandlerSchemaError struct{ error }
+func canonicalSchemaFilePath(path string) string {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(absPath)
+}
 
-func fatalSchemaEventError(errs []error) error {
-	for _, err := range errs {
-		var handlerErr eventHandlerSchemaError
-		if errors.As(err, &handlerErr) {
-			return err
+func lookupRawField(raw map[string]interface{}, candidates ...string) (interface{}, bool) {
+	for _, key := range candidates {
+		if val, ok := raw[key]; ok {
+			return val, true
 		}
 	}
+	for k, val := range raw {
+		for _, candidate := range candidates {
+			if strings.EqualFold(k, candidate) {
+				return val, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func validateRawColumnOptions(fileName, scope string, rawColumns []interface{}) error {
+	for j, rawColValue := range rawColumns {
+		rawCol, ok := rawColValue.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		colName := fmt.Sprintf("#%d", j)
+		if v, ok := lookupRawField(rawCol, "ColumnName", "column_name"); ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				colName = flect.Underscore(strings.TrimSpace(s))
+			}
+		} else if v, ok := lookupRawField(rawCol, "Name", "name"); ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				colName = flect.Underscore(strings.TrimSpace(s))
+			}
+		}
+
+		colType := ""
+		if v, ok := lookupRawField(rawCol, "ColumnType", "column_type"); ok {
+			if s, ok := v.(string); ok {
+				colType = strings.TrimSpace(s)
+			}
+		}
+
+		rawOptions, hasOptions := lookupRawField(rawCol, "Options", "options")
+		if !hasOptions || rawOptions == nil {
+			continue
+		}
+		optionsSlice, ok := rawOptions.([]interface{})
+		if !ok {
+			return fmt.Errorf("schema file %s: %s column %s: enum Options must be a list of objects with a non-empty string Value", fileName, scope, colName)
+		}
+		isEnum := strings.EqualFold(colType, "enum")
+		for k, elem := range optionsSlice {
+			optMap, ok := elem.(map[string]interface{})
+			if !ok {
+				return fmt.Errorf("schema file %s: %s column %s: enum Options[%d] must be an object with a non-empty string Value", fileName, scope, colName, k)
+			}
+			if isEnum {
+				val, hasVal := lookupRawField(optMap, "Value", "value")
+				valStr, ok := val.(string)
+				if !hasVal || !ok || strings.TrimSpace(valStr) == "" {
+					return fmt.Errorf("schema file %s: %s column %s: enum Options[%d] must be an object with a non-empty string Value", fileName, scope, colName, k)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateRawSchemaOptions(fileName string, raw map[string]interface{}) error {
+	if rawTablesVal, ok := lookupRawField(raw, "Tables", "tables"); ok {
+		if rawTables, ok := rawTablesVal.([]interface{}); ok {
+			for i, rawTableVal := range rawTables {
+				rawTable, ok := rawTableVal.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				tableName := fmt.Sprintf("#%d", i)
+				if v, ok := lookupRawField(rawTable, "TableName", "table_name"); ok {
+					if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+						tableName = flect.Underscore(strings.TrimSpace(s))
+					}
+				}
+				if rawColsVal, ok := lookupRawField(rawTable, "Columns", "columns"); ok {
+					if rawCols, ok := rawColsVal.([]interface{}); ok {
+						if err := validateRawColumnOptions(fileName, "table "+tableName, rawCols); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if rawActionsVal, ok := lookupRawField(raw, "Actions", "actions"); ok {
+		if rawActions, ok := rawActionsVal.([]interface{}); ok {
+			for i, rawActionVal := range rawActions {
+				rawAction, ok := rawActionVal.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				actionName := fmt.Sprintf("#%d", i)
+				if v, ok := lookupRawField(rawAction, "Name", "name"); ok {
+					if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+						actionName = strings.TrimSpace(s)
+					}
+				}
+				if rawFieldsVal, ok := lookupRawField(rawAction, "InFields", "in_fields"); ok {
+					if rawFields, ok := rawFieldsVal.([]interface{}); ok {
+						if err := validateRawColumnOptions(fileName, "action "+actionName, rawFields); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -293,11 +418,14 @@ func parseSchemaDocument(fileName string, body []byte) (resource.CmsConfig, erro
 	if strings.TrimSpace(string(body)) == "null" {
 		return initConfig, fmt.Errorf("schema must be an object")
 	}
-	if err := json1.Unmarshal(body, &initConfig); err != nil {
-		return initConfig, err
-	}
 	var initConfigRaw map[string]interface{}
 	if err := json1.Unmarshal(body, &initConfigRaw); err != nil {
+		return initConfig, err
+	}
+	if err := validateRawSchemaOptions(fileName, initConfigRaw); err != nil {
+		return initConfig, err
+	}
+	if err := json1.Unmarshal(body, &initConfig); err != nil {
 		return initConfig, err
 	}
 	for _, item := range initConfig.Imports {
@@ -316,7 +444,7 @@ func parseSchemaDocument(fileName string, body []byte) (resource.CmsConfig, erro
 			return initConfig, fmt.Errorf("schema file %s: %w", fileName, err)
 		}
 		if err := validateSchemaEventHandlers(table); err != nil {
-			return initConfig, eventHandlerSchemaError{fmt.Errorf("schema file %s: %w", fileName, err)}
+			return initConfig, fmt.Errorf("schema file %s: %w", fileName, err)
 		}
 		rawTablesValue := initConfigRaw["Tables"]
 		if rawTablesValue == nil {
