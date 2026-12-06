@@ -21,8 +21,6 @@ import (
 	"github.com/gobuffalo/flect"
 )
 
-const maxSQLIdentifierBytes = 63
-
 var (
 	sqlIdentifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	sqlFloatPattern      = regexp.MustCompile(`^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$`)
@@ -136,13 +134,13 @@ func CompileAndValidateSchema(config *resource.CmsConfig) error {
 	}
 
 	for i := range compiled.Relations {
-		if err := validatePreExpansionRelation(compiled.Relations[i], true, knownTables, expectedTables, standardColSet); err != nil {
+		if err := validatePreExpansionRelation(compiled.Relations[i], knownTables, expectedTables, standardColSet); err != nil {
 			return err
 		}
 	}
 	for _, table := range compiled.Tables {
 		for _, rel := range table.Relations {
-			if err := validatePreExpansionRelation(rel, false, knownTables, expectedTables, standardColSet); err != nil {
+			if err := validatePreExpansionRelation(rel, knownTables, expectedTables, standardColSet); err != nil {
 				return err
 			}
 		}
@@ -298,15 +296,11 @@ func normalizeCompiledColumn(col *api2go.ColumnInfo) {
 }
 
 func isValidSQLIdentifier(name string) bool {
-	if len(name) == 0 || len(name) > maxSQLIdentifierBytes {
-		return false
-	}
-	return sqlIdentifierPattern.MatchString(name)
+	return len(name) > 0 && sqlIdentifierPattern.MatchString(name)
 }
 
 func validatePreExpansionRelation(
 	rel api2go.TableRelation,
-	fromConfig bool,
 	knownTables map[string]table_info.TableInfo,
 	expectedTables map[string]bool,
 	standardColSet map[string]bool,
@@ -343,15 +337,7 @@ func validatePreExpansionRelation(
 
 	if relType == "has_many" || relType == "has_many_and_belongs_to_many" {
 		joinTableName := rel.Subject + "_" + subjectName + "_has_" + rel.Object + "_" + objectName
-		isDefaultPersistedUsergroup := !fromConfig &&
-			relType == "has_many" &&
-			rel.Object == "usergroup" &&
-			subjectName == rel.Subject+"_id" &&
-			objectName == "usergroup_id"
-		if !isDefaultPersistedUsergroup && len(joinTableName) > maxSQLIdentifierBytes {
-			return fmt.Errorf("relation %s %s %s produces join table %q exceeding %d-byte SQL identifier limit (%d bytes)", rel.Subject, relType, rel.Object, joinTableName, maxSQLIdentifierBytes, len(joinTableName))
-		}
-		if !isDefaultPersistedUsergroup && !isValidSQLIdentifier(joinTableName) {
+		if !isValidSQLIdentifier(joinTableName) {
 			return fmt.Errorf("relation %s %s %s produces invalid join table name %q", rel.Subject, relType, rel.Object, joinTableName)
 		}
 	}

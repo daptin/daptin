@@ -305,3 +305,101 @@ Relations:
 		})
 	}
 }
+
+func TestLongJoinTableRelationConvergesRealE2E(t *testing.T) {
+	requireRealE2E(t)
+
+	// project_milestone has_many team_member produces a 69-byte join table name:
+	// project_milestone_project_milestone_id_has_team_member_team_member_id.
+	longJoinSchema := `Tables:
+  - TableName: project_milestone
+    DefaultPermission: 16256
+    Columns:
+      - Name: title
+        ColumnType: label
+        DataType: varchar(200)
+  - TableName: team_member
+    DefaultPermission: 16256
+    Columns:
+      - Name: full_name
+        ColumnType: label
+        DataType: varchar(200)
+Relations:
+  - Subject: project_milestone
+    Relation: has_many
+    Object: team_member
+`
+
+	validateDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(validateDir, "schema_long_join.yaml"), []byte(longJoinSchema), 0o600); err != nil {
+		t.Fatalf("write long join schema: %v", err)
+	}
+	validateCtx, cancelValidate := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancelValidate()
+	validateCmd := buildDaptinE2ECommand(validateCtx, []string{"-validate_schema"})
+	validateCmd.Env = transportE2EEnvironment("DAPTIN_SCHEMA_FOLDER", validateDir)
+	if out, err := validateCmd.CombinedOutput(); err != nil {
+		t.Fatalf("-validate_schema failed on long join table relation: %v\n%s", err, string(out))
+	}
+
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			var options transportE2EDaptinOptions
+			if backend == "postgres" {
+				if dsn := os.Getenv("DAPTIN_TEST_POSTGRES_DSN"); dsn != "" {
+					options = transportE2EDaptinOptions{databaseType: "postgres", connectionString: dsn}
+				} else {
+					options = reliabilityDatabase(t, backend)
+				}
+			} else {
+				options = transportE2EDaptinOptions{
+					databaseType:     "sqlite3",
+					connectionString: filepath.Join(t.TempDir(), "long_join.db"),
+				}
+			}
+
+			firstOpts := options
+			firstOpts.schema = longJoinSchema
+			fixture := startDaptinE2E(t, firstOpts)
+
+			readyResp, err := fixture.Client.Get(fixture.URL + "/ready")
+			if err != nil {
+				t.Fatalf("GET /ready failed: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, readyResp.Body)
+			_ = readyResp.Body.Close()
+			if readyResp.StatusCode != http.StatusOK {
+				t.Fatalf("GET /ready status = %d, want 200", readyResp.StatusCode)
+			}
+
+			admin := fixture.SignupAdmin(t)
+			milestoneID := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "project_milestone", map[string]interface{}{
+				"title": "Alpha Launch",
+			})
+			_ = accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "team_member", map[string]interface{}{
+				"full_name": "Ada Lovelace",
+			})
+
+			// Restart against the same database without schema files so the >63-byte
+			// join-table relation is loaded from persisted world metadata.
+			fixture.Process.stopProcess()
+			restarted := startDaptinE2E(t, options)
+
+			readyResp2, err := restarted.Client.Get(restarted.URL + "/ready")
+			if err != nil {
+				t.Fatalf("restarted GET /ready failed: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, readyResp2.Body)
+			_ = readyResp2.Body.Close()
+			if readyResp2.StatusCode != http.StatusOK {
+				t.Fatalf("restarted GET /ready status = %d, want 200", readyResp2.StatusCode)
+			}
+
+			milestone := transportE2EGetJSON(t, restarted.Client, restarted.URL+"/api/project_milestone/"+milestoneID, admin)
+			titleVal, _ := transportE2EPath(milestone, "data.attributes.title")
+			if titleVal != "Alpha Launch" {
+				t.Fatalf("restarted project_milestone title = %v, want Alpha Launch", titleVal)
+			}
+		})
+	}
+}

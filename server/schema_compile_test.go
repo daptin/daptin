@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/artpar/api2go-adapter/gingonic"
 	"github.com/artpar/api2go/v2"
@@ -18,6 +20,7 @@ import (
 	"github.com/daptin/daptin/server/table_info"
 	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
+	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -470,21 +473,6 @@ Relations:
 `,
 		},
 		{
-			name: "join_table_exceeds_63_bytes",
-			schema: `Tables:
-  - TableName: long_entity_alpha_name
-    Columns:
-      - {Name: title, ColumnType: label, DataType: varchar(100)}
-  - TableName: long_entity_beta_name
-    Columns:
-      - {Name: title, ColumnType: label, DataType: varchar(100)}
-Relations:
-  - Subject: long_entity_alpha_name
-    Relation: has_many
-    Object: long_entity_beta_name
-`,
-		},
-		{
 			name: "belongs_to_collides_with_existing_non_fk_column",
 			schema: `Tables:
   - TableName: ticket
@@ -507,6 +495,53 @@ Relations:
 			}
 		})
 	}
+
+	t.Run("accepts_long_join_table_relation_in_config_and_persisted_world", func(t *testing.T) {
+		const joinTable = "project_milestone_project_milestone_id_has_team_member_team_member_id"
+		if len(joinTable) <= 63 {
+			t.Fatalf("expected join table name %q to exceed 63 bytes, got %d", joinTable, len(joinTable))
+		}
+		for _, relType := range []string{"has_many", "has_many_and_belongs_to_many"} {
+			schema := []byte(`Tables:
+  - TableName: project_milestone
+    Columns:
+      - {Name: title, ColumnType: label, DataType: varchar(100)}
+  - TableName: team_member
+    Columns:
+      - {Name: full_name, ColumnType: label, DataType: varchar(100)}
+Relations:
+  - Subject: project_milestone
+    Relation: ` + relType + `
+    Object: team_member
+`)
+			if err := ValidateSchemaDocuments([]SchemaDocument{{Name: "schema_long_join.yaml", Body: schema}}, nil); err != nil {
+				t.Fatalf("expected %s relation with %d-byte join table to validate: %v", relType, len(joinTable), err)
+			}
+		}
+
+		existing := []table_info.TableInfo{
+			{
+				TableName: "project_milestone",
+				Columns:   []api2go.ColumnInfo{{Name: "title", ColumnName: "title", ColumnType: "label", DataType: "varchar(100)"}},
+				Relations: []api2go.TableRelation{
+					api2go.NewTableRelation("project_milestone", "belongs_to", resource.USER_ACCOUNT_TABLE_NAME),
+					api2go.NewTableRelation("project_milestone", "has_many", "usergroup"),
+					api2go.NewTableRelation("project_milestone", "has_many", "team_member"),
+				},
+			},
+			{
+				TableName: "team_member",
+				Columns:   []api2go.ColumnInfo{{Name: "full_name", ColumnName: "full_name", ColumnType: "label", DataType: "varchar(100)"}},
+				Relations: []api2go.TableRelation{
+					api2go.NewTableRelation("team_member", "belongs_to", resource.USER_ACCOUNT_TABLE_NAME),
+					api2go.NewTableRelation("team_member", "has_many", "usergroup"),
+				},
+			},
+		}
+		if err := ValidateSchemaDocuments(nil, existing); err != nil {
+			t.Fatalf("expected persisted user relation with %d-byte join table to pass restart validation: %v", len(joinTable), err)
+		}
+	})
 
 	t.Run("persisted_long_table_default_usergroup_relation_survives_restart", func(t *testing.T) {
 		existing := []table_info.TableInfo{
@@ -905,4 +940,122 @@ Relations:
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestLongJoinTableRelationValidatesAndStarts(t *testing.T) {
+	const joinTableName = "project_milestone_project_milestone_id_has_team_member_team_member_id"
+	if len(joinTableName) <= 63 {
+		t.Fatalf("expected join table name %q to exceed 63 bytes, got %d", joinTableName, len(joinTableName))
+	}
+
+	backends := []struct {
+		name   string
+		driver string
+	}{
+		{name: "sqlite", driver: "sqlite3"},
+		{name: "postgres", driver: "postgres"},
+	}
+
+	for _, backend := range backends {
+		t.Run(backend.name, func(t *testing.T) {
+			var db *sqlx.DB
+			var err error
+			if backend.driver == "sqlite3" {
+				db, err = sqlx.Open("sqlite3", ":memory:")
+				if err != nil {
+					t.Fatalf("open sqlite: %v", err)
+				}
+				defer db.Close()
+				db.SetMaxOpenConns(1)
+			} else {
+				dsn := os.Getenv("DAPTIN_TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("set DAPTIN_TEST_POSTGRES_DSN to run PostgreSQL long join table startup test")
+				}
+				db, err = sqlx.Open("postgres", dsn)
+				if err != nil {
+					t.Fatalf("open postgres: %v", err)
+				}
+				defer db.Close()
+				db.SetMaxOpenConns(1)
+
+				schemaName := fmt.Sprintf("long_join_%d", time.Now().UnixNano())
+				if _, err := db.Exec(`CREATE SCHEMA ` + schemaName); err != nil {
+					t.Fatalf("create test schema: %v", err)
+				}
+				t.Cleanup(func() {
+					_, _ = db.Exec(`SET search_path TO public`)
+					_, _ = db.Exec(`DROP SCHEMA ` + schemaName + ` CASCADE`)
+				})
+				if _, err := db.Exec(`SET search_path TO ` + schemaName); err != nil {
+					t.Fatalf("set search_path: %v", err)
+				}
+			}
+
+			statementbuilder.InitialiseStatementBuilder(backend.driver)
+			auth.PrepareAuthQueries()
+			oldCache := resource.OlricCache
+			resource.OlricCache = noopTestDMap{}
+			t.Cleanup(func() {
+				resource.OlricCache = oldCache
+				statementbuilder.InitialiseStatementBuilder("sqlite3")
+				auth.PrepareAuthQueries()
+			})
+
+			initCfg := baseCmsConfig()
+			initCfg.Tables = append(initCfg.Tables,
+				table_info.TableInfo{
+					TableName: "project_milestone",
+					Columns:   []api2go.ColumnInfo{{Name: "title", ColumnName: "title", ColumnType: "label", DataType: "varchar(100)"}},
+				},
+				table_info.TableInfo{
+					TableName: "team_member",
+					Columns:   []api2go.ColumnInfo{{Name: "full_name", ColumnName: "full_name", ColumnType: "label", DataType: "varchar(100)"}},
+				},
+			)
+			initCfg.AddRelations(api2go.NewTableRelation("project_milestone", "has_many", "team_member"))
+
+			if err := CompileAndValidateSchema(&initCfg); err != nil {
+				t.Fatalf("initial CompileAndValidateSchema failed: %v", err)
+			}
+			if err := InitialiseServerResources(&initCfg, db); err != nil {
+				t.Fatalf("initial InitialiseServerResources failed: %v", err)
+			}
+
+			rows, err := db.Queryx("SELECT * FROM " + joinTableName + " LIMIT 1")
+			if err != nil {
+				t.Fatalf("query %d-byte join table %s failed: %v", len(joinTableName), joinTableName, err)
+			}
+			_ = rows.Close()
+
+			router := gin.New()
+			api := api2go.NewAPIWithRouting("api", api2go.NewStaticResolver("/"), gingonic.New(router))
+			cruds := map[string]*resource.DbResource{}
+			if err := AddResourcesToApi2Go(api, initCfg.Tables, db, &resource.MiddlewareSet{}, nil, nil, cruds); err != nil {
+				t.Fatalf("initial AddResourcesToApi2Go failed: %v", err)
+			}
+
+			// Simulate restart/upgrade where the long join-table relation is loaded
+			// from the persisted world table rather than declared in config files.
+			existingTables, err := GetTablesFromWorld(db)
+			if err != nil {
+				t.Fatalf("GetTablesFromWorld failed: %v", err)
+			}
+			restartCfg := baseCmsConfig()
+			restartCfg.Tables = MergeTables(existingTables, restartCfg.Tables)
+
+			if err := CompileAndValidateSchema(&restartCfg); err != nil {
+				t.Fatalf("restart CompileAndValidateSchema failed on persisted long join relation: %v", err)
+			}
+			if err := InitialiseServerResources(&restartCfg, db); err != nil {
+				t.Fatalf("restart InitialiseServerResources failed: %v", err)
+			}
+			restartRouter := gin.New()
+			restartAPI := api2go.NewAPIWithRouting("api", api2go.NewStaticResolver("/"), gingonic.New(restartRouter))
+			restartCruds := map[string]*resource.DbResource{}
+			if err := AddResourcesToApi2Go(restartAPI, restartCfg.Tables, db, &resource.MiddlewareSet{}, nil, nil, restartCruds); err != nil {
+				t.Fatalf("restart AddResourcesToApi2Go failed: %v", err)
+			}
+		})
+	}
 }
