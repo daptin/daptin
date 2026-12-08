@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/auth"
@@ -273,6 +274,13 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 							Name: "location",
 							Type: graphql.String,
 						},
+						"attempt_state": {Type: graphql.String},
+						"bookable_ref":  {Type: graphql.String},
+						"booking_ref":   {Type: graphql.String},
+						"state":         {Type: graphql.String},
+						"start":         {Type: graphql.String},
+						"end":           {Type: graphql.String},
+						"time_zone":     {Type: graphql.String},
 					},
 				}),
 			},
@@ -998,14 +1006,17 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					if err != nil {
 						return nil, err
 					}
-					defer transaction.Commit()
+					defer transaction.Rollback()
 
 					response, err := resources[action.OnType].HandleActionRequest(actionRequest, req, transaction)
 					if err != nil {
-						transaction.Rollback()
+						return response, err
+					}
+					if err := transaction.Commit(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+						return nil, fmt.Errorf("commit action transaction: %w", err)
 					}
 
-					return response, err
+					return response, nil
 				},
 			}
 		}(a)

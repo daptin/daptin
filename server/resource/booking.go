@@ -5,12 +5,12 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	encodingjson "encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/mail"
 	"net/url"
 	"path"
 	"sort"
@@ -72,6 +72,8 @@ func (a *bookableAction) DoAction(_ actionresponse.Outcome, fields map[string]in
 		result, err = a.slots(fields, tx)
 	case "reserve":
 		result, err = a.reserve(fields, tx)
+	case "lookup_attempt", "fence_attempt":
+		result, err = a.resolveAttempt(fields, tx)
 	case "resolve_booking":
 		result, err = a.resolveBooking(fields, tx)
 	case "status", "cancel", "reschedule":
@@ -121,8 +123,29 @@ func (a *bookableAction) loadPage(ref daptinid.DaptinReferenceId, lock, requireP
 			return nil, err
 		}
 	}
-	row, _, err := a.cruds["bookable"].GetSingleRowByReferenceIdWithTransaction("bookable", ref, nil, tx)
-	if err != nil || (requirePublished && !bookingBool(row["published"])) {
+	var row map[string]interface{}
+	var err error
+	if lock && tx.DriverName() == "mysql" {
+		// A plain InnoDB read may still see the snapshot from action authorization.
+		rows, readErr := readBookingRows(tx, "bookable", goqu.Ex{"reference_id": ref[:]}, 1, true)
+		err = readErr
+		if err == nil {
+			if len(rows) == 0 {
+				err = sql.ErrNoRows
+			} else {
+				row = rows[0]
+			}
+		}
+	} else {
+		row, _, err = a.cruds["bookable"].GetSingleRowByReferenceIdWithTransaction("bookable", ref, nil, tx)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, bookingHTTP(http.StatusNotFound, "bookable not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if requirePublished && !bookingBool(row["published"]) {
 		return nil, bookingHTTP(http.StatusNotFound, "bookable not found")
 	}
 	return row, nil
@@ -137,13 +160,15 @@ func (a *bookableAction) loadReservePage(fields map[string]interface{}, tx *sqlx
 	if bookingBool(page["published"]) {
 		return page, nil
 	}
-	key, err := uuid.Parse(StringOrEmpty(fields["attempt_key"]))
-	if err != nil || key.Version() != 4 {
+	hash, err := bookingAttemptHash(ref, fields["attempt_key"])
+	if err != nil {
 		return nil, bookingHTTP(http.StatusNotFound, "bookable not found")
 	}
-	if existing, err := a.existingAttempt(bookingHash(ref.String(), key.String()), tx); err != nil {
+	booking, rejection, err := bookingAttemptRows(hash, true, tx)
+	if err != nil {
 		return nil, err
-	} else if existing == nil {
+	}
+	if booking == nil && rejection == nil {
 		return nil, bookingHTTP(http.StatusNotFound, "bookable not found")
 	}
 	return page, nil
@@ -270,7 +295,9 @@ func (a *bookableAction) setCalendar(fields map[string]interface{}, tx *sqlx.Tx)
 		}
 	} else {
 		for _, link := range links {
-			if _, err := a.cruds[bookableCollectionJoinTableName].deleteAfterAuthorizationWithTransaction(bookingRef(link["reference_id"]), a.request(http.MethodDelete, "/action/bookable/set_calendar", owner), tx); err != nil {
+			if _, err := a.cruds[bookableCollectionJoinTableName].deleteRelationshipAfterAuthorizationWithTransaction(
+				bookingRef(link["reference_id"]), a.request(http.MethodDelete, "/action/bookable/set_calendar", owner), tx, pageRow,
+			); err != nil {
 				return nil, err
 			}
 		}
@@ -945,21 +972,6 @@ func (a *bookableAction) request(method, route string, user *auth.SessionUser) a
 	return api2go.Request{PlainRequest: httpRequest}
 }
 
-func (a *bookableAction) existingAttempt(hash string, tx *sqlx.Tx) (map[string]interface{}, error) {
-	refs, err := GetReferenceIdByWhereClauseWithTransaction("booking", tx, goqu.Ex{"attempt_hash": hash})
-	if err != nil {
-		return nil, err
-	}
-	if len(refs) == 0 {
-		return nil, nil
-	}
-	if len(refs) != 1 {
-		return nil, errors.New("booking attempt is not unique")
-	}
-	row, _, err := a.cruds["booking"].GetSingleRowByReferenceIdWithTransaction("booking", refs[0], nil, tx)
-	return row, err
-}
-
 func (a *bookableAction) eventCalendar(page, collection map[string]interface{}, guestName, guestEmail string, start, end time.Time, uid string, tx *sqlx.Tx) (*ical.Calendar, string, error) {
 	calendar := ical.NewCalendar()
 	calendar.Props.SetText(ical.PropVersion, "2.0")
@@ -1044,51 +1056,29 @@ func (a *bookableAction) destinationPath(collection map[string]interface{}, file
 
 func (a *bookableAction) reserve(fields map[string]interface{}, tx *sqlx.Tx) (map[string]interface{}, error) {
 	pageRef := bookingRef(fields["bookable_ref"])
-	page, err := a.loadReservePage(fields, tx)
+	page, err := a.loadPage(pageRef, true, false, tx)
 	if err != nil {
 		return nil, err
 	}
-	owner, err := a.owner(page, tx)
+	owner, err := a.attemptOwner(page, fields, tx)
 	if err != nil {
 		return nil, err
 	}
-	active, ok := fields["sessionUser"].(*auth.SessionUser)
-	if !ok || active.UserReferenceId != owner.UserReferenceId {
-		return nil, bookingHTTP(http.StatusForbidden, "bookable owner context is required")
-	}
-	start, err := bookingTime(StringOrEmpty(fields["start"]))
+	attempt, err := parseBookingAttempt(pageRef, fields)
 	if err != nil {
 		return nil, err
 	}
-	name := strings.TrimSpace(StringOrEmpty(fields["guest_name"]))
-	email := strings.ToLower(strings.TrimSpace(StringOrEmpty(fields["guest_email"])))
-	if len(name) == 0 || len(name) > 200 || len(email) > 200 {
-		return nil, bookingHTTP(http.StatusBadRequest, "invalid guest details")
-	}
-	address, err := mail.ParseAddress(email)
-	if err != nil || address.Address != email {
-		return nil, bookingHTTP(http.StatusBadRequest, "invalid guest email")
-	}
-	key, err := uuid.Parse(StringOrEmpty(fields["attempt_key"]))
-	if err != nil || key.Version() != 4 {
-		return nil, bookingHTTP(http.StatusBadRequest, "attempt_key must be a UUIDv4")
-	}
-	attemptHash := bookingHash(pageRef.String(), key.String())
-	answers, _, err := canonicalBookingAnswers(fields["answers"])
-	if err != nil {
-		return nil, err
-	}
-	requestHash := bookingHash(pageRef.String(), start.Format(time.RFC3339Nano), name, email, answers)
-	existing, err := a.existingAttempt(attemptHash, tx)
+	existing, rejected, err := bookingAttemptOutcome(page, attempt, true, tx)
 	if err != nil {
 		return nil, err
 	}
 	if existing != nil {
-		if StringOrEmpty(existing["request_hash"]) != requestHash {
-			return nil, bookingHTTP(http.StatusConflict, "attempt key was used for another request")
-		}
 		return a.bookingResult(existing, page)
 	}
+	if rejected {
+		return nil, bookingHTTP(http.StatusConflict, "reservation attempt was rejected")
+	}
+	start := attempt.start
 	p, err := parseBookingPolicy(page)
 	if err != nil {
 		return nil, err
@@ -1121,7 +1111,7 @@ func (a *bookableAction) reserve(fields map[string]interface{}, tx *sqlx.Tx) (ma
 	}
 	end := start.Add(time.Duration(p.duration) * time.Minute)
 	uid := uuid.NewString()
-	event, organizer, err := a.eventCalendar(page, calendars.destination, name, email, start, end, uid, tx)
+	event, organizer, err := a.eventCalendar(page, calendars.destination, attempt.name, attempt.email, start, end, uid, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -1152,8 +1142,8 @@ func (a *bookableAction) reserve(fields map[string]interface{}, tx *sqlx.Tx) (ma
 	}
 	model := api2go.NewApi2GoModelWithData("booking", nil, int64(a.cruds["booking"].TableInfo().DefaultPermission), nil, map[string]interface{}{
 		"bookable_id": pageRef.String(), "calendar_id": eventRef.String(), "starts_at": start, "ends_at": end,
-		"state": "confirmed", "guest_name": name, "guest_email": email,
-		"attempt_hash": attemptHash, "request_hash": requestHash, "answers": answers,
+		"state": "confirmed", "guest_name": attempt.name, "guest_email": attempt.email,
+		"attempt_hash": attempt.hash, "request_hash": attempt.requestHash, "answers": attempt.answers,
 	})
 	created, err := a.cruds["booking"].CreateWithTransaction(model, a.request(http.MethodPost, "/action/bookable/reserve", owner), tx)
 	if err != nil {

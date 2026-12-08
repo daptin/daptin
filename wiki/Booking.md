@@ -47,7 +47,7 @@ Add each required source calendar with `POST /action/bookable/set_calendar` as t
 {"bookable_ref":"BOOKABLE_REFERENCE_ID","calendar_ref":"COLLECTION_REFERENCE_ID","enabled":true}
 ```
 
-Use `enabled:false` to remove a source calendar. Include the destination collection if its existing events should block slots. The action changes the ordinary `bookable` to `collection` relationship; the owner can only add collections they may peek or read and refer to. An offer without a required calendar cannot serve slots. Set `published` to false to stop new public reservations. Existing guests can still check or cancel their bookings.
+Use `enabled:false` to remove a source calendar. The booking page owner can remove the relationship even after losing access to the calendar. Include the destination collection if its existing events should block slots. Adding a calendar requires permission to peek or read it and to refer to it. An offer without a required calendar cannot serve slots. Set `published` to false to stop new public reservations. Existing guests can still check or cancel their bookings.
 
 ## Public actions
 
@@ -72,6 +72,35 @@ Content-Type: application/json
 ```
 
 The action locks the offer and all required collections, checks availability again, and writes one booking and its calendar event in the same database transaction. A taken slot returns HTTP 409. Repeating the same attempt key and details returns the same booking reference and guest token, including after a server restart or after the offer is unpublished. Reusing the key with different details returns HTTP 409. Two guests racing for the final place cannot both confirm.
+
+### Recovering an uncertain reservation
+
+Keep the original request body, including its UUIDv4 attempt key, if a reserve
+request times out. An availability conflict on retry leaves the original
+attempt unresolved. Send that same body to `POST /action/bookable/lookup_attempt`
+to read its outcome, or to `POST /action/bookable/fence_attempt` to close it
+before choosing another time.
+
+| `Attributes.attempt_state` | Meaning |
+| --- | --- |
+| `unknown` | Lookup found no outcome. The request can still commit. |
+| `committed` | The original booking exists. The response includes its booking reference, current booking state, and private guest token. |
+| `rejected` | The attempt is permanently closed. A delayed reserve using its key cannot create a booking. |
+
+Lookup is read-only. Fence returns the committed receipt if reserve won the
+race. Otherwise it records a rejection before replying and creates no booking,
+calendar event, or invitation. If the fence itself times out, retry it with the
+same body before booking another time. A payload mismatch on a published offer
+returns HTTP 409 without a receipt. After unpublishing, the original matching
+payload can still retrieve its committed or rejected outcome. Unknown guest
+attempts against an unpublished offer return HTTP 404.
+
+Daptin keeps up to 4,096 compact rejection records per bookable. These records
+have no time-to-live because a UUIDv4 key has no expiration. A new fence at the
+limit returns HTTP 429 and the attempt remains unresolved. The existing
+`booking` record holds the receipt for a committed attempt.
+
+### Managing confirmed bookings
 
 Changing `date_overrides` does not move or cancel confirmed bookings. Confirmed bookings continue to count toward capacity and daily or weekly limits, and their calendar events still block overlapping slots when that calendar is required. A closed date offers no new starts, including starts outside the old weekly hours. Reservation and rescheduling recheck the current policy; an existing booking remains available through status and cancellation.
 

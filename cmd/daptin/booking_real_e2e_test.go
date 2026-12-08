@@ -24,13 +24,16 @@ func TestPublicBookingPostgresRealE2E(t *testing.T) {
 	requireRealE2E(t)
 	dsn := os.Getenv("DAPTIN_TEST_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("set DAPTIN_TEST_POSTGRES_DSN to a disposable PostgreSQL database")
+		if os.Getenv("DAPTIN_E2E_MAIL_POSTGRES_BIN") == "" {
+			t.Skip("set DAPTIN_TEST_POSTGRES_DSN or DAPTIN_E2E_MAIL_POSTGRES_BIN for disposable PostgreSQL")
+		}
+		dsn = mailProtocolDatabase(t).connectionString
 	}
 	runPublicBookingRealE2E(t, "postgres", dsn)
 }
 
-func runPublicBookingRealE2E(t *testing.T, databaseType, connectionString string) {
-	schema := fmt.Sprintf(`Tables:
+func bookingE2ESchema() string {
+	return fmt.Sprintf(`Tables:
   - TableName: collection
     DefaultPermission: %d
     AccessGroups:
@@ -69,8 +72,13 @@ func runPublicBookingRealE2E(t *testing.T, databaseType, connectionString string
 `, auth.UserCRUD|auth.UserExecute, auth.GroupCRUD, auth.UserCRUD, auth.GroupCRUD,
 		auth.GuestExecute|auth.UserCRUD, auth.UserCRUD|auth.UserExecute, auth.GroupCRUD,
 		auth.UserCRUD, auth.GroupCRUD, auth.GroupRefer, auth.GroupRefer, auth.GuestRefer, auth.GuestRefer)
+}
+
+func bookingE2EServerStarter(t *testing.T, databaseType, connectionString string) func() *daptinE2EFixture {
+	t.Helper()
+	schema := bookingE2ESchema()
 	usedPorts := map[int]bool{}
-	startServer := func() *daptinE2EFixture {
+	return func() *daptinE2EFixture {
 		port := freeTransportE2EPort(t, usedPorts)
 		httpsPort := freeTransportE2EPort(t, usedPorts)
 		olricPort := freeTransportE2EPortPair(t, usedPorts)
@@ -80,6 +88,10 @@ func runPublicBookingRealE2E(t *testing.T, databaseType, connectionString string
 		})
 		return &daptinE2EFixture{URL: base, Client: &http.Client{Timeout: 20 * time.Second}, Process: process}
 	}
+}
+
+func runPublicBookingRealE2E(t *testing.T, databaseType, connectionString string) {
+	startServer := bookingE2EServerStarter(t, databaseType, connectionString)
 	firstServer := startServer()
 	admin := firstServer.SignupAdmin(t)
 	ftpE2ESetConfig(t, firstServer.Client, firstServer.URL, admin, "caldav.enable", "true")
@@ -419,22 +431,7 @@ func runPublicBookingRealE2E(t *testing.T, databaseType, connectionString string
 	if !strings.Contains(fmt.Sprint(statusAfterReset), policyStart) || !strings.Contains(fmt.Sprint(statusAfterReset), "confirmed") {
 		t.Fatalf("removing the date override changed an existing booking: %#v", statusAfterReset)
 	}
-	mailServer := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "mail_server", map[string]interface{}{
-		"hostname": "localhost", "is_enabled": false, "listen_interface": "127.0.0.1:0",
-		"max_size": 10000, "max_clients": 1, "xclient_on": false,
-		"always_on_tls": false, "authentication_required": false,
-	})
-	mailAccount := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "mail_account", map[string]interface{}{
-		"username": "bookings@localhost", "password": "testpass123", "password_md5": "testpass123", "mail_server_id": mailServer,
-	})
-	certificate := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "certificate", map[string]interface{}{
-		"hostname": "localhost", "issuer": "self",
-	})
-	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/certificate/generate_self_certificate", admin,
-		map[string]interface{}{"attributes": map[string]interface{}{"certificate_id": certificate}}, http.StatusOK)
-	davE2EExpect(t, davE2ERequest(fixture.Client, http.MethodPatch,
-		fixture.URL+"/api/collection/"+collectionID+"/relationships/scheduling_mail_account_id", admin,
-		"application/vnd.api+json", fmt.Sprintf(`{"data":{"type":"mail_account","id":%q}}`, mailAccount), nil), http.StatusNoContent)
+	enableBookingE2ECalendarMail(t, fixture, admin, collectionID)
 	connected := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/reserve", "",
 		map[string]interface{}{"bookable_ref": bookableID, "start": day + "T11:00:00Z", "guest_name": "Invited Guest",
 			"guest_email": "invited@example.net", "attempt_key": uuid.NewString()}, http.StatusOK)
@@ -517,13 +514,22 @@ func runPublicBookingRealE2E(t *testing.T, databaseType, connectionString string
 		map[string]interface{}{"booking_ref": zoneBookingID, "token": zoneToken}, http.StatusOK))
 	zoneReceipt(accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/cancel", "",
 		map[string]interface{}{"booking_ref": zoneBookingID, "token": zoneToken}, http.StatusOK))
+	detachHost := map[string]interface{}{"bookable_ref": bookableID, "calendar_ref": hostCollectionID, "enabled": false}
+	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/set_calendar", hostToken,
+		detachHost, http.StatusForbidden)
+	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/collection/share_user", hostToken,
+		map[string]interface{}{"calendar_reference_id": hostCollectionID, "user_account_id": match[1], "permission": int64(auth.GroupCreate)}, http.StatusOK)
+	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/slots", "",
+		map[string]interface{}{"bookable_ref": bookableID, "date": day}, http.StatusConflict)
 	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/set_calendar", ownerToken,
-		map[string]interface{}{"bookable_ref": bookableID, "calendar_ref": hostCollectionID, "enabled": false}, http.StatusOK)
+		detachHost, http.StatusOK)
 	withoutHost := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/slots", "",
 		map[string]interface{}{"bookable_ref": bookableID, "date": day}, http.StatusOK)
 	if !strings.Contains(fmt.Sprint(withoutHost), day+"T12:00:00Z") {
 		t.Fatalf("removing a required host did not update availability: %#v", withoutHost)
 	}
+	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/set_calendar", ownerToken,
+		map[string]interface{}{"bookable_ref": bookableID, "calendar_ref": hostCollectionID, "enabled": true}, http.StatusForbidden)
 	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/bookable/"+bookableID, ownerToken,
 		accessGroupsE2ERecordPayload("bookable", bookableID, map[string]interface{}{"published": false}), http.StatusOK)
 	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/slots", "",
@@ -572,4 +578,25 @@ func runPublicBookingRealE2E(t *testing.T, databaseType, connectionString string
 		accessGroupsE2ERecordPayload("bookable", bookableID, map[string]interface{}{"permission": 0}), http.StatusOK)
 	accessGroupsE2ERequestJSON(t, restarted.Client, http.MethodPost, restarted.URL+"/action/bookable/set_calendar", ownerToken,
 		map[string]interface{}{"bookable_ref": bookableID, "calendar_ref": collectionID, "enabled": false}, http.StatusForbidden)
+
+}
+
+func enableBookingE2ECalendarMail(t *testing.T, fixture *daptinE2EFixture, admin, collectionID string) {
+	t.Helper()
+	mailServer := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "mail_server", map[string]interface{}{
+		"hostname": "localhost", "is_enabled": false, "listen_interface": "127.0.0.1:0",
+		"max_size": 10000, "max_clients": 1, "xclient_on": false,
+		"always_on_tls": false, "authentication_required": false,
+	})
+	mailAccount := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "mail_account", map[string]interface{}{
+		"username": "bookings@localhost", "password": "testpass123", "password_md5": "testpass123", "mail_server_id": mailServer,
+	})
+	certificate := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "certificate", map[string]interface{}{
+		"hostname": "localhost", "issuer": "self",
+	})
+	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/certificate/generate_self_certificate", admin,
+		map[string]interface{}{"attributes": map[string]interface{}{"certificate_id": certificate}}, http.StatusOK)
+	davE2EExpect(t, davE2ERequest(fixture.Client, http.MethodPatch,
+		fixture.URL+"/api/collection/"+collectionID+"/relationships/scheduling_mail_account_id", admin,
+		"application/vnd.api+json", fmt.Sprintf(`{"data":{"type":"mail_account","id":%q}}`, mailAccount), nil), http.StatusNoContent)
 }

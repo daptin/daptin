@@ -57,6 +57,25 @@ For a focused run while developing:
 DAPTIN_REAL_E2E=1 go test -count=1 -run '^TestExampleRealE2E$' ./cmd/daptin
 ```
 
+## Booking attempt resolution
+
+`TestBookingAttemptResolutionRealE2E` covers standalone SQLite, standalone
+PostgreSQL, and two Daptin processes in one PostgreSQL-backed Olric cluster.
+It drops reserve and fence responses, verifies both database lock orderings
+and commit failures with controlled PostgreSQL probes, checks replay after a
+node restart, and fills the SQLite rejection limit through schema import.
+
+```bash
+go build -o /tmp/daptin-booking-test ./cmd/daptin
+DAPTIN_REAL_E2E=1 DAPTIN_E2E_BINARY=/tmp/daptin-booking-test \
+  DAPTIN_E2E_MAIL_POSTGRES_BIN=/path/to/postgresql/bin \
+  go test ./cmd/daptin -run '^TestBookingAttemptResolutionRealE2E$' -count=1 -v
+```
+
+Set `DAPTIN_TEST_BOOKING_MYSQL_DSN` to an empty, disposable MariaDB database
+to include the two-process MariaDB case. The PostgreSQL tests create private
+databases and sockets.
+
 ## Asset browser acceptance
 
 `TestAssetPassiveDeliveryRealE2E` covers private uploads, SVG rejection, MIME
