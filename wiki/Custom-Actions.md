@@ -360,7 +360,8 @@ Store a value (for frontend localStorage).
 
 ## Performers (EXECUTE)
 
-Registered handlers that perform operations.
+Registered handlers that perform operations. For implementation, registration,
+and tests, see [[Contributing-Action-Performers]].
 
 ### $network.request
 
