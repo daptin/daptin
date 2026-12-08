@@ -1,7 +1,6 @@
 package server
 
 import (
-	"fmt"
 	"github.com/daptin/daptin/server/actionresponse"
 	"strings"
 
@@ -88,18 +87,19 @@ func CheckSystemSecrets(store *resource.ConfigStore, transaction *sqlx.Tx) error
 
 }
 
-func AddResourcesToApi2Go(api *api2go.API, tables []table_info.TableInfo, db database.DatabaseConnection, ms *resource.MiddlewareSet, configStore *resource.ConfigStore, olricDb *olric.EmbeddedClient, cruds map[string]*resource.DbResource) error {
+func AddResourcesToApi2Go(api *api2go.API, tables []table_info.TableInfo, db database.DatabaseConnection, ms *resource.MiddlewareSet, configStore *resource.ConfigStore, olricDb *olric.EmbeddedClient, cruds map[string]*resource.DbResource) {
 	for _, table := range tables {
 
 		if table.TableName == "" {
-			return fmt.Errorf("cannot register resource with empty table name")
+			log.Errorf("Table name is empty, not adding to JSON API, as it will create conflict: %v", table)
+			continue
 		}
 
 		model := api2go.NewApi2GoModel(table.TableName, table.Columns, int64(table.DefaultPermission), table.Relations)
 
 		res, err := resource.NewDbResource(model, db, ms, cruds, configStore, olricDb, table)
 		if err != nil {
-			return fmt.Errorf("initialize resource %s: %w", table.TableName, err)
+			panic(err)
 		}
 
 		cruds[table.TableName] = res
@@ -109,23 +109,17 @@ func AddResourcesToApi2Go(api *api2go.API, tables []table_info.TableInfo, db dat
 			continue
 		}
 
-		if err := addApi2GoResource(api, table.TableName, model, res); err != nil {
-			return err
-		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Errorf("Recovered in adding routes for table [%v]", table.TableName)
+					log.Errorf("Error was: %v", r)
+				}
+			}()
+			api.AddResource(model, res)
+		}()
 	}
 
-	return nil
-}
-
-func addApi2GoResource(api *api2go.API, resourceName string, model api2go.Api2GoModel, source interface{}) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			log.Errorf("Failed to add routes for [%v]: %v", resourceName, r)
-			err = fmt.Errorf("register routes for %s: %v", resourceName, r)
-		}
-	}()
-	api.AddResource(model, source)
-	return nil
 }
 
 func GetTablesFromWorld(db database.DatabaseConnection) ([]table_info.TableInfo, error) {
@@ -359,22 +353,16 @@ func ActionPerformersListToMap(interfaces []actionresponse.ActionPerformerInterf
 }
 
 func AddStreamsToApi2Go(api *api2go.API, processors []*resource.StreamProcessor, db database.DatabaseConnection,
-	middlewareSet *resource.MiddlewareSet, configStore *resource.ConfigStore) error {
+	middlewareSet *resource.MiddlewareSet, configStore *resource.ConfigStore) {
 
 	for _, processor := range processors {
 
 		contract := processor.GetContract()
-		if contract.StreamName == "" {
-			return fmt.Errorf("cannot register stream with empty stream name")
-		}
 		model := api2go.NewApi2GoModel(contract.StreamName, contract.Columns, 0, nil)
-		if err := addApi2GoResource(api, "stream "+contract.StreamName, model, processor); err != nil {
-			return err
-		}
+		api.AddResource(model, processor)
 
 	}
 
-	return nil
 }
 
 func GetStreamProcessors(config *resource.CmsConfig, store *resource.ConfigStore,

@@ -835,6 +835,7 @@ func RecoverStartupActions(explicitActions map[[2]string]struct{}, tx *sqlx.Tx) 
 		{USER_ACCOUNT_TABLE_NAME, "signup"}:  true,
 		{USER_ACCOUNT_TABLE_NAME, "signin"}:  true,
 		{"world", "become_an_administrator"}: true,
+		{"world", "validate_system_schema"}:  true,
 		{"world", "upload_system_schema"}:    true,
 		{"world", "restart_daptin"}:          true,
 	}

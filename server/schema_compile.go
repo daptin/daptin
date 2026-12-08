@@ -1,9 +1,9 @@
 package server
 
 import (
-	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -38,8 +38,10 @@ type SchemaDocument struct {
 // tables without touching any database or HTTP listener.
 func ValidateSchemaDocuments(docs []SchemaDocument, existingTables []table_info.TableInfo) error {
 	config := baseCmsConfig()
+	actions := actionSet{}
+	actions.add(config.Actions)
 	for _, doc := range docs {
-		parsed, err := parseSchemaDocument(doc.Name, doc.Body)
+		parsed, err := parseSchemaUpload(doc.Name, doc.Body)
 		if err != nil {
 			return err
 		}
@@ -48,7 +50,8 @@ func ValidateSchemaDocuments(docs []SchemaDocument, existingTables []table_info.
 		config.Imports = append(config.Imports, parsed.Imports...)
 		config.Streams = append(config.Streams, parsed.Streams...)
 		config.Tasks = append(config.Tasks, parsed.Tasks...)
-		config.Actions = append(config.Actions, parsed.Actions...)
+		actions.add(parsed.Actions)
+		config.Actions = actions.actions
 		config.StateMachineDescriptions = append(config.StateMachineDescriptions, parsed.StateMachineDescriptions...)
 		config.ExchangeContracts = append(config.ExchangeContracts, parsed.ExchangeContracts...)
 		if parsed.EnableGraphQL {
@@ -73,12 +76,22 @@ func ValidateSchemaFolder(schemaFolder string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("schema folder %q is not a directory", schemaFolder)
 	}
-	config, errs := loadConfigFilesFromDirs(schemaFolder)
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	paths, err := filepath.Glob(filepath.Join(schemaFolder, "schema_*.*"))
+	if err != nil {
+		return err
 	}
-	config.Tables = MergeTables(nil, config.Tables)
-	return CompileAndValidateSchema(&config)
+	var docs []SchemaDocument
+	for _, path := range paths {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".json", ".yaml", ".yml":
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			docs = append(docs, SchemaDocument{Name: path, Body: body})
+		}
+	}
+	return ValidateSchemaDocuments(docs, nil)
 }
 
 // CompileAndValidateSchema deep-copies config, runs Daptin's in-memory graph

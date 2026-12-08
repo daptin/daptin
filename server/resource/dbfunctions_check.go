@@ -327,14 +327,14 @@ func PrintRelations(relations []api2go.TableRelation) {
 
 }
 
-func CheckAllTableStatus(initConfig *CmsConfig, db database.DatabaseConnection) error {
+func CheckAllTableStatus(initConfig *CmsConfig, db database.DatabaseConnection) {
 
 	var tables []table_info.TableInfo
 	tableCreatedMap := map[string]bool{}
 
 	for _, table := range initConfig.Tables {
 		if len(table.TableName) < 2 {
-			return fmt.Errorf("invalid table name %q: must be at least 2 characters", table.TableName)
+			continue
 		}
 
 		if !tableCreatedMap[table.TableName] {
@@ -342,14 +342,14 @@ func CheckAllTableStatus(initConfig *CmsConfig, db database.DatabaseConnection) 
 			err := CheckTable(&table, db)
 			if err != nil {
 				CheckErr(err, "Failed to check and create table: [%v]", table.TableName)
-				return fmt.Errorf("check table %s: %w", table.TableName, err)
+			} else {
+				tables = append(tables, table)
+				CheckErr(err, "Failed to commit create table txn after failure")
 			}
-			tableCreatedMap[table.TableName] = true
-			tables = append(tables, table)
 		}
 	}
 	initConfig.Tables = tables
-	return nil
+	return
 }
 
 func CreateAMapOfColumnsWeWantInTheFinalTable(tableInfo *table_info.TableInfo) (map[string]bool, map[string]api2go.ColumnInfo) {

@@ -7,14 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/artpar/api2go/v2"
-	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/auth"
-	"github.com/daptin/daptin/server/fsm"
 	"github.com/daptin/daptin/server/resource"
-	"github.com/daptin/daptin/server/rootpojo"
 	"github.com/daptin/daptin/server/table_info"
-	"github.com/daptin/daptin/server/task"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -49,11 +44,99 @@ func decodeWorldTableRow(name string, row map[string]interface{}) (table_info.Ta
 	return table, nil
 }
 
+func validateSchemaUpload(name string, body []byte, tx *sqlx.Tx) (resource.CmsConfig, map[string]table_info.TableInfo, error) {
+	config, err := parseSchemaUpload(name, body)
+	if err != nil {
+		return config, nil, err
+	}
+	worlds, err := resource.GetWorldTableMapBy("table_name", tx)
+	if err != nil {
+		return config, nil, err
+	}
+	worldNames := make([]string, 0, len(worlds))
+	for tableName := range worlds {
+		worldNames = append(worldNames, tableName)
+	}
+	sort.Strings(worldNames)
+
+	decodedWorlds := make(map[string]table_info.TableInfo, len(worlds))
+	candidateTables := make([]table_info.TableInfo, 0, len(worlds)+len(config.Tables))
+	candidateIndex := make(map[string]int, len(worlds)+len(config.Tables))
+	for _, tableName := range worldNames {
+		row := worlds[tableName]
+		if row == nil {
+			continue
+		}
+		table, err := decodeWorldTableRow(tableName, row)
+		if err != nil {
+			return config, nil, err
+		}
+		decodedWorlds[tableName] = table
+		if table.IsJoinTable || strings.Contains(table.TableName, "_has_") || resource.EndsWithCheck(table.TableName, "_audit") {
+			continue
+		}
+		candidateIndex[table.TableName] = len(candidateTables)
+		candidateTables = append(candidateTables, cloneTableInfo(table))
+	}
+	for _, stdTable := range resource.StandardTables {
+		if _, exists := candidateIndex[stdTable.TableName]; exists {
+			continue
+		}
+		candidateIndex[stdTable.TableName] = len(candidateTables)
+		candidateTables = append(candidateTables, cloneTableInfo(stdTable))
+	}
+	for _, uploaded := range config.Tables {
+		if idx, exists := candidateIndex[uploaded.TableName]; exists {
+			candidateTables[idx] = mergeTableConfigIntoExisting(candidateTables[idx], cloneTableInfo(uploaded), true)
+			continue
+		}
+		candidateIndex[uploaded.TableName] = len(candidateTables)
+		candidateTables = append(candidateTables, cloneTableInfo(uploaded))
+	}
+
+	candidateStreams := append([]resource.StreamContract(nil), config.Streams...)
+	streamNames := make(map[string]bool, len(config.Streams))
+	for _, stream := range config.Streams {
+		streamNames[stream.StreamName] = true
+	}
+	rows, err := resource.GetObjectByWhereClauseWithTransaction("stream", tx)
+	if err != nil {
+		return config, nil, err
+	}
+	for _, row := range rows {
+		name := resource.StringOrEmpty(row["stream_name"])
+		if streamNames[name] {
+			continue
+		}
+		var stream resource.StreamContract
+		if err := jsonstd.Unmarshal([]byte(resource.StringOrEmpty(row["stream_contract"])), &stream); err != nil {
+			return config, nil, fmt.Errorf("read stream %s: %w", name, err)
+		}
+		stream.StreamName = name
+		candidateStreams = append(candidateStreams, stream)
+		streamNames[name] = true
+	}
+	for _, stdStream := range resource.StandardStreams {
+		if !streamNames[stdStream.StreamName] {
+			candidateStreams = append(candidateStreams, stdStream)
+		}
+	}
+
+	candidate := config
+	candidate.Tables = candidateTables
+	candidate.Streams = candidateStreams
+	if err := CompileAndValidateSchema(&candidate); err != nil {
+		return config, nil, err
+	}
+
+	return config, decodedWorlds, nil
+}
+
 // schemaInstaller persists definitions through the existing schema synchronizers.
 // Physical schema changes and runtime construction remain startup responsibilities.
 func schemaInstaller(cruds map[string]*resource.DbResource, configStore *resource.ConfigStore) func(string, []byte, *sqlx.Tx) error {
 	return func(name string, body []byte, tx *sqlx.Tx) error {
-		config, err := parseSchemaDocument(name, body)
+		config, decodedWorlds, err := validateSchemaUpload(name, body, tx)
 		if err != nil {
 			return err
 		}
@@ -64,77 +147,6 @@ func schemaInstaller(cruds map[string]*resource.DbResource, configStore *resourc
 				return fmt.Errorf("import entity %s is unavailable; restart after installing its schema, then use the data import action", item.Entity)
 			}
 		}
-		worlds, err := resource.GetWorldTableMapBy("table_name", tx)
-		if err != nil {
-			return err
-		}
-		worldNames := make([]string, 0, len(worlds))
-		for tableName := range worlds {
-			worldNames = append(worldNames, tableName)
-		}
-		sort.Strings(worldNames)
-
-		decodedWorlds := make(map[string]table_info.TableInfo, len(worlds))
-		candidateTables := make([]table_info.TableInfo, 0, len(worlds)+len(config.Tables))
-		candidateIndex := make(map[string]int, len(worlds)+len(config.Tables))
-		for _, tableName := range worldNames {
-			row := worlds[tableName]
-			if row == nil {
-				continue
-			}
-			table, err := decodeWorldTableRow(tableName, row)
-			if err != nil {
-				return err
-			}
-			decodedWorlds[tableName] = table
-			if table.IsJoinTable || strings.Contains(table.TableName, "_has_") || resource.EndsWithCheck(table.TableName, "_audit") {
-				continue
-			}
-			candidateIndex[table.TableName] = len(candidateTables)
-			candidateTables = append(candidateTables, cloneTableInfo(table))
-		}
-		for _, stdTable := range resource.StandardTables {
-			if _, exists := candidateIndex[stdTable.TableName]; exists {
-				continue
-			}
-			candidateIndex[stdTable.TableName] = len(candidateTables)
-			candidateTables = append(candidateTables, cloneTableInfo(stdTable))
-		}
-		for _, uploaded := range config.Tables {
-			if idx, exists := candidateIndex[uploaded.TableName]; exists {
-				candidateTables[idx] = mergeTableConfigIntoExisting(candidateTables[idx], cloneTableInfo(uploaded), true)
-				continue
-			}
-			candidateIndex[uploaded.TableName] = len(candidateTables)
-			candidateTables = append(candidateTables, cloneTableInfo(uploaded))
-		}
-
-		candidateStreams := append([]resource.StreamContract(nil), config.Streams...)
-		uploadedStreamNames := make(map[string]bool, len(config.Streams))
-		for _, stream := range config.Streams {
-			uploadedStreamNames[stream.StreamName] = true
-		}
-		for _, stdStream := range resource.StandardStreams {
-			if !uploadedStreamNames[stdStream.StreamName] {
-				candidateStreams = append(candidateStreams, stdStream)
-			}
-		}
-
-		candidate := resource.CmsConfig{
-			Tables:                   candidateTables,
-			Relations:                append([]api2go.TableRelation(nil), config.Relations...),
-			Actions:                  append([]actionresponse.Action(nil), config.Actions...),
-			StateMachineDescriptions: append([]fsm.LoopbookFsmDescription(nil), config.StateMachineDescriptions...),
-			Streams:                  candidateStreams,
-			Tasks:                    append([]task.Task(nil), config.Tasks...),
-			ExchangeContracts:        append([]resource.ExchangeContract(nil), config.ExchangeContracts...),
-			Imports:                  append([]rootpojo.DataFileImport(nil), config.Imports...),
-			EnableGraphQL:            config.EnableGraphQL,
-		}
-		if err := CompileAndValidateSchema(&candidate); err != nil {
-			return err
-		}
-
 		affected := make(map[string]bool)
 		for _, table := range config.Tables {
 			affected[table.TableName] = true

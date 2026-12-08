@@ -2,7 +2,13 @@ package server
 
 import (
 	json1 "encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/fsm"
@@ -13,10 +19,6 @@ import (
 	yaml2 "github.com/ghodss/yaml"
 	"github.com/gobuffalo/flect"
 	log "github.com/sirupsen/logrus"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 )
 
 // actionIdentity keys an action by the table it runs on and its name.
@@ -86,73 +88,40 @@ func LoadConfigFiles() (resource.CmsConfig, []error) {
 }
 
 func loadStartupConfigFiles() (resource.CmsConfig, map[[2]string]struct{}, []error) {
-	dirs := []string{"."}
-	if schemaPath, specifiedSchemaPath := os.LookupEnv("DAPTIN_SCHEMA_FOLDER"); specifiedSchemaPath {
+	explicitActions := make(map[[2]string]struct{})
+
+	var err error
+
+	errs := make([]error, 0)
+	globalInitConfig := baseCmsConfig()
+	actions := actionSet{}
+	actions.add(globalInitConfig.Actions)
+
+	schemaPath, specifiedSchemaPath := os.LookupEnv("DAPTIN_SCHEMA_FOLDER")
+
+	var files1 []string
+	if specifiedSchemaPath {
+
 		if len(schemaPath) == 0 {
 			schemaPath = "."
 		}
-		dirs = append(dirs, schemaPath)
-	}
-	return loadConfigFilesAndActionsFromDirs(dirs...)
-}
 
-func loadConfigFilesFromDirs(dirs ...string) (resource.CmsConfig, []error) {
-	config, _, errs := loadConfigFilesAndActionsFromDirs(dirs...)
-	return config, errs
-}
-
-// loadConfigFilesAndActionsFromDirs also reports which actions the schema
-// files define explicitly, so startup recovery leaves those untouched.
-func loadConfigFilesAndActionsFromDirs(dirs ...string) (resource.CmsConfig, map[[2]string]struct{}, []error) {
-	explicitActions := make(map[[2]string]struct{})
-	errs := make([]error, 0)
-	globalInitConfig := baseCmsConfig()
-	actions := &actionSet{}
-	actions.add(globalInitConfig.Actions)
-	addActions := func(defined []actionresponse.Action) {
-		actions.add(defined)
-		globalInitConfig.Actions = actions.actions
-	}
-
-	type discoveredFile struct {
-		dir  string
-		path string
-	}
-
-	discovered := make([]discoveredFile, 0)
-	seenPaths := make(map[string]bool)
-	for _, dir := range dirs {
-		if dir == "" {
-			continue
+		if schemaPath[len(schemaPath)-1] != os.PathSeparator {
+			schemaPath = schemaPath + string(os.PathSeparator)
 		}
-		pattern := "schema_*.*"
-		cleanDir := filepath.Clean(dir)
-		if cleanDir != "." {
-			pattern = filepath.Join(dir, "schema_*.*")
-		}
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("glob schema files in %q: %w", dir, err))
-			return globalInitConfig, explicitActions, errs
-		}
-		for _, fileName := range matches {
-			key := canonicalSchemaFilePath(fileName)
-			if seenPaths[key] {
-				continue
-			}
-			seenPaths[key] = true
-			discovered = append(discovered, discoveredFile{dir: dir, path: fileName})
-		}
+		files1, _ = filepath.Glob(schemaPath + "schema_*.*")
 	}
 
-	fileList := make([]string, 0, len(discovered))
-	for _, item := range discovered {
-		fileList = append(fileList, item.path)
-	}
-	log.Printf("Found files to load: %v", fileList)
+	files, err := filepath.Glob("schema_*.*")
+	files = append(files, files1...)
+	log.Printf("Found files to load: %v", files)
 
-	for _, item := range discovered {
-		fileName := item.path
+	if err != nil {
+		errs = append(errs, err)
+		return globalInitConfig, explicitActions, errs
+	}
+
+	for _, fileName := range files {
 		switch strings.ToLower(filepath.Ext(fileName)) {
 		case ".json", ".yaml", ".yml":
 		default:
@@ -174,29 +143,36 @@ func loadConfigFilesAndActionsFromDirs(dirs ...string) (resource.CmsConfig, map[
 		}
 
 		globalInitConfig.Tables = append(globalInitConfig.Tables, initConfig.Tables...)
+
+		//globalInitConfig.Relations = append(globalInitConfig.Relations, initConfig.Relations...)
 		globalInitConfig.AddRelations(initConfig.Relations...)
 
-		cleanDir := filepath.Clean(item.dir)
 		for i, importPath := range initConfig.Imports {
-			if importPath.FilePath != "" && !filepath.IsAbs(importPath.FilePath) && cleanDir != "." {
-				importPath.FilePath = filepath.Join(item.dir, importPath.FilePath)
+			if importPath.FilePath[0] != '/' {
+				importPath.FilePath = schemaPath + importPath.FilePath
 				initConfig.Imports[i] = importPath
 			}
 		}
 
 		globalInitConfig.Imports = append(globalInitConfig.Imports, initConfig.Imports...)
 		globalInitConfig.Streams = append(globalInitConfig.Streams, initConfig.Streams...)
+		//globalInitConfig.Marketplaces = append(globalInitConfig.Marketplaces, initConfig.Marketplaces...)
 		globalInitConfig.Tasks = append(globalInitConfig.Tasks, initConfig.Tasks...)
 		for _, action := range initConfig.Actions {
 			explicitActions[[2]string{action.OnType, action.Name}] = struct{}{}
 		}
-		addActions(initConfig.Actions)
+		actions.add(initConfig.Actions)
+		globalInitConfig.Actions = actions.actions
 		globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, initConfig.StateMachineDescriptions...)
 		globalInitConfig.ExchangeContracts = append(globalInitConfig.ExchangeContracts, initConfig.ExchangeContracts...)
 
 		for _, action := range initConfig.Actions {
 			log.Infof("Action [%v][%v]", fileName, action.Name)
 		}
+
+		//for _, marketplace := range initConfig.Marketplaces {
+		//	log.Printf("Marketplace [%v][%v]", fileName, marketplace.Endpoint)
+		//}
 
 		for _, smd := range initConfig.StateMachineDescriptions {
 			log.Infof("StateMachineDescriptions  [%v][%v][%v]", fileName, smd.Name, smd.InitialState)
@@ -208,20 +184,23 @@ func loadConfigFilesAndActionsFromDirs(dirs ...string) (resource.CmsConfig, map[
 		}
 
 		log.Tracef("File added to config %v", fileName)
+
 	}
 
 	return globalInitConfig, explicitActions, errs
+
 }
 
-func canonicalSchemaFilePath(path string) string {
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return filepath.Clean(path)
+type eventHandlerSchemaError struct{ error }
+
+func fatalSchemaEventError(errs []error) error {
+	for _, err := range errs {
+		var handlerErr eventHandlerSchemaError
+		if errors.As(err, &handlerErr) {
+			return err
+		}
 	}
-	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return filepath.Clean(absPath)
+	return nil
 }
 
 func lookupRawField(raw map[string]interface{}, candidates ...string) (interface{}, bool) {
@@ -472,6 +451,14 @@ func schemaEventExchanges(table table_info.TableInfo) []resource.ExchangeContrac
 
 // parseSchemaDocument is shared by startup files and transactional uploads.
 func parseSchemaDocument(fileName string, body []byte) (resource.CmsConfig, error) {
+	return decodeSchemaDocument(fileName, body, nil)
+}
+
+func parseSchemaUpload(fileName string, body []byte) (resource.CmsConfig, error) {
+	return decodeSchemaDocument(fileName, body, validateRawSchemaOptions)
+}
+
+func decodeSchemaDocument(fileName string, body []byte, check func(string, map[string]interface{}) error) (resource.CmsConfig, error) {
 	var initConfig resource.CmsConfig
 	switch strings.ToLower(filepath.Ext(fileName)) {
 	case ".yaml", ".yml":
@@ -491,8 +478,10 @@ func parseSchemaDocument(fileName string, body []byte) (resource.CmsConfig, erro
 	if err := json1.Unmarshal(body, &initConfigRaw); err != nil {
 		return initConfig, err
 	}
-	if err := validateRawSchemaOptions(fileName, initConfigRaw); err != nil {
-		return initConfig, err
+	if check != nil {
+		if err := check(fileName, initConfigRaw); err != nil {
+			return initConfig, err
+		}
 	}
 	if err := json1.Unmarshal(body, &initConfig); err != nil {
 		return initConfig, err
@@ -513,7 +502,7 @@ func parseSchemaDocument(fileName string, body []byte) (resource.CmsConfig, erro
 			return initConfig, fmt.Errorf("schema file %s: %w", fileName, err)
 		}
 		if err := validateSchemaEventHandlers(table); err != nil {
-			return initConfig, fmt.Errorf("schema file %s: %w", fileName, err)
+			return initConfig, eventHandlerSchemaError{fmt.Errorf("schema file %s: %w", fileName, err)}
 		}
 		rawTablesValue := initConfigRaw["Tables"]
 		if rawTablesValue == nil {

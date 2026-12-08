@@ -85,11 +85,13 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	/// Start system initialise
 	log.Printf("Load config files")
 	initConfig, explicitActions, errs := loadStartupConfigFiles()
-	if len(errs) > 0 {
+	if errs != nil {
 		for _, err := range errs {
-			log.Errorf("Failed to load config file: %v", err)
+			log.Errorf("Failed to load config indexFile: %v", err)
 		}
-		return nil, fmt.Errorf("load schema configuration: %w", errors.Join(errs...))
+	}
+	if err := fatalSchemaEventError(errs); err != nil {
+		return nil, err
 	}
 
 	skipDbConfig, skipValueFound := os.LookupEnv("DAPTIN_SKIP_CONFIG_FROM_DATABASE")
@@ -122,10 +124,6 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	defaultConfig.DryRun = false
 	defaultConfig.LogLevel = fs.LogLevelDebug
 	defaultConfig.StatsLogLevel = fs.LogLevelDebug
-
-	if err := CompileAndValidateSchema(&initConfig); err != nil {
-		return nil, fmt.Errorf("validate schema configuration: %w", err)
-	}
 
 	skipResourceInitialise, ok := os.LookupEnv("DAPTIN_SKIP_INITIALISE_RESOURCES")
 	if ok && skipResourceInitialise == "true" {
@@ -406,9 +404,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 
 	ms := BuildMiddlewareSet(&initConfig, &cruds, &dtopicMap)
 	log.Tracef("Created middleware set")
-	if err := AddResourcesToApi2Go(api, initConfig.Tables, db, &ms, configStore, olricDb, cruds); err != nil {
-		return nil, fmt.Errorf("register API resources: %w", err)
-	}
+	AddResourcesToApi2Go(api, initConfig.Tables, db, &ms, configStore, olricDb, cruds)
 	if err := resource.LoadWorldReferences(db, cruds); err != nil {
 		return nil, fmt.Errorf("load world references: %w", err)
 	}
@@ -453,10 +449,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	}
 
 	streamProcessors := GetStreamProcessors(&initConfig, configStore, cruds)
-	if err := AddStreamsToApi2Go(api, streamProcessors, db, &ms, configStore); err != nil {
-		_ = transaction.Rollback()
-		return nil, fmt.Errorf("register stream resources: %w", err)
-	}
+	AddStreamsToApi2Go(api, streamProcessors, db, &ms, configStore)
 	feedHandler := CreateFeedHandler(cruds, streamProcessors, transaction)
 
 	integrationRuntimeInstanceID := uuid.NewString()
@@ -640,7 +633,10 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	}
 	actionPerformers := action_provider.GetActionPerformers(
 		&initConfig, configStore, cruds, mailDaemon, hostSwitch, certificateManager,
-		integrationRuntimeInstanceID, llmGateway, requestRestart, schemaInstaller(cruds, configStore),
+		integrationRuntimeInstanceID, llmGateway, requestRestart, schemaInstaller(cruds, configStore), func(name string, body []byte, tx *sqlx.Tx) error {
+			_, _, err := validateSchemaUpload(name, body, tx)
+			return err
+		},
 		func() interface{} { return mailStatus.snapshot() }, agentService,
 	)
 	initConfig.ActionPerformers = actionPerformers

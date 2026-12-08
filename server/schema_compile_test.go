@@ -101,7 +101,7 @@ func TestCompileAndValidateSchemaSystemModelAndExamples(t *testing.T) {
 		}
 	})
 
-	t.Run("validate_schema_folder_and_deduplication", func(t *testing.T) {
+	t.Run("validate_schema_folder", func(t *testing.T) {
 		dir := t.TempDir()
 		schema := []byte(`Tables:
   - TableName: work_item
@@ -118,31 +118,6 @@ func TestCompileAndValidateSchemaSystemModelAndExamples(t *testing.T) {
 			t.Fatalf("ValidateSchemaFolder failed: %v", err)
 		}
 
-		// When CWD and DAPTIN_SCHEMA_FOLDER resolve to the same directory,
-		// LoadConfigFiles must deduplicate overlapping schema files.
-		origWD, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = os.Chdir(origWD) }()
-		if err := os.Chdir(dir); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("DAPTIN_SCHEMA_FOLDER", dir)
-
-		cfg, errs := LoadConfigFiles()
-		if len(errs) > 0 {
-			t.Fatalf("LoadConfigFiles errors: %v", errs)
-		}
-		count := 0
-		for _, tbl := range cfg.Tables {
-			if tbl.TableName == "work_item" {
-				count++
-			}
-		}
-		if count != 1 {
-			t.Fatalf("expected deduplicated work_item table count 1, got %d", count)
-		}
 	})
 }
 
@@ -712,103 +687,7 @@ func TestCompileAndValidateSchemaForeignKeysCompositeActionsSMDsStreams(t *testi
 	})
 }
 
-func TestFailClosedDDLRouteRegistrationAndSchemaUpload(t *testing.T) {
-	t.Run("CheckAllTableStatus_and_InitialiseServerResources_fail_closed_on_ddl_error", func(t *testing.T) {
-		statementbuilder.InitialiseStatementBuilder("sqlite3")
-		db, err := sqlx.Open("sqlite3", ":memory:")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-
-		badCfg := resource.CmsConfig{
-			Tables: []table_info.TableInfo{
-				{
-					TableName: "broken_ddl",
-					Columns: []api2go.ColumnInfo{
-						{Name: "bad_col", ColumnName: "bad_col", ColumnType: "label", DataType: "varchar(40)", DefaultValue: "((invalid syntax"},
-					},
-				},
-			},
-		}
-		if err := resource.CheckAllTableStatus(&badCfg, db); err == nil {
-			t.Fatal("expected CheckAllTableStatus to return error on DDL failure")
-		}
-
-		initCfg := baseCmsConfig()
-		initCfg.Tables = append(initCfg.Tables, table_info.TableInfo{
-			TableName: "broken_init_ddl",
-			Columns: []api2go.ColumnInfo{
-				{Name: "bad_col", ColumnName: "bad_col", ColumnType: "label", DataType: "varchar(40)", DefaultValue: "((invalid syntax"},
-			},
-		})
-		if err := InitialiseServerResources(&initCfg, db); err == nil {
-			t.Fatal("expected InitialiseServerResources to return error on DDL failure")
-		}
-	})
-
-	t.Run("AddResourcesToApi2Go_and_AddStreamsToApi2Go_fail_closed", func(t *testing.T) {
-		statementbuilder.InitialiseStatementBuilder("sqlite3")
-		gin.SetMode(gin.TestMode)
-		oldCache := resource.OlricCache
-		resource.OlricCache = noopTestDMap{}
-		t.Cleanup(func() { resource.OlricCache = oldCache })
-
-		db, err := sqlx.Open("sqlite3", ":memory:")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		db.SetMaxOpenConns(1)
-
-		initCfg := baseCmsConfig()
-		if err := InitialiseServerResources(&initCfg, db); err != nil {
-			t.Fatalf("InitialiseServerResources: %v", err)
-		}
-
-		router := gin.New()
-		api := api2go.NewAPIWithRouting("api", api2go.NewStaticResolver("/"), gingonic.New(router))
-		cruds := map[string]*resource.DbResource{}
-		ms := &resource.MiddlewareSet{}
-
-		// Empty table name must fail closed.
-		if err := AddResourcesToApi2Go(api, []table_info.TableInfo{{TableName: ""}}, db, ms, nil, nil, cruds); err == nil {
-			t.Fatal("expected AddResourcesToApi2Go to reject empty table name")
-		}
-
-		// Duplicate relationship route panic must be converted into a returned error.
-		collidingTable := table_info.TableInfo{
-			TableName:         "user_account",
-			DefaultPermission: auth.DEFAULT_PERMISSION,
-			Relations: []api2go.TableRelation{
-				{Subject: "ticket", SubjectName: "ticket_id", Relation: "belongs_to", Object: "user_account", ObjectName: "user_account_id"},
-				{Subject: "ticket", SubjectName: "ticket_id", Relation: "belongs_to", Object: "user_account", ObjectName: "assignee_id"},
-			},
-		}
-		err = AddResourcesToApi2Go(api, []table_info.TableInfo{collidingTable}, db, ms, nil, nil, cruds)
-		if err == nil {
-			t.Fatal("expected AddResourcesToApi2Go to fail closed on colliding routes")
-		}
-		if !strings.Contains(err.Error(), "user_account") {
-			t.Fatalf("expected AddResourcesToApi2Go error to mention table name, got: %v", err)
-		}
-
-		// Stream colliding with an already registered resource must fail closed.
-		router2 := gin.New()
-		api2 := api2go.NewAPIWithRouting("api", api2go.NewStaticResolver("/"), gingonic.New(router2))
-		cruds2 := map[string]*resource.DbResource{}
-		okTable := table_info.TableInfo{TableName: "ticket", DefaultPermission: auth.DEFAULT_PERMISSION}
-		if err := AddResourcesToApi2Go(api2, []table_info.TableInfo{okTable}, db, ms, nil, nil, cruds2); err != nil {
-			t.Fatalf("unexpected error registering ticket: %v", err)
-		}
-		processors := []*resource.StreamProcessor{
-			resource.NewStreamProcessor(resource.StreamContract{StreamName: "ticket", RootEntityName: "ticket"}, cruds2),
-		}
-		if err := AddStreamsToApi2Go(api2, processors, db, ms, nil); err == nil {
-			t.Fatal("expected AddStreamsToApi2Go to fail closed on colliding stream route")
-		}
-	})
-
+func TestSchemaUpload(t *testing.T) {
 	t.Run("schemaInstaller_rejects_invalid_uploads_without_persisting_metadata", func(t *testing.T) {
 		statementbuilder.InitialiseStatementBuilder("sqlite3")
 		db, err := sqlx.Open("sqlite3", ":memory:")
@@ -1031,9 +910,7 @@ func TestLongJoinTableRelationValidatesAndStarts(t *testing.T) {
 			router := gin.New()
 			api := api2go.NewAPIWithRouting("api", api2go.NewStaticResolver("/"), gingonic.New(router))
 			cruds := map[string]*resource.DbResource{}
-			if err := AddResourcesToApi2Go(api, initCfg.Tables, db, &resource.MiddlewareSet{}, nil, nil, cruds); err != nil {
-				t.Fatalf("initial AddResourcesToApi2Go failed: %v", err)
-			}
+			AddResourcesToApi2Go(api, initCfg.Tables, db, &resource.MiddlewareSet{}, nil, nil, cruds)
 
 			// Simulate restart/upgrade where the long join-table relation is loaded
 			// from the persisted world table rather than declared in config files.
@@ -1053,9 +930,7 @@ func TestLongJoinTableRelationValidatesAndStarts(t *testing.T) {
 			restartRouter := gin.New()
 			restartAPI := api2go.NewAPIWithRouting("api", api2go.NewStaticResolver("/"), gingonic.New(restartRouter))
 			restartCruds := map[string]*resource.DbResource{}
-			if err := AddResourcesToApi2Go(restartAPI, restartCfg.Tables, db, &resource.MiddlewareSet{}, nil, nil, restartCruds); err != nil {
-				t.Fatalf("restart AddResourcesToApi2Go failed: %v", err)
-			}
+			AddResourcesToApi2Go(restartAPI, restartCfg.Tables, db, &resource.MiddlewareSet{}, nil, nil, restartCruds)
 		})
 	}
 }

@@ -1491,6 +1491,7 @@ Example: Authorization: Bearer <your-jwt-token>`,
 **Key Actions:**
 - become_an_administrator - Elevate user privileges
 - download_system_schema - Export complete configuration
+- validate_system_schema - Validate proposed configuration
 - upload_system_schema - Import configuration changes`,
 			"x-displayName": "System Actions",
 		},
@@ -2459,6 +2460,7 @@ func categorizeAction(actionName string) string {
 		"remove_column":          "Schema Management",
 		"remove_table":           "Schema Management",
 		"rename_column":          "Schema Management",
+		"validate_system_schema": "Schema Management",
 		"upload_system_schema":   "Schema Management",
 		"download_system_schema": "Schema Management",
 
@@ -2742,6 +2744,7 @@ func generateActionDescription(action actionresponse.Action) string {
 
 		"delete_file": "Removes a specific file from site storage. Permanently deletes the specified file from the site's storage location. Cannot be undone.",
 
+		"validate_system_schema": "Administrators can submit a JSON or YAML schema_file to check it against installed definitions. The schema.validation response contains valid and an errors list. Validation leaves metadata and the restart marker unchanged.",
 		"upload_system_schema": `Uploads and applies a new system configuration schema. Supports incremental updates and full replacements.
 
 **Supported Formats:**
