@@ -7,36 +7,32 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
-// becomeAdminActionPerformer daptin action implementation
-type randomValueGeneratePerformerr struct {
-	cruds map[string]*resource.DbResource
+type randomValueGeneratePerformer struct {
+	generatePassword func() (string, error)
 }
 
-// Name of the action
-func (d *randomValueGeneratePerformerr) Name() string {
+func (d *randomValueGeneratePerformer) Name() string {
 	return "random.generate"
 }
 
-// becomeAdminActionPerformer Perform action and try to make the current user the admin of the system
-// Checks CanBecomeAdmin and then invokes BecomeAdmin if true
-func (d *randomValueGeneratePerformerr) DoAction(request actionresponse.Outcome, inFieldMap map[string]interface{}, transaction *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
-
-	responseAttrs := make(map[string]interface{})
-
+func (d *randomValueGeneratePerformer) DoAction(_ actionresponse.Outcome, inFieldMap map[string]interface{}, _ *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
 	randomType := inFieldMap["type"].(string)
-	responseAttrs["value"] = resource.ColumnManager.ColumnMap[randomType].Fake()
-	//actionResponse := resource.NewActionResponse("random.string", responseAttrs)
+	var value interface{}
+	if randomType == "password" {
+		password, err := d.generatePassword()
+		if err != nil {
+			return nil, nil, []error{err}
+		}
+		value = password
+	} else {
+		value = resource.ColumnManager.ColumnMap[randomType].Fake()
+	}
 
 	return api2go.Response{
-		Res: api2go.NewApi2GoModelWithData(randomType, nil, 0, nil, responseAttrs),
+		Res: api2go.NewApi2GoModelWithData(randomType, nil, 0, nil, map[string]interface{}{"value": value}),
 	}, []actionresponse.ActionResponse{}, nil
 }
 
-// Create a new action performer for becoming administrator action
 func NewRandomValueGeneratePerformer() (actionresponse.ActionPerformerInterface, error) {
-
-	handler := randomValueGeneratePerformerr{}
-
-	return &handler, nil
-
+	return &randomValueGeneratePerformer{generatePassword: resource.OAuthRandomToken}, nil
 }
