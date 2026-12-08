@@ -66,13 +66,14 @@ DefaultGroups:
 | `server/resource/dbresource.go` | Resolves default group names into IDs plus optional relation permissions |
 | `server/resource/resource_create.go` | Applies configured default-group relation permission when creating any entity row |
 | `server/resource/dbfunctions_update.go` | Syncs table/action access groups, `action.permission`, and generic action/usergroup relation rows during schema startup |
-| `server/resource/dbmethods.go` | Adds cache invalidation helpers for action and where-clause permission cache entries |
+| `server/resource/dbmethods.go` | Reads action definitions and grants from the active SQL transaction |
 
 ## Startup Flow
 
 ```text
 LoadConfigFiles
   includes StandardTables and schema files
+  resolves the effective action definition before synchronizing
 UpdateWorldTable
   stores merged TableInfo JSON in world.world_schema_json
   syncs TableInfo.AccessGroups into world_world_id_has_usergroup_usergroup_id
@@ -82,12 +83,11 @@ UpdateActionTable
   syncs action.permission when Action.Permission is present
   applies broad TableInfo.DefaultGroups from TableName: action
   applies action-specific AccessGroups after broad defaults
-  invalidates action and permission/group caches
 ```
 
 ## Important Rules
 
-- If `Action.Permission` is omitted, existing actions keep their stored permission and newly inserted actions use `auth.ALLOW_ALL_PERMISSIONS`.
+- If the effective action has no explicit `Permission`, existing rows keep their stored permission and new rows use `auth.ALLOW_ALL_PERMISSIONS`. See [schema-file overrides](Actions-Overview.md#overriding-a-built-in-action-from-a-schema-file) for how startup selects the effective permission.
 - Use `Actions[].AccessGroups` for selected action rows.
 - Use `TableName: action` plus `DefaultGroups` only when every schema-managed action should receive the same group.
 - If both broad defaults and action access groups target the same group, `Actions[].AccessGroups` wins because it is applied last.

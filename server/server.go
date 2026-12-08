@@ -130,7 +130,10 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 		log.Infof("Skipping db resource initialise: %v", skipResourceInitialise)
 	} else {
 		log.Infof("ENV[DAPTIN_SKIP_INITIALISE_RESOURCES] value: %v", skipResourceInitialise)
-		InitialiseServerResources(&initConfig, db)
+		if err := InitialiseServerResources(&initConfig, db); err != nil {
+			log.Errorf("Startup schema synchronization failed: %v", err)
+			restoreStartupActions(&initConfig, db)
+		}
 	}
 	diskFileCache, err = lru.New(cacheSize)
 

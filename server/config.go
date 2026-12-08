@@ -15,6 +15,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -40,7 +41,39 @@ func LoadConfigFiles() (resource.CmsConfig, []error) {
 
 	globalInitConfig.Tables = append(globalInitConfig.Tables, resource.StandardTables...)
 	globalInitConfig.Tasks = append(globalInitConfig.Tasks, resource.StandardTasks...)
-	globalInitConfig.Actions = append(globalInitConfig.Actions, resource.SystemActions...)
+	type actionIdentity struct{ onType, name string }
+	actionIndexes := make(map[actionIdentity]int)
+	addActions := func(actions []actionresponse.Action) {
+		for _, action := range actions {
+			key := actionIdentity{action.OnType, action.Name}
+			index, exists := actionIndexes[key]
+			if !exists {
+				actionIndexes[key] = len(globalInitConfig.Actions)
+				globalInitConfig.Actions = append(globalInitConfig.Actions, action)
+				continue
+			}
+
+			previous := globalInitConfig.Actions[index]
+			// Replacing the definition must not broaden an omitted execute grant.
+			if action.Permission == nil {
+				action.Permission = previous.Permission
+			}
+			groups := slices.Clone(previous.AccessGroups)
+			for _, group := range action.AccessGroups {
+				match := slices.IndexFunc(groups, func(existing table_info.DefaultGroupBinding) bool {
+					return existing.Name == group.Name
+				})
+				if match == -1 {
+					groups = append(groups, group)
+				} else {
+					groups[match] = group
+				}
+			}
+			action.AccessGroups = groups
+			globalInitConfig.Actions[index] = action
+		}
+	}
+	addActions(resource.SystemActions)
 	globalInitConfig.Streams = append(globalInitConfig.Streams, resource.StandardStreams...)
 	//globalInitConfig.Marketplaces = append(globalInitConfig.Marketplaces, resource.StandardMarketplaces...)
 	globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, resource.SystemSmds...)
@@ -107,7 +140,7 @@ func LoadConfigFiles() (resource.CmsConfig, []error) {
 		globalInitConfig.Streams = append(globalInitConfig.Streams, initConfig.Streams...)
 		//globalInitConfig.Marketplaces = append(globalInitConfig.Marketplaces, initConfig.Marketplaces...)
 		globalInitConfig.Tasks = append(globalInitConfig.Tasks, initConfig.Tasks...)
-		globalInitConfig.Actions = append(globalInitConfig.Actions, initConfig.Actions...)
+		addActions(initConfig.Actions)
 		globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, initConfig.StateMachineDescriptions...)
 		globalInitConfig.ExchangeContracts = append(globalInitConfig.ExchangeContracts, initConfig.ExchangeContracts...)
 

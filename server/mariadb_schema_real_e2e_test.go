@@ -54,7 +54,9 @@ func TestMariaDBBuiltInSchemaManifestRealE2E(t *testing.T) {
 	if len(loadErrors) > 0 {
 		t.Fatalf("reload built-in schema: %v", loadErrors)
 	}
-	InitialiseServerResources(&actualConfig, database)
+	if err := InitialiseServerResources(&actualConfig, database); err != nil {
+		t.Fatal(err)
+	}
 	assertMariaDBTableManifest(t, database, expectedTables)
 	assertMariaDBDocumentSchema(t, database)
 
@@ -62,7 +64,9 @@ func TestMariaDBBuiltInSchemaManifestRealE2E(t *testing.T) {
 	if len(loadErrors) > 0 {
 		t.Fatalf("reload built-in schema for restart: %v", loadErrors)
 	}
-	InitialiseServerResources(&restartConfig, database)
+	if err := InitialiseServerResources(&restartConfig, database); err != nil {
+		t.Fatal(err)
+	}
 	assertMariaDBTableManifest(t, database, expectedTables)
 	assertMariaDBDocumentSchema(t, database)
 }

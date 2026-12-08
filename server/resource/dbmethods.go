@@ -51,20 +51,9 @@ func (dbResource *DbResource) IntegrationRuntimeState(referenceId daptinid.Dapti
 // Check Action instance for usage
 func (dbResource *DbResource) GetActionByName(typeName string, actionName string, transaction *sqlx.Tx) (actionresponse.Action, error) {
 	var actionRow ActionRow
-	var action actionresponse.Action
 
-	cacheKey := fmt.Sprintf("action-%v-%v", typeName, actionName)
-	if OlricCache != nil {
-		value, err := OlricCache.Get(context.Background(), cacheKey)
-		if err == nil && value != nil {
-
-			var cachedActionRow ActionRow
-			err = value.Scan(&cachedActionRow)
-			action, err = ActionFromActionRow(cachedActionRow)
-			return action, err
-		}
-	}
-
+	// Startup can replace a definition while Olric is handing off partitions.
+	// Read the committed definition through the action's SQL transaction.
 	sql, args, err := statementbuilder.Squirrel.Select(
 		goqu.I("a.action_name").As("name"),
 		goqu.I("w.table_name").As("ontype"),
@@ -81,37 +70,13 @@ func (dbResource *DbResource) GetActionByName(typeName string, actionName string
 		).Where(goqu.Ex{"w.table_name": typeName}).Where(goqu.Ex{"a.action_name": actionName}).Limit(1).ToSQL()
 
 	if err != nil {
-		return action, err
+		return actionresponse.Action{}, err
 	}
 
-	stmt, err := transaction.Preparex(sql)
-	if err != nil {
-		log.Errorf("[72] failed to prepare statment: %v", err)
-		return action, err
+	if err := transaction.QueryRowx(sql, args...).StructScan(&actionRow); err != nil {
+		return actionresponse.Action{}, err
 	}
-
-	errScan := stmt.QueryRowx(args...).StructScan(&actionRow)
-	err = stmt.Close()
-	if err != nil {
-		log.Errorf("failed to close prepared statement: %v", err)
-	}
-	if errScan != nil {
-		log.Errorf("sql: %v", sql)
-		log.Errorf("Failed to scan action 66: %v", errScan)
-		return action, errScan
-	}
-
-	action, err = ActionFromActionRow(actionRow)
-	if err != nil {
-		return action, err
-	}
-
-	if OlricCache != nil {
-		err = OlricCache.Put(context.Background(), cacheKey, actionRow, olric.EX(1*time.Minute), olric.NX())
-		CheckInfo(err, "Failed to set action in olric cache")
-	}
-
-	return action, nil
+	return ActionFromActionRow(actionRow)
 }
 
 func ActionFromActionRow(actionRow ActionRow) (actionresponse.Action, error) {
@@ -130,6 +95,10 @@ func ActionFromActionRow(actionRow ActionRow) (actionresponse.Action, error) {
 // GetActionsByType Gets the list of all actions defined on type `typeName`
 // Returns list of `Action`
 func (dbResource *DbResource) GetActionsByType(typeName string, transaction *sqlx.Tx) ([]actionresponse.Action, error) {
+	return getActions(transaction, goqu.Ex{"w.table_name": typeName})
+}
+
+func getActions(transaction *sqlx.Tx, filters ...goqu.Expression) ([]actionresponse.Action, error) {
 	action := make([]actionresponse.Action, 0)
 
 	sql, args, err := statementbuilder.Squirrel.Select(
@@ -141,9 +110,7 @@ func (dbResource *DbResource) GetActionsByType(typeName string, transaction *sql
 		goqu.I("a.reference_id").As("referenceid"),
 	).Prepared(true).From(goqu.T("action").As("a")).Join(goqu.T("world").As("w"), goqu.On(goqu.Ex{
 		"w.id": goqu.I("a.world_id"),
-	})).Where(goqu.Ex{
-		"w.table_name": typeName,
-	}).ToSQL()
+	})).Where(filters...).ToSQL()
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +179,8 @@ func (dbResource *DbResource) GetObjectPermissionByReferenceId(objectType string
 func GetObjectPermissionByReferenceIdWithTransaction(objectType string, referenceId daptinid.DaptinReferenceId, transaction *sqlx.Tx) permission.PermissionInstance {
 
 	cacheKey := fmt.Sprintf("object-permission-%v-%v", objectType, referenceId)
-	useCache := OlricCache != nil
+	// Use the same durable authority as the action definition for its grants.
+	useCache := OlricCache != nil && objectType != "action"
 
 	if useCache {
 
@@ -433,18 +401,6 @@ func InvalidateObjectPermissionCache(objectType string, referenceId daptinid.Dap
 	_, err := OlricCache.Delete(context.Background(), cacheKey)
 	if err != nil {
 		log.Warnf("failed to invalidate object permission cache for %s: %v", cacheKey, err)
-	}
-}
-
-// InvalidateActionCache removes the cached action schema row.
-func InvalidateActionCache(typeName string, actionName string) {
-	if OlricCache == nil {
-		return
-	}
-	cacheKey := fmt.Sprintf("action-%v-%v", typeName, actionName)
-	_, err := OlricCache.Delete(context.Background(), cacheKey)
-	if err != nil {
-		log.Warnf("failed to invalidate action cache for %s: %v", cacheKey, err)
 	}
 }
 
@@ -759,7 +715,7 @@ func (dbResource *DbResource) GetObjectGroupsByObjectId(objType string, objectId
 func GetObjectGroupsByObjectIdWithTransaction(objectType string, objectId int64, transaction *sqlx.Tx) auth.GroupPermissionList {
 
 	cacheKey := fmt.Sprintf("object-groups-%v-%v", objectType, objectId)
-	useCache := OlricCache != nil
+	useCache := OlricCache != nil && objectType != "action"
 
 	if useCache {
 

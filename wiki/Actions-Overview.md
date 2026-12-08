@@ -621,6 +621,23 @@ Actions:
 
 On startup, Daptin syncs this value into the `action.permission` column for both new and existing schema-managed actions.
 
+#### Overriding a built-in action from a schema file
+
+Declare an action with the same `OnType` and `Name` to replace its inputs and
+outcomes. Daptin loads built-ins first, then `schema_*` files in filename order
+from the working directory followed by `DAPTIN_SCHEMA_FOLDER`. The last
+declaration supplies the definition for one action record. An explicit
+`Permission` replaces the earlier permission, including when set to zero.
+If omitted, the earlier explicit permission is inherited. An explicit
+`AccessGroups` binding takes precedence for its group. Other existing
+group grants remain in effect.
+
+Keep the file in the startup schema folder so the override applies on each
+restart. Removing it restores the lower-priority definition. If action
+synchronization fails, Daptin logs the error, serves the committed catalog,
+and attempts to install missing built-ins so operators can repair configuration
+through the API. `/ready` reports request availability.
+
 ### Schema-Managed Action Usergroups
 
 Selected action usergroup membership is configured on the action with `AccessGroups`.
@@ -650,9 +667,12 @@ Tables:
 
 If both forms include the same group, the action-level `AccessGroups` permission wins.
 
-### Cache Refresh
+### Action Definition and Permission Updates
 
-Schema startup sync invalidates the action, action-permission, object-permission, and object-group caches for updated schema-managed actions. Manual permission changes made through the generic API do not require a restart, but a previously cached authorization decision can remain for up to the 10-second cache TTL.
+Action execution reads the committed action definition, row permission and
+group grants from the database. Changes to those grants through the resource
+API take effect on the next execution. Table and subject record permissions
+continue to use their normal resource permission checks.
 
 ### View Action Permissions
 

@@ -1,11 +1,14 @@
 package server
 
 import (
+	"fmt"
+
 	"github.com/daptin/daptin/server/database"
 	"github.com/daptin/daptin/server/resource"
+	log "github.com/sirupsen/logrus"
 )
 
-func InitialiseServerResources(initConfig *resource.CmsConfig, db database.DatabaseConnection) {
+func InitialiseServerResources(initConfig *resource.CmsConfig, db database.DatabaseConnection) error {
 	resource.CheckRelations(initConfig)
 	resource.CheckAuditTables(initConfig)
 	resource.CheckTranslationTables(initConfig)
@@ -22,8 +25,7 @@ func InitialiseServerResources(initConfig *resource.CmsConfig, db database.Datab
 
 	transaction, err := db.Beginx()
 	if err != nil {
-		resource.CheckErr(err, "Failed to begin transaction [1017]")
-		return
+		return fmt.Errorf("begin schema constraint transaction: %w", err)
 	}
 
 	if transaction != nil {
@@ -47,9 +49,9 @@ func InitialiseServerResources(initConfig *resource.CmsConfig, db database.Datab
 
 	transaction, err = db.Beginx()
 	if err != nil {
-		resource.CheckErr(err, "Failed to begin transaction [1042]")
-		return
+		return fmt.Errorf("begin action initialization transaction: %w", err)
 	}
+	defer transaction.Rollback()
 
 	resource.UpdateExchanges(initConfig, transaction)
 	//go func() {
@@ -58,13 +60,33 @@ func InitialiseServerResources(initConfig *resource.CmsConfig, db database.Datab
 	//resource.UpdateMarketplaces(initConfig, db)
 	err = resource.UpdateTasksData(initConfig, transaction)
 	resource.CheckErr(err, "[870] Failed to update cron jobs")
-	err = resource.UpdateActionTable(initConfig, transaction)
-	resource.CheckErr(err, "Failed to update action table")
-	if err == nil {
-		transaction.Commit()
-	} else {
-		transaction.Rollback()
+	if err := resource.UpdateActionTable(initConfig, transaction); err != nil {
+		return fmt.Errorf("initialize action table: %w", err)
 	}
-	//}()
+	if err := transaction.Commit(); err != nil {
+		return fmt.Errorf("commit action initialization: %w", err)
+	}
+	return nil
+}
 
+func restoreStartupActions(initConfig *resource.CmsConfig, db database.DatabaseConnection) {
+	initConfig.Actions = nil
+	tx, err := db.Beginx()
+	if err != nil {
+		log.Errorf("Begin startup action recovery: %v", err)
+		return
+	}
+	defer tx.Rollback()
+
+	committed, recovered, err := resource.RecoverStartupActions(tx)
+	initConfig.Actions = committed
+	if err != nil {
+		log.Errorf("Recover startup actions: %v", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		log.Errorf("Commit startup action recovery: %v", err)
+		return
+	}
+	initConfig.Actions = recovered
 }
