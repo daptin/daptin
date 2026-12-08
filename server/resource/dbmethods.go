@@ -454,30 +454,6 @@ func InvalidateAdminCacheForUser(userReferenceId daptinid.DaptinReferenceId) {
 	}
 }
 
-// GetObjectPermissionByWhereClause Gets permission of an Object by typeName and string referenceId with a simple where clause colName = colValue
-// Use carefully
-// Loads the owner, usergroup and guest permission of the action from the database
-// Return a PermissionInstance
-// Return a NoPermissionToAnyone if no such object exist
-func (dbResource *DbResource) GetObjectPermissionByWhereClause(objectType string, colName string, colValue string, transaction *sqlx.Tx) permission.PermissionInstance {
-	return dbResource.GetObjectPermissionByWhereClauseWithTransaction(objectType, colName, colValue, transaction)
-}
-
-func (dbResource *DbResource) GetObjectPermissionByWhereClauseWithTransaction(objectType string, colName string, colValue string, transaction *sqlx.Tx) permission.PermissionInstance {
-	query, args, err := statementbuilder.Squirrel.Select("reference_id").From(objectType).Prepared(true).
-		Where(goqu.Ex{colName: colValue}).ToSQL()
-	if err != nil {
-		log.WithError(err).Error("build permission reference lookup")
-		return permission.PermissionInstance{}
-	}
-	var referenceID daptinid.DaptinReferenceId
-	if err := transaction.QueryRowx(query, args...).Scan(&referenceID); err != nil {
-		log.WithError(err).Error("resolve permission reference")
-		return permission.PermissionInstance{}
-	}
-	return GetObjectPermissionByReferenceIdWithTransaction(objectType, referenceID, transaction)
-}
-
 //// GetObjectUserGroupsByWhere Get list of group permissions for objects of typeName where colName=colValue
 //// Utility method which makes a join query to load a lot of permissions quickly
 //// Used by GetRowPermission

@@ -77,7 +77,7 @@ func (a *davShareAction) applyAuthorized(collectionID int64, collectionRef, grou
 	}
 	admin := a.cruds[a.collectionTable].AdministratorGroupId
 	if grant != 0 && !IsAdminWithTransaction(active, tx) {
-		groupTable := a.cruds["usergroup"].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "usergroup", tx)
+		groupTable := a.cruds["usergroup"].GetTablePermission("usergroup", tx)
 		groupRow := GetObjectPermissionByReferenceIdWithTransaction("usergroup", groupRef, tx)
 		if !groupTable.CanRefer(active.UserReferenceId, active.Groups, admin) ||
 			!groupRow.CanRefer(active.UserReferenceId, active.Groups, admin) {
@@ -146,7 +146,7 @@ func (a *davShareAction) shareWithUserAuthorized(collectionID int64, collectionR
 	}
 	admin := a.cruds[a.collectionTable].AdministratorGroupId
 	if !IsAdminWithTransaction(active, tx) {
-		accountTable := a.cruds[USER_ACCOUNT_TABLE_NAME].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", USER_ACCOUNT_TABLE_NAME, tx)
+		accountTable := a.cruds[USER_ACCOUNT_TABLE_NAME].GetTablePermission(USER_ACCOUNT_TABLE_NAME, tx)
 		accountRow := GetObjectPermissionByReferenceIdWithTransaction(USER_ACCOUNT_TABLE_NAME, targetRef, tx)
 		if !accountTable.CanRefer(active.UserReferenceId, active.Groups, admin) || !accountRow.CanRefer(active.UserReferenceId, active.Groups, admin) {
 			return daptinid.NullReferenceId, api2go.NewHTTPError(errors.New("account reference denied"), "account reference denied", http.StatusForbidden)

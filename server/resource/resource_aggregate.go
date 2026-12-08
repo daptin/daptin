@@ -3,6 +3,7 @@ package resource
 import (
 	"fmt"
 	"github.com/artpar/api2go/v2"
+	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/doug-martin/goqu/v9/exp"
 	"github.com/google/uuid"
@@ -634,6 +635,18 @@ func (dbResource *DbResource) parseHavingExpression(raw string, tables []string)
 		return nil, err
 	}
 	return builder(built[0]), nil
+}
+
+// CanAggregate checks the world row for a table whose rows will be used by an aggregate query.
+func (dbResource *DbResource) CanAggregate(user *auth.SessionUser, transaction *sqlx.Tx) bool {
+	if user == nil {
+		return false
+	}
+	perm := dbResource.GetTablePermission(dbResource.TableInfo().TableName, transaction)
+	adminGroup := dbResource.AdministratorGroupId
+	return perm.CanExecute(user.UserReferenceId, user.Groups, adminGroup) &&
+		perm.CanPeek(user.UserReferenceId, user.Groups, adminGroup) &&
+		perm.CanRead(user.UserReferenceId, user.Groups, adminGroup)
 }
 
 func (dbResource *DbResource) DataStats(req AggregationRequest, transaction *sqlx.Tx) (*AggregateData, error) {

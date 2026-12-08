@@ -59,7 +59,7 @@ func (b *DaptinDAVBackend) FreeBusy(_ context.Context, requestPath string, start
 			permission.CanRead(b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId)
 	}
 	for _, table := range []string{calendarCollectionTable, calendarObjectTable} {
-		permission := b.cruds[table].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", table, tx)
+		permission := b.cruds[table].GetTablePermission(table, tx)
 		admin := b.cruds[table].AdministratorGroupId
 		if !permission.CanPeek(b.sessionUser.UserReferenceId, b.sessionUser.Groups, admin) &&
 			!permission.CanRead(b.sessionUser.UserReferenceId, b.sessionUser.Groups, admin) {

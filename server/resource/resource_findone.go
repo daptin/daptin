@@ -385,7 +385,7 @@ func (dbResource *DbResource) filterIncludedRelationLinkage(row map[string]inter
 		}
 		allowed, checked := tableAccess[name]
 		if !checked {
-			permission := dbResource.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", name, transaction)
+			permission := dbResource.GetTablePermission(name, transaction)
 			allowed = permission.CanPeek(user.UserReferenceId, user.Groups, dbResource.AdministratorGroupId)
 			tableAccess[name] = allowed
 		}

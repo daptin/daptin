@@ -80,9 +80,7 @@ func CreateStatsHandler(initConfig *resource.CmsConfig, cruds map[string]*resour
 
 		defer transaction.Rollback()
 
-		perm := cruds[typeName].GetObjectPermissionByWhereClause("world", "table_name", typeName, transaction)
-		if sessionUser == nil || !perm.CanExecute(sessionUser.UserReferenceId, sessionUser.Groups, cruds["usergroup"].AdministratorGroupId) ||
-			!perm.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, cruds["usergroup"].AdministratorGroupId) {
+		if !cruds[typeName].CanAggregate(sessionUser, transaction) {
 			log.Infof("user [%v] not allowed to execute aggregate on [%v]", sessionUser, typeName)
 			c.AbortWithStatus(403)
 			return
@@ -123,9 +121,7 @@ func CreateStatsHandler(initConfig *resource.CmsConfig, cruds map[string]*resour
 				c.AbortWithStatus(http.StatusNotFound)
 				return
 			}
-			joinPermission := cruds[joinTable].GetObjectPermissionByWhereClause("world", "table_name", joinTable, transaction)
-			if !joinPermission.CanExecute(sessionUser.UserReferenceId, sessionUser.Groups, cruds["usergroup"].AdministratorGroupId) ||
-				!joinPermission.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, cruds["usergroup"].AdministratorGroupId) {
+			if !cruds[joinTable].CanAggregate(sessionUser, transaction) {
 				log.Infof("user [%v] not allowed to aggregate joined table [%v]", sessionUser, joinTable)
 				c.AbortWithStatus(http.StatusForbidden)
 				return

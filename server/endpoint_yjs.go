@@ -75,7 +75,7 @@ func authorizeYjsRoom(cruds map[string]*resource.DbResource, user *auth.SessionU
 	objectPermission := crud.GetRowPermission(object, tx)
 	allowed, readOnly := true, false
 	if !resource.IsAdminWithTransaction(user, tx) {
-		tablePermission := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", typename, tx)
+		tablePermission := crud.GetTablePermission(typename, tx)
 		allowed, readOnly = yjsPermissionAccess(tablePermission, objectPermission, user, crud.AdministratorGroupId)
 	}
 	if allowed {

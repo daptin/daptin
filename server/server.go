@@ -405,6 +405,9 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	ms := BuildMiddlewareSet(&initConfig, &cruds, &dtopicMap)
 	log.Tracef("Created middleware set")
 	AddResourcesToApi2Go(api, initConfig.Tables, db, &ms, configStore, olricDb, cruds)
+	if err := resource.LoadWorldReferences(db, cruds); err != nil {
+		return nil, fmt.Errorf("load world references: %w", err)
+	}
 	defaultRouter.GET("/statistics", CreateStatisticsHandler(db, olricDb, localOlricAddr, cruds[resource.USER_ACCOUNT_TABLE_NAME]))
 	log.Tracef("Added ResourcesToApi2Go")
 	tablesPubSub, err := cruds["world"].OlricDb.NewPubSub(olric.ToAddress(localOlricAddr))

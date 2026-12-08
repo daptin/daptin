@@ -44,7 +44,7 @@ func (pc *TableAccessPermissionChecker) InterceptAfter(dr *DbResource, req *api2
 		return results, nil
 	}
 
-	tableOwnership := dr.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", dr.model.GetName(), transaction)
+	tableOwnership := dr.GetTablePermission(dr.model.GetName(), transaction)
 
 	//log.Printf("Row Permission for [%v] for [%v]", dr.model.GetName(), tableOwnership)
 	if req.PlainRequest.Method == "GET" {
@@ -92,7 +92,7 @@ func (pc *TableAccessPermissionChecker) InterceptBefore(dr *DbResource, req *api
 	//log.Printf("User Id: %v", sessionUser.UserReferenceId)
 	//log.Printf("User Groups: %v", sessionUser.Groups)
 
-	tableOwnership := dr.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", dr.model.GetName(), transaction)
+	tableOwnership := dr.GetTablePermission(dr.model.GetName(), transaction)
 
 	//log.Printf("Table owner: %v", tableOwnership.UserId)
 	//log.Printf("Table groups: %v", tableOwnership.UserGroupId)

@@ -65,13 +65,12 @@ if strings.Index(req.PlainRequest.URL.String(), "/relationships/") > -1 {
 
 #### 5. **No Validation of Permission Results** (Lines 47, 95)
 ```go
-tableOwnership := dr.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", dr.model.GetName(), transaction)
+tableOwnership := dr.GetTablePermission(dr.model.GetName(), transaction)
 ```
 **Risk:** Permission check results not validated before use
 - No validation that permission object is valid
 - No check for nil permission results
 - Could proceed with invalid permission data
-- Hardcoded "world" parameter without validation
 **Impact:** High - Invalid permission handling could bypass access control
 **Remediation:** Validate permission results before using them for authorization
 

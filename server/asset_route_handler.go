@@ -386,7 +386,7 @@ func loadAuthorizedAssetRow(cruds map[string]*resource.DbResource, typeName, res
 		"relation_reference_id": daptinid.NullReferenceId,
 	}
 	authz := assetAuthzSnapshot{
-		tablePermission: cruds[typeName].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", typeName, transaction),
+		tablePermission: cruds[typeName].GetTablePermission(typeName, transaction),
 		rowPermission:   cruds[typeName].GetRowPermissionWithTransaction(rowReference, transaction),
 		adminGroupId:    cruds[typeName].AdministratorGroupId,
 	}

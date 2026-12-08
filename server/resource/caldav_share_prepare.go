@@ -205,9 +205,9 @@ func (a *calendarShareAction) revocableEditSharingReady(collectionRef daptinid.D
 	}
 	ownerGroups := GetObjectGroupsByObjectIdWithTransaction(USER_ACCOUNT_TABLE_NAME, ownerID, tx)
 	collectionCRUD := a.cruds[calendarCollectionTable]
-	collectionTable := collectionCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarCollectionTable, tx)
+	collectionTable := collectionCRUD.GetTablePermission(calendarCollectionTable, tx)
 	collection := GetObjectPermissionByReferenceIdWithTransaction(calendarCollectionTable, collectionRef, tx)
-	eventTable := eventCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+	eventTable := eventCRUD.GetTablePermission(calendarObjectTable, tx)
 	canRead, _ := calendarDiscoveryAccess(owner, ownerGroups, collectionTable, collection, eventTable,
 		collectionCRUD.AdministratorGroupId, eventCRUD.AdministratorGroupId)
 	if !canRead {

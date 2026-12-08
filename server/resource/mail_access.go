@@ -61,7 +61,7 @@ func (dbResource *DbResource) readMailMetadataForPersistedSession(ref daptinid.D
 
 func (dbResource *DbResource) readMailResourceForSession(table string, ref daptinid.DaptinReferenceId, caller *auth.SessionUser, tx *sqlx.Tx) (map[string]interface{}, error) {
 	crud := dbResource.Cruds[table]
-	tablePermission := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", table, tx)
+	tablePermission := crud.GetTablePermission(table, tx)
 	rowPermission := GetObjectPermissionByReferenceIdWithTransaction(table, ref, tx)
 	if ref == daptinid.NullReferenceId || !tablePermission.CanPeek(caller.UserReferenceId, caller.Groups, crud.AdministratorGroupId) ||
 		!rowPermission.CanRead(caller.UserReferenceId, caller.Groups, crud.AdministratorGroupId) {

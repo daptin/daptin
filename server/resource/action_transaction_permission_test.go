@@ -97,18 +97,14 @@ func TestPermissionLookupsShareCacheAndInvalidation(t *testing.T) {
 		"__type": "user_account", "reference_id": userRef,
 		"permission": int64(auth.DEFAULT_PERMISSION),
 	}, tx)
-	fromWhere := crud.GetObjectPermissionByWhereClauseWithTransaction("user_account", "id", "1", tx)
 	fromMethod := crud.GetObjectPermissionByReferenceId("user_account", userRef, tx)
-	for _, value := range []permission.PermissionInstance{fromRow, fromWhere, fromMethod} {
+	for _, value := range []permission.PermissionInstance{fromRow, fromMethod} {
 		if value.Permission != perm.Permission || value.UserId != perm.UserId {
 			t.Fatalf("permission paths diverged: %#v vs %#v", value, perm)
 		}
 	}
 	if _, err := dm.Get(context.Background(), "row-permission-user_account-"+userRef.String()); err == nil {
 		t.Fatal("row lookup wrote a second permission entry")
-	}
-	if _, err := dm.Get(context.Background(), "object-permission-user_account_id_1"); err == nil {
-		t.Fatal("where lookup wrote a second permission entry")
 	}
 
 	groupRef := makeRefId()

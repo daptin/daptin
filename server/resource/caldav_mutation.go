@@ -75,7 +75,7 @@ func (b *DaptinDAVBackend) PatchCalendarProperties(_ context.Context, requestPat
 func (b *DaptinDAVBackend) deleteCalendarCollection(requestPath string, collection map[string]interface{}, tx *sqlx.Tx) error {
 	collectionRef := daptinid.InterfaceToDIR(collection["reference_id"])
 	crud := b.cruds[calendarCollectionTable]
-	table := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarCollectionTable, tx)
+	table := crud.GetTablePermission(calendarCollectionTable, tx)
 	row := GetObjectPermissionByReferenceIdWithTransaction(calendarCollectionTable, collectionRef, tx)
 	user, groups, admin := b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId
 	if !table.CanDelete(user, groups, admin) || !row.CanDelete(user, groups, admin) {
@@ -89,7 +89,7 @@ func (b *DaptinDAVBackend) deleteCalendarCollection(requestPath string, collecti
 		return err
 	}
 	eventCRUD := b.cruds[calendarObjectTable]
-	eventTable := eventCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+	eventTable := eventCRUD.GetTablePermission(calendarObjectTable, tx)
 	if !eventTable.CanRead(user, groups, admin) || !eventTable.CanDelete(user, groups, admin) {
 		return webdav.NewHTTPError(http.StatusForbidden, errors.New("calendar object deletion denied"))
 	}
@@ -267,7 +267,7 @@ func (b *DaptinDAVBackend) transferCalendarObject(ctx context.Context, sourcePat
 	}
 	if move {
 		crud := b.cruds[calendarObjectTable]
-		table := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+		table := crud.GetTablePermission(calendarObjectTable, tx)
 		if !table.CanCreate(b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId) {
 			return false, webdav.NewHTTPError(http.StatusForbidden, errors.New("calendar destination create denied"))
 		}
@@ -350,7 +350,7 @@ func (b *DaptinDAVBackend) transferCalendarObject(ctx context.Context, sourcePat
 
 func (b *DaptinDAVBackend) calendarEventAllowed(ref daptinid.DaptinReferenceId, tx *sqlx.Tx, method string) bool {
 	crud := b.cruds[calendarObjectTable]
-	table := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+	table := crud.GetTablePermission(calendarObjectTable, tx)
 	row := GetObjectPermissionByReferenceIdWithTransaction(calendarObjectTable, ref, tx)
 	user, groups, admin := b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId
 	if method == http.MethodDelete {

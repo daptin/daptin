@@ -73,7 +73,7 @@ func (b *DaptinDAVBackend) transferCalendarCollection(sourcePath, destinationPat
 		}
 	}
 	collectionCRUD := b.cruds[calendarCollectionTable]
-	collectionTable := collectionCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarCollectionTable, tx)
+	collectionTable := collectionCRUD.GetTablePermission(calendarCollectionTable, tx)
 	collectionRow := GetObjectPermissionByReferenceIdWithTransaction(calendarCollectionTable, sourceRef, tx)
 	user, groups, admin := b.sessionUser.UserReferenceId, b.sessionUser.Groups, collectionCRUD.AdministratorGroupId
 	if !collectionTable.CanRead(user, groups, admin) || !collectionRow.CanRead(user, groups, admin) ||
@@ -81,7 +81,7 @@ func (b *DaptinDAVBackend) transferCalendarCollection(sourcePath, destinationPat
 		return false, webdav.NewHTTPError(http.StatusForbidden, errors.New("calendar transfer denied"))
 	}
 	eventCRUD := b.cruds[calendarObjectTable]
-	eventTable := eventCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+	eventTable := eventCRUD.GetTablePermission(calendarObjectTable, tx)
 	if recursive && (!eventTable.CanRead(user, groups, admin) || !move && !eventTable.CanCreate(user, groups, admin) ||
 		move && !eventTable.CanUpdate(user, groups, admin)) {
 		return false, webdav.NewHTTPError(http.StatusForbidden, errors.New("calendar object transfer denied"))

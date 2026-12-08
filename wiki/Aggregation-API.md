@@ -14,7 +14,6 @@ SQL-like aggregation queries via REST API.
 - ✅ POST method - Fixed in commit 9e3b5650 ([Issue #174](https://github.com/daptin/daptin/issues/174))
 - ✅ HAVING clause - Fixed in commit e1c3017c ([Issue #173](https://github.com/daptin/daptin/issues/173))
 - ✅ Security: every identifier in `column`, `group`, `order`, `filter`, `having`, and `join` is validated against the in-scope schema
-- ✅ Joined tables require the caller to have aggregate execution and peek permission on each table
 
 ## Endpoint
 
@@ -25,7 +24,7 @@ POST /aggregate/{entity}   ✅ Working (fixed in commit 9e3b5650)
 
 Both GET and POST methods work identically. Use POST for complex queries that would exceed URL length limits.
 
-Authentication is required. The caller must have both execute and peek permission on the root entity and every entity named by `join`. A join cannot be used to aggregate a table that the caller cannot otherwise access.
+Authentication is required. REST and GraphQL require `Execute`, `Peek`, and `Read` on the `world` record for the root entity and every joined entity. These grants allow aggregation over all rows in those tables, subject to the query's filters and column restrictions. To grant table-level read access to a reporting group, give it `GroupRead` on the table's `world` record.
 
 ## Quick Start (Tested)
 
@@ -438,7 +437,7 @@ column=month(created_at),year(created_at),count"
 
 Aggregation queries support LEFT JOIN operations for cross-table analysis.
 
-The join table must be a known entity and the caller must have execute and peek permission on it. Both identifier operands must resolve to columns of the root entity or a declared joined entity. Literal join values must be quoted; reference values use the `entity@uuid` form.
+The join table must be a known entity and satisfy the same table permissions as the root. Both identifier operands must resolve to columns of the root entity or a declared joined entity. Quote literal join values. Reference values use the `entity@uuid` form.
 
 ### Join Syntax
 

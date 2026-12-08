@@ -64,7 +64,7 @@ func mailReadGroupIDs(caller *auth.SessionUser, tx *sqlx.Tx) ([]int64, error) {
 
 func (db *DbResource) mailRowReadPredicate(name, alias string, caller *auth.SessionUser, groupIDs []int64, tx *sqlx.Tx) exp.Expression {
 	crud := db.Cruds[name]
-	rules := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", name, tx)
+	rules := crud.GetTablePermission(name, tx)
 	if !rules.CanPeek(caller.UserReferenceId, caller.Groups, crud.AdministratorGroupId) {
 		return goqu.L("1 = 0")
 	}

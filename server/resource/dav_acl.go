@@ -117,7 +117,7 @@ func (a *davACLAdapter) getPrincipal(requestPath, expectedKind, tableName string
 		return tx.Commit()
 	}
 	admin := a.b.cruds[tableName].AdministratorGroupId
-	table := a.b.cruds[tableName].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", tableName, tx)
+	table := a.b.cruds[tableName].GetTablePermission(tableName, tx)
 	row := GetObjectPermissionByReferenceIdWithTransaction(tableName, ref, tx)
 	if !table.CanRefer(a.b.sessionUser.UserReferenceId, a.b.sessionUser.Groups, admin) ||
 		!row.CanRefer(a.b.sessionUser.UserReferenceId, a.b.sessionUser.Groups, admin) {

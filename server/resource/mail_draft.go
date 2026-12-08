@@ -42,7 +42,7 @@ func mailRevision(raw []byte) string { hash := sha256.Sum256(raw); return hex.En
 
 func (dbResource *DbResource) mailAccountCanWrite(ref daptinid.DaptinReferenceId, caller *auth.SessionUser, tx *sqlx.Tx) bool {
 	crud := dbResource.Cruds["mail_account"]
-	table := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "mail_account", tx)
+	table := crud.GetTablePermission("mail_account", tx)
 	grant := GetObjectPermissionByReferenceIdWithTransaction("mail_account", ref, tx)
 	return grant.UserId == caller.UserReferenceId && table.CanPeek(caller.UserReferenceId, caller.Groups, crud.AdministratorGroupId) &&
 		grant.CanRead(caller.UserReferenceId, caller.Groups, crud.AdministratorGroupId) && grant.CanUpdate(caller.UserReferenceId, caller.Groups, crud.AdministratorGroupId)

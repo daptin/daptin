@@ -97,9 +97,9 @@ func (a *calendarDiscoverAction) DoAction(_ actionresponse.Outcome, fields map[s
 	groups := GetObjectGroupsByObjectIdWithTransaction(USER_ACCOUNT_TABLE_NAME, caller.UserId, tx)
 	user := caller.UserReferenceId
 	collectionCRUD := a.cruds[calendarCollectionTable]
-	collectionTable := collectionCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarCollectionTable, tx)
+	collectionTable := collectionCRUD.GetTablePermission(calendarCollectionTable, tx)
 	eventCRUD := a.cruds[calendarObjectTable]
-	eventTable := eventCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+	eventTable := eventCRUD.GetTablePermission(calendarObjectTable, tx)
 	admin := collectionCRUD.AdministratorGroupId
 	eventAdmin := eventCRUD.AdministratorGroupId
 

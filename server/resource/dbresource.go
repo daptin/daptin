@@ -36,6 +36,7 @@ type DbResource struct {
 	db                   sqlx.Ext
 	connection           database.DatabaseConnection
 	tableInfo            *table_info.TableInfo
+	worldReferenceID     daptinid.DaptinReferenceId
 	Cruds                map[string]*DbResource
 	ms                   *MiddlewareSet
 	ActionHandlerMap     map[string]actionresponse.ActionPerformerInterface

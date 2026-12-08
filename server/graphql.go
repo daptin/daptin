@@ -661,9 +661,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					}
 
 					defer transaction.Commit()
-					perm := resources[table.TableName].GetObjectPermissionByWhereClause("world", "table_name", table.TableName, transaction)
-					if sessionUser == nil || !perm.CanExecute(sessionUser.UserReferenceId, sessionUser.Groups, resources[table.TableName].AdministratorGroupId) ||
-						!perm.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, resources[table.TableName].AdministratorGroupId) {
+					if !resources[table.TableName].CanAggregate(sessionUser, transaction) {
 						return nil, errors.New("unauthorized")
 					}
 
@@ -723,9 +721,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 						return nil, errors.New("invalid aggregation query")
 					}
 					for _, joinTable := range joinTables {
-						joinPermission := resources[joinTable].GetObjectPermissionByWhereClause("world", "table_name", joinTable, transaction)
-						if !joinPermission.CanExecute(sessionUser.UserReferenceId, sessionUser.Groups, resources[table.TableName].AdministratorGroupId) ||
-							!joinPermission.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, resources[table.TableName].AdministratorGroupId) {
+						if !resources[joinTable].CanAggregate(sessionUser, transaction) {
 							return nil, errors.New("unauthorized")
 						}
 					}

@@ -95,7 +95,7 @@ func (dbResource *DbResource) writableMailRow(ref daptinid.DaptinReferenceId, ac
 }
 func (dbResource *DbResource) mailRowPermission(table string, ref daptinid.DaptinReferenceId, caller *auth.SessionUser, deleting bool, tx *sqlx.Tx) error {
 	crud := dbResource.Cruds[table]
-	tableGrant := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", table, tx)
+	tableGrant := crud.GetTablePermission(table, tx)
 	grant := GetObjectPermissionByReferenceIdWithTransaction(table, ref, tx)
 	allowed := grant.CanUpdate(caller.UserReferenceId, caller.Groups, crud.AdministratorGroupId)
 	if deleting {

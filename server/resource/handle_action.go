@@ -329,7 +329,7 @@ func (dbResource *DbResource) HandleActionRequest(actionRequest actionresponse.A
 		}
 	}
 
-	typePermission := dbResource.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", actionRequest.Type, transaction)
+	typePermission := dbResource.GetTablePermission(actionRequest.Type, transaction)
 	actionPermission := dbResource.GetObjectPermissionByReferenceId("action", action.ReferenceId, transaction)
 	if !isAdmin && (!typePermission.CanExecute(sessionUser.UserReferenceId, sessionUser.Groups, dbResource.AdministratorGroupId) ||
 		!actionPermission.CanExecute(sessionUser.UserReferenceId, sessionUser.Groups, dbResource.AdministratorGroupId)) {

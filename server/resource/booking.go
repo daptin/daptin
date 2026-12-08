@@ -217,7 +217,7 @@ func (a *bookableAction) setCalendar(fields map[string]interface{}, tx *sqlx.Tx)
 		return nil, bookingHTTP(http.StatusForbidden, "bookable management denied")
 	}
 	pageCRUD := a.cruds["bookable"]
-	pageTable := pageCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "bookable", tx)
+	pageTable := pageCRUD.GetTablePermission("bookable", tx)
 	pageRow := GetObjectPermissionByReferenceIdWithTransaction("bookable", pageRef, tx)
 	if !pageTable.CanUpdate(owner.UserReferenceId, owner.Groups, pageCRUD.AdministratorGroupId) ||
 		!pageRow.CanUpdate(owner.UserReferenceId, owner.Groups, pageCRUD.AdministratorGroupId) {
@@ -249,7 +249,7 @@ func (a *bookableAction) setCalendar(fields map[string]interface{}, tx *sqlx.Tx)
 	ctx := bookingContext(fields)
 	if enabled {
 		collection := a.cruds["collection"]
-		table := collection.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "collection", tx)
+		table := collection.GetTablePermission("collection", tx)
 		row := GetObjectPermissionByReferenceIdWithTransaction("collection", calendarRef, tx)
 		admin := collection.AdministratorGroupId
 		if (!table.CanPeek(owner.UserReferenceId, owner.Groups, admin) && !table.CanRead(owner.UserReferenceId, owner.Groups, admin)) ||
@@ -341,10 +341,10 @@ func (a *bookableAction) calendars(ctx context.Context, page map[string]interfac
 		}
 	}
 	collectionCRUD := a.cruds["collection"]
-	collectionTable := collectionCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "collection", tx)
+	collectionTable := collectionCRUD.GetTablePermission("collection", tx)
 	collectionAdmin := collectionCRUD.AdministratorGroupId
 	eventCRUD := a.cruds["calendar"]
-	eventTable := eventCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "calendar", tx)
+	eventTable := eventCRUD.GetTablePermission("calendar", tx)
 	eventAdmin := eventCRUD.AdministratorGroupId
 	user, groups := owner.UserReferenceId, owner.Groups
 	destinationGrant := GetObjectPermissionByReferenceIdWithTransaction("collection", destinationRef, tx)

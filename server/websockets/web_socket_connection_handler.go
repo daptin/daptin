@@ -160,7 +160,7 @@ func (wsch *WebSocketConnectionHandlerImpl) MessageFromClient(message WebSocketP
 					sendResponse(client, reqId, "subscribe", false, nil, "internal error")
 					continue
 				}
-				tablePerm := wsch.cruds["world"].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", topic, tx)
+				tablePerm := wsch.cruds["world"].GetTablePermission(topic, tx)
 				tx.Commit()
 
 				if !tablePerm.CanPeek(client.user.UserReferenceId, client.user.Groups, adminGroupId) {
@@ -315,7 +315,7 @@ func (wsch *WebSocketConnectionHandlerImpl) MessageFromClient(message WebSocketP
 				sendResponse(client, reqId, "new-message", false, nil, "internal error")
 				return
 			}
-			tablePerm := wsch.cruds["world"].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", topicName, tx)
+			tablePerm := wsch.cruds["world"].GetTablePermission(topicName, tx)
 			tx.Commit()
 
 			if !tablePerm.CanCreate(client.user.UserReferenceId, client.user.Groups, adminGroupId) {
@@ -434,7 +434,7 @@ func (wsch *WebSocketConnectionHandlerImpl) MessageFromClient(message WebSocketP
 				sendResponse(client, reqId, "get-topic-permission", false, nil, "internal error")
 				return
 			}
-			tablePerm := wsch.cruds["world"].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", topicName, tx)
+			tablePerm := wsch.cruds["world"].GetTablePermission(topicName, tx)
 			tx.Commit()
 
 			if !tablePerm.CanPeek(client.user.UserReferenceId, client.user.Groups, adminGroupId) {
@@ -507,7 +507,7 @@ func canReadSystemEvent(table *resource.DbResource, user *auth.SessionUser, even
 	if err != nil {
 		return false
 	}
-	tablePermission := table.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", table.TableInfo().TableName, tx)
+	tablePermission := table.GetTablePermission(table.TableInfo().TableName, tx)
 	if !tablePermission.CanPeek(user.UserReferenceId, groups, table.AdministratorGroupId) {
 		return false
 	}
