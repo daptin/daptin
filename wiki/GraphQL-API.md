@@ -426,7 +426,8 @@ curl -s -X POST http://localhost:6336/graphql \
 
 **Action Response Fields:**
 - `ResponseType` - Action response type (e.g., client.notify, client.file.download)
-- `Attributes` - Action-specific response data
+- `Payload` - The full action response attributes, using the `JSON` scalar. Select `Payload` directly to receive action-specific fields and nested values.
+- `Attributes` - Common response fields
   - `message` - Status message
   - `value` - Return value
   - `title` - Alert title

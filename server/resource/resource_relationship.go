@@ -1,6 +1,9 @@
 package resource
 
 import (
+	"database/sql"
+	stdjson "encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -54,18 +57,9 @@ func (dbResource *DbResource) FindRelationship(id string, relation jsonapi.Refer
 		}
 	}
 
-	var target *DbResource
-	for _, declared := range dbResource.tableInfo.Relations {
-		name, table := declared.GetObjectName(), declared.GetObject()
-		if declared.GetSubject() != dbResource.tableInfo.TableName {
-			name, table = declared.GetSubjectName(), declared.GetSubject()
-		}
-		if name == relation.Name && table == relation.Type {
-			target = dbResource.Cruds[table]
-			break
-		}
-	}
-	if target == nil {
+	_, forward, ok := dbResource.relationshipDefinition(relation)
+	target := dbResource.Cruds[relation.Type]
+	if !ok || target == nil {
 		return 0, nil, api2go.NewHTTPError(nil, "related resource unavailable", http.StatusNotFound)
 	}
 
@@ -89,6 +83,20 @@ func (dbResource *DbResource) FindRelationship(id string, relation jsonapi.Refer
 	delete(query, "included_relations")
 	query[dbResource.tableInfo.TableName+"_id"] = []string{id}
 	query[dbResource.tableInfo.TableName+"Name"] = []string{relation.Name}
+	// The FK on the authorized parent identifies the one target to authorize.
+	if forward && relation.Relationship == jsonapi.ToOneRelationship {
+		ref := daptinid.InterfaceToDIR(parent.Result().(api2go.Api2GoModel).GetAttributes()[relation.Name])
+		data := &jsonapi.RelationshipDataContainer{}
+		if ref != daptinid.NullReferenceId {
+			response, err := target.FindOneWithTransaction(ref, parentRequest, tx)
+			if err == nil {
+				data.DataObject = &jsonapi.RelationshipData{Type: relation.Type, ID: response.Result().(api2go.Api2GoModel).GetID()}
+			} else if e, ok := err.(api2go.HTTPError); !ok || (e.Status() != http.StatusForbidden && e.Status() != http.StatusNotFound) {
+				return 0, nil, err
+			}
+		}
+		return 0, NewResponse(nil, jsonapi.Relationship{Data: data}, http.StatusOK, nil), tx.Commit()
+	}
 	targetRequest := req
 	targetRequest.QueryParams = query
 	targetRequest.PlainRequest = req.PlainRequest.WithContext(WithMeteringInternal(req.PlainRequest.Context()))
@@ -120,11 +128,18 @@ func (dbResource *DbResource) FindRelationship(id string, relation jsonapi.Refer
 	default:
 		return 0, nil, fmt.Errorf("unexpected relationship result %T", rows)
 	}
+	data := &jsonapi.RelationshipDataContainer{DataArray: linked}
+	if relation.Relationship == jsonapi.ToOneRelationship {
+		data.DataArray = nil
+		if len(linked) > 0 {
+			data.DataObject = &linked[0]
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, nil, err
 	}
 	return count, NewResponse(parent.Metadata(), jsonapi.Relationship{
-		Data: &jsonapi.RelationshipDataContainer{DataArray: linked},
+		Data: data,
 	}, http.StatusOK, nil), nil
 }
 
@@ -137,4 +152,108 @@ func relationshipTargetID(row api2go.Api2GoModel) (string, error) {
 		return reference.String(), nil
 	}
 	return row.GetID(), nil
+}
+
+func (dbResource *DbResource) RelationshipReferences() []jsonapi.Reference {
+	return dbResource.model.GetReferences()
+}
+
+func (dbResource *DbResource) relationshipDefinition(reference jsonapi.Reference) (api2go.TableRelation, bool, bool) {
+	for _, relation := range dbResource.model.GetRelations() {
+		if relation.GetSubject() == dbResource.model.GetName() && relation.GetObjectName() == reference.Name && relation.GetObject() == reference.Type {
+			return relation, true, true
+		}
+		if relation.GetObject() == dbResource.model.GetName() && relation.GetSubjectName() == reference.Name && relation.GetSubject() == reference.Type {
+			return relation, false, true
+		}
+	}
+	return api2go.TableRelation{}, false, false
+}
+
+// MutateRelationship decodes JSON:API linkage and applies it through the normal
+// update lifecycle. The owning transaction includes replacements and removals.
+func (dbResource *DbResource) MutateRelationship(id string, reference jsonapi.Reference, body stdjson.RawMessage, req api2go.Request) error {
+	relation, forward, ok := dbResource.relationshipDefinition(reference)
+	if !ok {
+		return api2go.NewHTTPError(nil, "relationship not found", http.StatusNotFound)
+	}
+	many := reference.Relationship == jsonapi.ToManyRelationship
+	method := req.PlainRequest.Method
+	if !many && method != http.MethodPatch {
+		return api2go.NewHTTPError(nil, "use PATCH on a to-one relationship", http.StatusMethodNotAllowed)
+	}
+	invalidData := api2go.NewHTTPError(nil, "invalid relationship data", http.StatusBadRequest)
+	var entries []jsonapi.RelationshipData
+	if many {
+		if err := stdjson.Unmarshal(body, &entries); err != nil || entries == nil {
+			return invalidData
+		}
+	} else {
+		var entry *jsonapi.RelationshipData
+		if err := stdjson.Unmarshal(body, &entry); err != nil {
+			return invalidData
+		}
+		if entry != nil {
+			entries = append(entries, *entry)
+		}
+	}
+	ids := make([]string, 0, len(entries))
+	values := make([]map[string]interface{}, 0, len(entries))
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.Type != reference.Type {
+			return api2go.NewHTTPError(nil, "resource type does not match relationship", http.StatusConflict)
+		}
+		ref, err := uuid.Parse(entry.ID)
+		if err != nil || ref == uuid.Nil {
+			return invalidData
+		}
+		normalized := ref.String()
+		if !seen[normalized] {
+			ids = append(ids, normalized)
+			values = append(values, map[string]interface{}{"id": normalized, "reference_id": normalized, reference.Name: normalized})
+			seen[normalized] = true
+		}
+	}
+
+	if id == "mine" && dbResource.model.GetName() == USER_ACCOUNT_TABLE_NAME {
+		if user, _ := req.PlainRequest.Context().Value("user").(*auth.SessionUser); user != nil {
+			id = user.UserReferenceId.String()
+		}
+	}
+	parentID, err := uuid.Parse(id)
+	if err != nil || parentID == uuid.Nil {
+		return api2go.NewHTTPError(nil, "invalid parent reference ID", http.StatusBadRequest)
+	}
+	tx, err := dbResource.BeginTransaction(req.PlainRequest.Context())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	parent, err := dbResource.GetReferenceIdToObjectWithTransaction(dbResource.model.GetName(), daptinid.DaptinReferenceId(parentID), tx)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && parent == nil) {
+		return api2go.NewHTTPError(nil, "parent resource not found", http.StatusNotFound)
+	}
+	if err != nil {
+		return err
+	}
+	model := api2go.NewApi2GoModelWithData(dbResource.model.GetName(), nil, 0, nil, parent)
+	if method == http.MethodDelete {
+		model.DeleteIncludes = map[string][]string{reference.Name: ids}
+	} else if forward && !many {
+		var target interface{}
+		if len(ids) > 0 {
+			target = ids[0]
+		} else if column, exists := dbResource.tableInfo.GetColumnByName(relation.GetObjectName()); exists && !column.IsNullable {
+			return api2go.NewHTTPError(nil, "relationship is required", http.StatusUnprocessableEntity)
+		}
+		model.SetAttributes(map[string]interface{}{"reference_id": parentID, reference.Name: target})
+	} else {
+		model.SetAttributes(map[string]interface{}{"reference_id": parentID, reference.Name: values})
+	}
+	if _, err := dbResource.UpdateWithTransaction(model, req, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

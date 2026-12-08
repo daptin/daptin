@@ -131,7 +131,7 @@ func runDAVCalendarColorRealE2E(t *testing.T, databaseType, connectionString str
 	groupID := accessGroupsE2ECreateUsergroup(t, client, base, adminToken, "dav-color-readers")
 	usersGroupID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "usergroup", "name", "users")
 	readerID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "user_account", "email", "dav-color-reader@test.local")
-	accessGroupsE2ERequestJSON(t, client, http.MethodPatch, base+"/api/user_account/"+readerID+"/relationships/usergroup_id", adminToken,
+	accessGroupsE2ERequestJSON(t, client, http.MethodPost, base+"/api/user_account/"+readerID+"/relationships/usergroup_id", adminToken,
 		map[string]interface{}{"data": []map[string]string{{"type": "usergroup", "id": usersGroupID}, {"type": "usergroup", "id": groupID}}}, http.StatusNoContent)
 	davE2EExpect(t, davE2ERequest(client, http.MethodPost, base+"/action/collection/share", ownerToken, "application/json",
 		fmt.Sprintf(`{"attributes":{"calendar_reference_id":%q,"usergroup_id":%q,"permission":%d}}`, colorID, groupID, auth.GroupRead), nil), http.StatusOK)

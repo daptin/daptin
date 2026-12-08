@@ -465,24 +465,19 @@ func IsAdminWithTransaction(userReferenceId *auth.SessionUser, transaction *sqlx
 		}
 	}
 
+	// Only cache denials. A cached administrator grant can outlive a
+	// committed membership removal, including on a different server.
 	if OlricCache != nil {
-		//fmt.Println("IsAdminWithTransaction [" + key + "]")
-		value, err := OlricCache.Get(context.Background(), key)
-		if err == nil && value != nil {
-			if val, err := value.Bool(); val && err == nil {
-				return true
-			} else {
+		if value, err := OlricCache.Get(context.Background(), key); err == nil && value != nil {
+			if allowed, err := value.Bool(); err == nil && !allowed {
 				return false
 			}
 		}
 	}
+
 	admins := GetAdminReferenceIdWithTransaction(transaction)
 	_, ok := admins[userUUid]
 	if ok {
-		if OlricCache != nil {
-			OlricCache.Put(context.Background(), key, true, olric.EX(2*time.Minute), olric.NX())
-			//CheckErr(err, "[320] Failed to set admin id value in olric cache")
-		}
 		return true
 	}
 	if OlricCache != nil {

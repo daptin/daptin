@@ -169,6 +169,9 @@ Actions:
         Attributes:
           type: info
           message: "~notice"
+          details:
+            confirmed: true
+            count: 2
 `, auth.GuestExecute|auth.AuthenticatedExecute, groupPermission)
 }
 
@@ -215,9 +218,14 @@ func assertReservationOverride(t *testing.T, fixture *daptinE2EFixture, token st
 		t.Fatalf("REST did not execute the override: %v", result)
 	}
 	result = transportE2EPostJSON(t, fixture.Client, fixture.URL+"/graphql", token, map[string]interface{}{
-		"query": `mutation { executeReserveOnBookable(notice: "selected schema override") { Attributes { message } } }`,
+		"query": `mutation { executeReserveOnBookable(notice: "selected schema override") { Attributes { message } Payload } }`,
 	})
-	if transportE2EGraphQLHasErrors(result) || !strings.Contains(fmt.Sprint(result), notice) {
+	const prefix = "data.executeReserveOnBookable.0."
+	message, _ := transportE2EPath(result, prefix+"Attributes.message")
+	payloadMessage, _ := transportE2EPath(result, prefix+"Payload.message")
+	confirmed, _ := transportE2EPath(result, prefix+"Payload.details.confirmed")
+	count, _ := transportE2EPath(result, prefix+"Payload.details.count")
+	if transportE2EGraphQLHasErrors(result) || message != notice || payloadMessage != notice || confirmed != true || count != float64(2) {
 		t.Fatalf("GraphQL did not execute the override: %v", result)
 	}
 }

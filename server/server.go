@@ -376,7 +376,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	api := api2go.NewAPIWithRouting(
 		"api",
 		api2go.NewStaticResolver("/"),
-		gingonic.New(defaultRouter),
+		relationshipRouter{Routeable: gingonic.New(defaultRouter), resources: cruds},
 	)
 
 	dtopicMap := make(map[string]*olric.PubSub)

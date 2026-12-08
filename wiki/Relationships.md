@@ -11,9 +11,27 @@ Define connections between tables to create linked data structures.
 | Type | Description | Creates | Example |
 |------|-------------|---------|---------|
 | `belongs_to` | Many-to-one | FK column on Subject | Order belongs_to Customer |
-| `has_one` | One-to-one | FK column on Subject (nullable) | User has_one Profile |
-| `has_many` | One-to-many | Join table | Customer has_many Orders |
-| `has_many_and_belongs_to_many` | Many-to-many | Join table | Product has_many Categories |
+| `has_one` | Optional to-one reference | FK column on Subject (nullable) | Ticket has an optional reviewer |
+| `has_many` | To-many in both directions | Join table | Products and categories |
+| `has_many_and_belongs_to_many` | To-many in both directions | Join table | Articles and tags |
+
+## Choose a model for your workflow
+
+| Business requirement | Daptin model |
+|---|---|
+| Every invoice has a customer or every ticket has a project | Put `belongs_to` on the invoice or ticket. Create or reassign the child with the target's public ID. Query the opposite direction from the parent. |
+| An employee can be unassigned, or a ticket has an optional reviewer | Put a nullable `has_one` on the record being assigned. Use a separate FK for each role that needs its own relationship name. |
+| Articles have tags, or products appear in several categories | Use a join-backed relationship. Read the link set through its parent route. |
+| Order lines have quantity and price, or project assignments have role, status, dates, and approvals | Make the line or assignment a regular resource with its own two references. Give it its own CRUD, ownership, permissions, and actions. |
+| An employee has a manager, or a folder has a parent | Use a self-reference. Put rules such as cycle prevention in an application action if your workflow requires them. |
+| Members of a team can read or act on selected records | Use account-to-group membership and a separate resource-to-group grant. See [Group relationships and permissions](#group-relationships-and-permissions). |
+
+Use a first-class resource when the relationship itself has a business
+lifecycle. For example, an `order_line` can belong to `order` via `order_id`
+and to `product` via `product_id`, with `quantity` and `unit_price` on the line.
+Create it with `POST /api/order_line`. Edit or delete it using its own public
+ID. Keep both relationship identifiers and the line's resource ID in your
+client where the workflow needs all three.
 
 ---
 
@@ -88,17 +106,17 @@ Relations:
     Relation: belongs_to
     ObjectName: author_id
 
-  # Many-to-many (creates join table)
+  # Join-backed categorization
   - Subject: product
     Object: category
-    Relation: has_many_and_belongs_to_many
+    Relation: has_many
 ```
 
 ### Relation Properties
 
 | Property | Description | Default |
 |----------|-------------|---------|
-| `Subject` | Table that owns the relationship | Required |
+| `Subject` | Table that defines the forward relationship | Required |
 | `Object` | Target table | Required |
 | `Relation` | Relationship type | Required |
 | `SubjectName` | Name used in join table for subject FK | `{subject}_id` |
@@ -166,25 +184,23 @@ curl -X POST http://localhost:6336/api/post \
     }
   }'
 
-# Get post with author included (use FK column name)
-curl "http://localhost:6336/api/post/POST_ID?include=author_id"
+# Read the author's identifier
+curl "http://localhost:6336/api/post/POST_ID/relationships/author_id"
 
 # Get author via relationship endpoint
 curl "http://localhost:6336/api/post/POST_ID/author_id"
 ```
 
 Create or reassign a `belongs_to` link on the subject resource using its
-foreign-key relationship, such as `post.author_id`. Parent-side to-many
-`belongs_to` linkage in a JSON:API `relationships` member is not currently
-applied; update each subject's foreign-key relationship instead. Updating a
-parent does not grant update access to its children or refer access to their
-new parent; those permissions are checked separately.
+foreign-key relationship, such as `post.author_id`. Use the reverse linkage
+URL for collection edits. Daptin checks Update on each child whose foreign
+key must change, as well as Refer on the target.
 
 ---
 
 ## has_one
 
-One-to-one relationship. FK column is nullable.
+To-one reference from the subject. Its FK column is nullable.
 
 ```yaml
 Relations:
@@ -199,7 +215,7 @@ Creates column `profile_id` on `user_account` table.
 
 ```bash
 # Get user with profile included (use FK column name)
-curl "http://localhost:6336/api/user_account/USER_ID?include=profile_id"
+curl "http://localhost:6336/api/user_account/USER_ID?included_relations=profile_id"
 
 # Get user's profile via relationship endpoint
 curl "http://localhost:6336/api/user_account/USER_ID/profile_id"
@@ -209,70 +225,24 @@ curl "http://localhost:6336/api/user_account/USER_ID/profile_id"
 
 ## has_many
 
-One-to-many via join table.
-
-```yaml
-Relations:
-  - Subject: customer
-    Object: order
-    Relation: has_many
-```
-
-Creates join table: `customer_customer_id_has_order_order_id`
-
-**Application API**: Use parent relationship endpoints, not generated join-table CRUD routes. See [Group relationships and permissions](#group-relationships-and-permissions).
-
-### API Usage
-
-```bash
-# Get customer's orders via relationship endpoint (use FK column name)
-curl "http://localhost:6336/api/customer/CUST_ID/order_id"
-
-# With pagination
-curl "http://localhost:6336/api/customer/CUST_ID/order_id?page[size]=10"
-```
-
----
-
-## has_many_and_belongs_to_many
-
-Many-to-many via join table.
+Use a join-backed relationship for collections such as products and categories.
+A product can have several categories and a category can have several products.
+If a child should have exactly one parent, put a `belongs_to` on the child.
 
 ```yaml
 Relations:
   - Subject: product
     Object: category
-    Relation: has_many_and_belongs_to_many
+    Relation: has_many
+    SubjectName: products
+    ObjectName: categories
 ```
 
-Creates join table: `product_product_id_has_category_category_id`
-
-**Application API**: Access relationships through parent entities. Generated join-resource routes are not the application contract; see [Group relationships and permissions](#group-relationships-and-permissions).
-
-### API Usage
-
-```bash
-# Get product's categories via relationship endpoint
-curl "http://localhost:6336/api/product/PROD_ID/category_id"
-
-# Add category links via a parent PATCH
-curl -X PATCH "http://localhost:6336/api/product/PROD_ID" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/vnd.api+json" \
-  -d '{
-    "data": {
-      "type": "product",
-      "id": "PROD_ID",
-      "relationships": {
-        "category_id": {
-          "data": [{"type": "category", "id": "CATEGORY_UUID"}]
-        }
-      }
-    }
-  }'
-
-# This parent update adds/updates supplied links; do not assume omitted links are removed.
-```
+Read and maintain links through `/api/product/PRODUCT_ID/relationships/categories`
+or read back from `/api/category/CATEGORY_ID/relationships/products`.
+For two independent relationships between the same tables, give each
+relationship distinct names on both sides, such as `featured_products` and
+`featured_categories` for a second product–category relationship.
 
 ### GraphQL mutations
 
@@ -287,17 +257,15 @@ include declared join-table columns. See [[GraphQL-API#Create-and-update-relatio
 
 ### Include Parameter
 
-Use `?include=` with the **FK column name** (not table name) to fetch related data:
+Use `included_relations` with the local relationship name to request
+expanded linkage on a resource response. Repeat the parameter for each
+relationship. Use a relationship endpoint when you need a paginated link set
+or the related records' attributes.
 
 ```bash
-# CORRECT: Use FK column name (mail_server_id, not mail_server)
-curl "http://localhost:6336/api/mail_account?include=mail_server_id"
-
-# Multiple includes (comma-separated)
-curl "http://localhost:6336/api/mail_account?include=mail_server_id,user_account_id"
+curl "http://localhost:6336/api/mail_account?included_relations=mail_server_id"
+curl "http://localhost:6336/api/mail_account?included_relations=mail_server_id&included_relations=user_account_id"
 ```
-
-**Important**: The include parameter populates the `relationships` field in the response but does NOT populate a separate `included` array. Use the relationship endpoint to get full object data.
 
 ### Response Structure (JSON:API)
 
@@ -325,11 +293,9 @@ curl "http://localhost:6336/api/mail_account?include=mail_server_id,user_account
 }
 ```
 
-**Notes**:
-- IDs are always `reference_id` UUIDs, not internal numeric IDs
-- Relationship keys use the FK column name (e.g., `mail_server_id`)
-- Empty relationships return `"data": []`
-- See [[Core-Concepts|Core Concepts]] for more on reference IDs
+Use public reference IDs and the relationship name from the schema.
+An empty to-many relationship uses `"data": []`. An empty to-one relationship
+uses `"data": null`. See [[Core-Concepts|Core Concepts]] for reference IDs.
 
 ---
 
@@ -347,168 +313,152 @@ return 404, including for administrators. Their `world` records remain schema
 metadata; they do not advertise a supported CRUD collection. Internal actions
 and relationship operations retain their normal resource lifecycle.
 
-Clients that previously PATCHed generated join-row URLs must use
-relationship-scoped operations. The permission on a related object and the
-permission on its relationship are distinct; do not substitute an object-row
-permission update for a relationship grant.
+The related record's permission and the relationship's grant are distinct.
+Read the grant using the parent’s related-resource route.
 
 ## Relationship Endpoints
 
-### Get Related Resources
+### Read a link
 
-Use the FK column name in the URL path:
+Use the relationship name on the record you start from. The subject uses
+`ObjectName` and the reverse side uses `SubjectName`. By default these are
+`{object}_id` and `{subject}_id`. For example, an invoice with a
+`customer_id` relationship can read that customer through
+`/api/invoice/INVOICE_ID/relationships/customer_id`. The reverse path on the
+customer uses `invoice_id`.
 
-```bash
-# Get related object via belongs_to (use FK column name)
-curl "http://localhost:6336/api/mail_account/ACCOUNT_UUID/mail_server_id"
+| Read | Response |
+|---|---|
+| `GET /api/{table}/{id}/relationships/{name}` | Related resource identifiers in `data`. A to-one link yields a `{type, id}` object or `null`. A to-many link yields an array, which may be empty. |
+| `GET /api/{table}/{id}/{name}` | Related records and their attributes. For link-only UI state or a list of IDs to send back in a mutation, use the linkage route above. |
 
-# Get related objects via has_many (use FK column name)
-curl "http://localhost:6336/api/user_account/USER_UUID/usergroup_id"
+Pass public reference IDs. You can paginate to-many linkage using
+`page[number]` with `page[size]` or `page[offset]` with `page[limit]`.
+Use one style per request. Daptin evaluates the caller's resource permissions
+when returning related data. A private to-one target yields `data: null` on
+the linkage route. To verify a write independently of response filtering,
+read it using a backend identity that can see both records.
 
-# With pagination
-curl "http://localhost:6336/api/user_account/USER_UUID/usergroup_id?page[size]=10&page[number]=1"
+### Understanding IDs in relationship responses
+
+For ordinary related records use `data.id`. Group-related resource reads such
+as `GET /api/user_account/USER_ID/usergroup_id` have an additional purpose.
+They expose the persisted sharing or membership link. Use
+`data[].attributes.relation_reference_id` as the group ID in that response.
+`data[].id` and `attributes.reference_id` identify the link row there.
+`attributes.permission` is the link's stored permission. Read
+`/api/user_account/USER_ID/relationships/usergroup_id` when you only need
+the actual group IDs.
+
+### Write a link
+
+Use `Content-Type: application/vnd.api+json` and the caller's bearer token.
+
+Send a JSON:API document with top-level `data` to
+`/api/{table}/{id}/relationships/{name}`.
+
+| Request | To-one linkage | To-many linkage |
+|---|---|---|
+| PATCH | Set the identifier object, or send `null` to clear a nullable link. | Replace the entire set. Send `[]` to clear it. |
+| POST | | Add the supplied identifiers and retain all existing links. |
+| DELETE | | Remove the supplied identifiers and retain every other link. |
+
+Successful mutations return `204 No Content`. Adding a link that is already
+present or deleting a link that is already absent leaves the link set unchanged.
+Deleting a link never deletes either resource. A required foreign key prevents a
+clear or unlink that would leave a child without its parent.
+
+```http
+POST /api/product/PRODUCT_ID/relationships/categories
+Content-Type: application/vnd.api+json
+
+{"data":[{"type":"category","id":"CATEGORY_ID"}]}
 ```
 
-Group relationship selectors must match a schema-defined relationship and include
-its parent reference ID. Invalid, incomplete, or ambiguous selectors return HTTP
-400. Relationship behavior is the same with or without pagination parameters.
+To move a single invoice to another customer, PATCH
+`/api/invoice/INVOICE_ID/relationships/customer_id` with
+`{"data":{"type":"customer","id":"NEW_CUSTOMER_ID"}}`. For a reverse
+`belongs_to` collection, POST on the new parent's linkage URL reassigns the
+specified children, subject to their own Update permissions.
 
-### Understanding IDs in Relationship Responses
+### Authorize a link
 
-For to-many **related-resource** responses such as
-`GET /api/user_account/USER_ID/usergroup_id`, IDs have special meaning. This is
-not the to-one case and not the linkage endpoint
-`GET /api/user_account/USER_ID/relationships/usergroup_id`, whose identifiers
-are the actual groups' public reference IDs:
+For a regular resource PATCH, grant Update on the record and table being
+edited. A dedicated relationship mutation uses Peek and Refer at its parent
+table gate and checks visibility of the parent record. Creation of a new
+resource uses its normal Create permissions. These gates are independent of
+`CanRefer` on a target record. A grant to see a target and a grant to use it as
+a reference are separate. Daptin also checks Refer on the target when
+processing a join-backed unlink. Creating a generated join row runs its
+resource checks as well. A caller who can change a to-one reference may
+still be denied when adding a join-backed link. Give an application-managed
+association its own resource when you need to delegate its Create or Delete
+policy independently.
 
-```json
-{
-  "data": [{
-    "type": "usergroup",
-    "id": "019bec98-b05f-793b-9372-6db1543b301f",
-    "attributes": {
-      "name": "administrators",
-      "reference_id": "019bec98-b05f-793b-9372-6db1543b301f",
-      "relation_reference_id": "019bec3d-0d7a-79b4-87b6-fc5af7e147dd",
-      "relation_created_at": "2026-01-23T20:38:29Z"
-    }
-  }]
-}
-```
+Use a non-administrator token when checking your grants. A link that requires
+Refer returns `403` when the target doesn't grant it. For replacement, Refer
+also applies to the links being removed. Run permission checks with a caller
+that can make the edit and one that cannot, then read the persisted linkage
+with an identity that can see both records.
 
-| Field | Contains |
-|-------|----------|
-| `id` | Join table record's reference_id |
-| `reference_id` | Same as `id` (join table record) |
-| `relation_reference_id` | **Actual entity's reference_id** |
-| `relation_created_at` | When the relationship was created |
-
-**Use `relation_reference_id`** when you need the actual entity's ID for further operations.
-
-### Modify Relationships
-
-```bash
-# Update belongs_to relationship (use FK column name)
-curl -X PATCH http://localhost:6336/api/order/ORDER_UUID \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/vnd.api+json" \
-  -d '{
-    "data": {
-      "type": "order",
-      "id": "ORDER_UUID",
-      "relationships": {
-        "customer_id": {"data": {"type": "customer", "id": "NEW_CUST_UUID"}}
-      }
-    }
-  }'
-
-# Add to has_many relationship (array of objects)
-curl -X PATCH http://localhost:6336/api/user_account/USER_UUID \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/vnd.api+json" \
-  -d '{
-    "data": {
-      "type": "user_account",
-      "id": "USER_UUID",
-      "relationships": {
-        "usergroup_id": {
-          "data": [{"type": "usergroup", "id": "GROUP_UUID"}]
-        }
-      }
-    }
-  }'
-
-# Remove belongs_to (set to null) - only works if column is nullable
-curl -X PATCH http://localhost:6336/api/order/ORDER_UUID \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/vnd.api+json" \
-  -d '{
-    "data": {
-      "type": "order",
-      "id": "ORDER_UUID",
-      "relationships": {
-        "customer_id": {"data": null}
-      }
-    }
-  }'
-```
+To choose explicit permission bits for schema-managed grants, use
+`DefaultGroups` or `AccessGroups`. See [[Permissions#share-with-a-group|Share with a Group]].
 
 ---
 
 ## Self-Referential Relationships
 
-A table can reference itself for hierarchical data:
+A nullable self-reference lets folders or categories form a hierarchy. Set
+distinct names for the two directions.
 
 ```yaml
 Relations:
   - Subject: category
     Object: category
-    Relation: belongs_to
+    Relation: has_one
+    SubjectName: child_categories
     ObjectName: parent_id
 ```
 
-Creates `category.parent_id` → `category.id`
+Set the parent with `PATCH /api/category/CATEGORY_ID/relationships/parent_id`
+and send its identifier. Read the parent via GET on that URL. To find children,
+filter the category collection by the `parent_id` foreign key.
 
 ```bash
-# Get category with parent
-curl "http://localhost:6336/api/category/CAT_UUID?include=category"
-
-# Find root categories (no parent)
 curl --get \
-  --data-urlencode 'query=[{"column":"parent_id","operator":"is empty","value":""}]' \
-  "http://localhost:6336/api/category"
-
-# Find children of a category
-curl --get \
-  --data-urlencode 'query=[{"column":"parent_id","operator":"is","value":"PARENT_UUID"}]' \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode 'query=[{"column":"parent_id","operator":"is","value":"PARENT_ID"}]' \
   "http://localhost:6336/api/category"
 ```
+
+To move a category to the root, clear `attributes.parent_id` on its record.
+If parents can be reassigned, validate acyclicity in the application action
+that performs the move.
 
 ---
 
 ## Polymorphic Relationships
 
-Not directly supported. Use one of these patterns:
+For a comment that can belong to a post or a photo, give it two named nullable
+references and validate that exactly one is present in the action that creates
+or moves it. This keeps each target subject to Daptin's foreign-key and Refer
+checks.
 
-**Option 1: Type column**
-```yaml
-Columns:
-  - Name: commentable_type
-    ColumnType: label
-  - Name: commentable_id
-    ColumnType: alias
-```
-
-**Option 2: Separate relationships**
 ```yaml
 Relations:
   - Subject: comment
     Object: post
-    Relation: belongs_to
+    Relation: has_one
+    ObjectName: post_id
   - Subject: comment
     Object: photo
-    Relation: belongs_to
+    Relation: has_one
+    ObjectName: photo_id
 ```
+
+If many record types need to share the same relationships, consider giving
+them a common resource that represents the linkable item. A free-form type
+and ID field would need validation and authorization from your application.
 
 ---
 
@@ -553,10 +503,10 @@ Relations:
     Object: blog_post
     Relation: belongs_to
 
-  # Posts can have many tags (many-to-many)
+  # Posts can have many tags
   - Subject: blog_post
     Object: tag
-    Relation: has_many_and_belongs_to_many
+    Relation: has_many
 ```
 
 This creates:

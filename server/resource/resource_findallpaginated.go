@@ -676,7 +676,7 @@ func (dbResource *DbResource) PaginatedFindAllWithoutFilters(req api2go.Request,
 						if !hasValue || key == "" {
 							return nil, nil, nil, false, invalidRelationFilterError(rel.GetObjectName())
 						}
-						if rel.Relation == "has_many" {
+						if rel.Relation == "has_many" || rel.Relation == "has_many_and_belongs_to_many" {
 							joinTable := dbResource.Cruds[rel.GetJoinTableName()]
 							if joinTable == nil || joinTable.TableInfo() == nil {
 								return nil, nil, nil, false, fmt.Errorf("missing relation table metadata for %s", rel.GetJoinTableName())
@@ -767,7 +767,7 @@ func (dbResource *DbResource) PaginatedFindAllWithoutFilters(req api2go.Request,
 					countQueryBuilder = countQueryBuilder.Where(goqu.Ex{rel.GetObjectName(): intIdList})
 					break
 
-				case "has_many":
+				case "has_many", "has_many_and_belongs_to_many":
 					wh := goqu.Ex{}
 					wh[rel.GetObjectName()+".id"] = intIdList
 
@@ -969,7 +969,7 @@ func (dbResource *DbResource) PaginatedFindAllWithoutFilters(req api2go.Request,
 				joins = append(joins, GetReverseJoins(rel)...)
 				joinFilters = append(joinFilters, goqu.Ex{rel.GetSubjectName() + ".id": ids})
 				break
-			case "has_many":
+			case "has_many", "has_many_and_belongs_to_many":
 				//log.Printf("Has many [%v] : [%v] === %v", dbResource.model.GetName(), subjectId, req.QueryParams)
 				queryBuilder = queryBuilder.
 					Join(

@@ -149,14 +149,14 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 					var uId interface{}
 					foreignObjectReferenceId, err := GetReferenceIdToIdWithTransaction(col.ForeignKeyData.Namespace, dir, createTransaction)
 					if err != nil {
-						return nil, fmt.Errorf("[129] foreign object not found [%v][%v]", col.ForeignKeyData.Namespace, dir)
+						return nil, relationshipTargetLookupError(err)
 					}
 
 					if canRefer(col.ForeignKeyData.Namespace, dir) {
 						uId = foreignObjectReferenceId
 					} else {
 						log.Errorf("[137] User cannot refer this object [%v][%v]", col.ForeignKeyData.Namespace, columnValue)
-						return nil, fmt.Errorf("refer object not allowed [%v][%v]", col.ForeignKeyData.Namespace, columnValue)
+						return nil, api2go.NewHTTPError(nil, "target does not grant Refer permission", http.StatusForbidden)
 					}
 
 					columnValue = uId

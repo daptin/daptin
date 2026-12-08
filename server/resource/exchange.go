@@ -127,7 +127,10 @@ func exchangeSessionUser(cruds map[string]*DbResource, userID int64, transaction
 	if userReferenceID == daptinid.NullReferenceId {
 		return nil, fmt.Errorf("user_account [%d] has no reference_id", userID)
 	}
-	groups := userResource.GetObjectUserGroupsByWhereWithTransaction(USER_ACCOUNT_TABLE_NAME, transaction, "id", userID)
+	groups, err := auth.LoadUserGroups(transaction, userID, userReferenceID)
+	if err != nil {
+		return nil, fmt.Errorf("load groups for user_account [%d]: %w", userID, err)
+	}
 	authVersion := int64(1)
 	if user[auth.AuthVersionColumn] != nil {
 		authVersion, err = ResourceRowInt64(user[auth.AuthVersionColumn])

@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	stdjson "encoding/json"
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/auth"
@@ -238,6 +239,21 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 			"ResponseType": &graphql.Field{
 				Type: graphql.String,
 			},
+			"Payload": {
+				Type:        resource.ColumnManager.GetGraphqlType("json"),
+				Description: "The action's response attributes as JSON.",
+				Resolve: func(p graphql.ResolveParams) (interface{}, error) {
+					response := p.Source.(actionresponse.ActionResponse)
+					if response.Attributes == nil {
+						return nil, nil
+					}
+					payload, err := stdjson.Marshal(response.Attributes)
+					if err != nil {
+						return nil, err
+					}
+					return stdjson.RawMessage(payload), nil
+				},
+			},
 			"Attributes": &graphql.Field{
 				Type: graphql.NewObject(graphql.ObjectConfig{
 					Name: "Attributes",
@@ -274,13 +290,6 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 							Name: "location",
 							Type: graphql.String,
 						},
-						"attempt_state": {Type: graphql.String},
-						"bookable_ref":  {Type: graphql.String},
-						"booking_ref":   {Type: graphql.String},
-						"state":         {Type: graphql.String},
-						"start":         {Type: graphql.String},
-						"end":           {Type: graphql.String},
-						"time_zone":     {Type: graphql.String},
 					},
 				}),
 			},

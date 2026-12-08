@@ -75,7 +75,7 @@ func TestAdvisoryGWCWDeletionDeniedRealE2E(t *testing.T) {
 	if !strings.Contains(calendarPrincipal.body, "/caldav/"+delegateID+"/") {
 		t.Fatalf("shared calendar account principal was not discoverable: %s", calendarPrincipal.body)
 	}
-	davE2EExpect(t, davE2ERequest(client, http.MethodPatch, base+"/api/user_account/"+delegateID+"/relationships/usergroup_id", adminToken,
+	davE2EExpect(t, davE2ERequest(client, http.MethodPost, base+"/api/user_account/"+delegateID+"/relationships/usergroup_id", adminToken,
 		"application/vnd.api+json", fmt.Sprintf(`{"data":[{"type":"usergroup","id":%q},{"type":"usergroup","id":%q}]}`, usersID, groupID), nil), http.StatusNoContent)
 	bookID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "address_book", "name", "team")
 	share := func(grant auth.AuthPermission) davE2EResponse {

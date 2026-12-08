@@ -317,6 +317,22 @@ func PrepareAuthQueries() {
 
 }
 
+// LoadUserGroups reads the persisted grants for an authenticated account.
+func LoadUserGroups(queryer sqlx.Queryer, id int64, ref daptinid.DaptinReferenceId) (GroupPermissionList, error) {
+	query, args, err := UserGroupSelectQuery.Where(goqu.Ex{"uug.user_account_id": id}).ToSQL()
+	if err != nil {
+		return nil, err
+	}
+	var groups GroupPermissionList
+	if err := sqlx.Select(queryer, &groups, query, args...); err != nil {
+		return nil, err
+	}
+	for i := range groups {
+		groups[i].ObjectReferenceId = ref
+	}
+	return groups, nil
+}
+
 type CachedUserAccount struct {
 	Account SessionUser
 	Expiry  time.Time
@@ -416,7 +432,6 @@ func (a *AuthMiddleware) AuthCheckMiddlewareWithHttp(req *http.Request, writer h
 				}
 				var referenceIdBytes []byte
 				var userId int64
-				var userGroups []GroupPermission
 				if err != nil || cachedUser == nil {
 					//log.Errorf("cached user [%v] is nil", email)
 
@@ -454,51 +469,9 @@ func (a *AuthMiddleware) AuthCheckMiddlewareWithHttp(req *http.Request, writer h
 					}
 					referenceId := daptinid.DaptinReferenceId(uu)
 
-					query, args1, err := UserGroupSelectQuery.Where(goqu.Ex{"uug.user_account_id": userId}).ToSQL()
-
-					stmt1, err = a.db.Preparex(query)
-					if err != nil {
-						log.Errorf("[382] failed to prepare statment: %v", err)
-						return false, true, nil
-					}
-					defer func(stmt1 *sqlx.Stmt) {
-						err := stmt1.Close()
-						if err != nil {
-							log.Errorf("failed to close prepared statement: %v", err)
-						}
-					}(stmt1)
-
-					rows, err := stmt1.Queryx(args1...)
-					if err != nil {
-						log.Errorf("Failed to get user group permissions: %v", err)
-					} else {
-						defer func() {
-							if err := rows.Close(); err != nil {
-								log.Errorf("failed to close result after fetching user in auth: %v", err)
-							}
-						}()
-
-						//cols, _ := rows.Columns()
-						//log.Debugf("Usergroup selection query for user [%v] : [%v]", email, query)
-						for rows.Next() {
-							var p GroupPermission
-							err = rows.StructScan(&p)
-							p.ObjectReferenceId = referenceId
-							if err != nil {
-								log.Errorf("failed to scan group permission struct: %v", err)
-								continue
-							}
-							userGroups = append(userGroups, p)
-						}
-
-					}
-
-					//log.Printf("Group permissions :%v", userGroups)
-
 					sessionUser = &SessionUser{
 						UserId:          userId,
 						UserReferenceId: referenceId,
-						Groups:          userGroups,
 						AuthVersion:     AuthVersionOrDefault(authVersion),
 					}
 					//
@@ -552,6 +525,15 @@ func (a *AuthMiddleware) AuthCheckMiddlewareWithHttp(req *http.Request, writer h
 			}
 
 			//log.Tracef("User cache map size: %v", len(LocalUserCacheMap))
+
+			// Permissions use committed memberships on each authenticated request.
+			// Cached identity remains usable when an account joins or leaves a group.
+			groups, err := LoadUserGroups(a.db, sessionUser.UserId, sessionUser.UserReferenceId)
+			if err != nil {
+				log.Errorf("Failed to load group memberships: %v", err)
+				return false, false, req
+			}
+			sessionUser.Groups = groups
 
 			ct := req.Context()
 			ct = context.WithValue(ct, "user", sessionUser)

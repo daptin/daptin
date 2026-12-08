@@ -83,32 +83,7 @@ func TestBookingAttemptResolutionRealE2E(t *testing.T) {
 func bookingE2EClusterStarter(t *testing.T, options transportE2EDaptinOptions) (func() *daptinE2EFixture, func() *daptinE2EFixture) {
 	t.Helper()
 	options.schema = bookingE2ESchema()
-	type address struct{ http, https, cache int }
-	var nodes [2]address
-	usedPorts := map[int]bool{}
-	for index := range nodes {
-		nodes[index] = address{
-			http: freeTransportE2EPort(t, usedPorts), https: freeTransportE2EPort(t, usedPorts),
-			cache: freeTransportE2EPortPair(t, usedPorts),
-		}
-	}
-	peerStarted := false
-	startNode := func(index int) *daptinE2EFixture {
-		nodeOptions := options
-		addr := nodes[index]
-		nodeOptions.olricPort = addr.cache
-		if index == 1 || peerStarted {
-			nodeOptions.olricPeers = fmt.Sprintf("127.0.0.1:%d", nodes[1-index].cache+1)
-		}
-		base := fmt.Sprintf("http://127.0.0.1:%d", addr.http)
-		process := startTransportE2EDaptin(t, addr.http, addr.https, base, nodeOptions)
-		return &daptinE2EFixture{URL: base, Client: &http.Client{Timeout: 20 * time.Second}, Process: process}
-	}
-	return func() *daptinE2EFixture { return startNode(0) }, func() *daptinE2EFixture {
-		node := startNode(1)
-		peerStarted = true
-		return node
-	}
+	return transportE2EClusterStarter(t, options)
 }
 
 func runBookingAttemptResolution(t *testing.T, fixture *daptinE2EFixture, restart, startPeer func() *daptinE2EFixture, faultDB *sqlx.DB, admin, owner, foreign, calendar string) {
@@ -353,7 +328,7 @@ func bookingAttemptRequest(t *testing.T, fixture *daptinE2EFixture, action, toke
 func bookingFenceGraphQL(t *testing.T, fixture *daptinE2EFixture, attempt map[string]interface{}) interface{} {
 	t.Helper()
 	return transportE2EPostJSON(t, fixture.Client, fixture.URL+"/graphql", "", map[string]interface{}{
-		"query": fmt.Sprintf(`mutation { executeFenceAttemptOnBookable(bookable_ref: %q, start: %q, guest_name: %q, guest_email: %q, attempt_key: %q) { Attributes { attempt_state booking_ref token } } }`,
+		"query": fmt.Sprintf(`mutation { executeFenceAttemptOnBookable(bookable_ref: %q, start: %q, guest_name: %q, guest_email: %q, attempt_key: %q) { Payload } }`,
 			attempt["bookable_ref"], attempt["start"], attempt["guest_name"], attempt["guest_email"], attempt["attempt_key"]),
 	})
 }

@@ -496,6 +496,43 @@ func (wsch *WebSocketConnectionHandlerImpl) MessageFromClient(message WebSocketP
 	}
 }
 
+func canReadSystemEvent(table *resource.DbResource, user *auth.SessionUser, event string, data map[string]interface{}) bool {
+	tx, err := table.Connection().Beginx()
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+
+	groups, err := auth.LoadUserGroups(tx, user.UserId, user.UserReferenceId)
+	if err != nil {
+		return false
+	}
+	tablePermission := table.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", table.TableInfo().TableName, tx)
+	if !tablePermission.CanPeek(user.UserReferenceId, groups, table.AdministratorGroupId) {
+		return false
+	}
+	var perm permission.PermissionInstance
+	if event == "delete" {
+		// The deleted row's ACL must be captured before its grants disappear.
+		snapshot, ok := data["__permission"].(map[string]interface{})
+		_, groupsPresent := snapshot["UserGroupId"]
+		if !ok || snapshot["Permission"] == nil || snapshot["UserId"] == nil || !groupsPresent {
+			return false
+		}
+		encoded, err := json.Marshal(snapshot)
+		if err != nil || json.Unmarshal(encoded, &perm) != nil {
+			return false
+		}
+	} else {
+		row, err := table.GetReferenceIdToObjectWithTransaction(table.TableInfo().TableName, daptinid.InterfaceToDIR(data["reference_id"]), tx)
+		if err != nil {
+			return false
+		}
+		perm = table.GetRowPermission(row, tx)
+	}
+	return perm.CanRead(user.UserReferenceId, groups, table.AdministratorGroupId) && tx.Commit() == nil
+}
+
 // systemTopicListener handles messages for system topics with per-row CanRead checks
 func (wsch *WebSocketConnectionHandlerImpl) systemTopicListener(
 	topic string, pubsub *redis.PubSub, eventType string, filtersMap map[string]interface{}, client *Client, ready chan struct{},
@@ -522,35 +559,7 @@ func (wsch *WebSocketConnectionHandlerImpl) systemTopicListener(
 			continue
 		}
 		if eventMessage.Event != "new-message" {
-			var perm permission.PermissionInstance
-			if eventMessage.Event == "delete" {
-				// The resource lifecycle captures this before deleting the row and
-				// its group relationships. A lookup after deletion loses that ACL.
-				snapshot, ok := eventDataMap["__permission"].(map[string]interface{})
-				_, groupsPresent := snapshot["UserGroupId"]
-				if !ok || snapshot["Permission"] == nil || snapshot["UserId"] == nil || !groupsPresent {
-					continue
-				}
-				encoded, err := json.Marshal(snapshot)
-				if err != nil || json.Unmarshal(encoded, &perm) != nil {
-					continue
-				}
-			} else {
-				tx, err := table.Connection().Beginx()
-				if err != nil {
-					continue
-				}
-				row, err := table.GetReferenceIdToObjectWithTransaction(topic, daptinid.InterfaceToDIR(eventDataMap["reference_id"]), tx)
-				if err != nil {
-					tx.Rollback()
-					continue
-				}
-				perm = table.GetRowPermission(row, tx)
-				if tx.Commit() != nil {
-					continue
-				}
-			}
-			if !perm.CanRead(client.user.UserReferenceId, client.user.Groups, table.AdministratorGroupId) {
+			if !canReadSystemEvent(table, client.user, eventMessage.Event, eventDataMap) {
 				continue
 			}
 			// Apply the same column visibility rules as public resource responses.

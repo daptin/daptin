@@ -2358,7 +2358,7 @@ func (dbResource *DbResource) GetReferenceIdToObjectWithTransaction(typeName str
 
 	//log.Printf("Have to return first of %d results", len(results))
 	if len(results) == 0 {
-		return nil, fmt.Errorf("no such object 1161 [%v][%v]", typeName, referenceId)
+		return nil, fmt.Errorf("no such object [%v][%v]: %w", typeName, referenceId, sql.ErrNoRows)
 	}
 	//if OlricCache != nil {
 	//	marshalledResult, err := json.Marshal(results[0])

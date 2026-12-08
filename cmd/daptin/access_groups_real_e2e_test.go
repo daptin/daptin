@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -106,8 +107,10 @@ Actions:
 `
 
 func TestAccessGroupsRealAuthorizationScenariosE2E(t *testing.T) {
-	fixture := startDaptinE2E(t, transportE2EDaptinOptions{schema: accessGroupsE2ESchema})
+	options := transportE2EDaptinOptions{schema: accessGroupsE2ESchema, connectionString: filepath.Join(t.TempDir(), "access-groups.db")}
+	fixture := startDaptinE2E(t, options)
 	baseURL, client := fixture.URL, fixture.Client
+	parentTest := t
 	adminToken := fixture.SignupAdmin(t)
 	userToken := accessGroupsE2ESignupSigninUser(t, client, baseURL, adminToken, "user")
 	otherUserToken := accessGroupsE2ESignupSigninUser(t, client, baseURL, adminToken, "other")
@@ -150,13 +153,27 @@ func TestAccessGroupsRealAuthorizationScenariosE2E(t *testing.T) {
 		membersGroupID := accessGroupsE2ECreateUsergroup(t, client, baseURL, adminToken, "e2e_members")
 		editorUserID := accessGroupsE2EFindResourceID(t, client, baseURL, adminToken, "user_account", "email", "editor@test.local")
 		memberUserID := accessGroupsE2EFindResourceID(t, client, baseURL, adminToken, "user_account", "email", "member@test.local")
-		accessGroupsE2ECreateJoin(t, client, baseURL, adminToken, "user_account_user_account_id_has_usergroup_usergroup_id", map[string]interface{}{"user_account_id": editorUserID, "usergroup_id": editorsGroupID}, 0)
-		accessGroupsE2ECreateJoin(t, client, baseURL, adminToken, "user_account_user_account_id_has_usergroup_usergroup_id", map[string]interface{}{"user_account_id": memberUserID, "usergroup_id": membersGroupID}, 0)
+		for _, membership := range []struct{ account, group string }{
+			{editorUserID, editorsGroupID}, {memberUserID, membersGroupID},
+		} {
+			accessGroupsE2EAssertStatus(t, client, http.MethodPost, baseURL+"/api/user_account/"+membership.account+"/relationships/usergroup_id", adminToken,
+				map[string]interface{}{"data": []map[string]string{{"type": "usergroup", "id": membership.group}}}, http.StatusNoContent)
+		}
+
+		// Row grants use the application's configured group permission defaults.
+		// The named groups must exist before the table resolves those defaults.
+		options.schema = strings.Replace(options.schema, "  - TableName: workspace_item\n", `  - TableName: workspace_item
+    DefaultGroups:
+      - Name: e2e_editors
+        Permission: 180224
+      - Name: e2e_members
+        Permission: 49152
+`, 1)
+		fixture.Process.stopProcess()
+		fixture = startDaptinE2E(parentTest, options)
+		baseURL, client = fixture.URL, fixture.Client
 
 		itemID := accessGroupsE2ECreateRecord(t, client, baseURL, adminToken, "workspace_item", map[string]interface{}{"title": "shared"})
-		accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/workspace_item/"+itemID, adminToken, accessGroupsE2ERecordPayload("workspace_item", itemID, map[string]interface{}{"permission": 1}), http.StatusOK)
-		accessGroupsE2ECreateJoin(t, client, baseURL, adminToken, "workspace_item_workspace_item_id_has_usergroup_usergroup_id", map[string]interface{}{"workspace_item_id": itemID, "usergroup_id": editorsGroupID}, 180224)
-		accessGroupsE2ECreateJoin(t, client, baseURL, adminToken, "workspace_item_workspace_item_id_has_usergroup_usergroup_id", map[string]interface{}{"workspace_item_id": itemID, "usergroup_id": membersGroupID}, 49152)
 
 		accessGroupsE2EAssertListCount(t, client, baseURL, editorToken, "workspace_item", 1)
 		accessGroupsE2EAssertListCount(t, client, baseURL, memberToken, "workspace_item", 1)

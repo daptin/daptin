@@ -304,7 +304,7 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 	daptinProcess = startTransportE2EDaptin(t, port, httpsPort, baseURL, options)
 
 	graphQLPayload := map[string]interface{}{
-		"query": fmt.Sprintf(`mutation { executeInvokeOnAuthorizationexample(credential_id: %q) { ResponseType } }`, credentialReference),
+		"query": fmt.Sprintf(`mutation { executeInvokeOnAuthorizationexample(credential_id: %q) { ResponseType Payload } }`, credentialReference),
 	}
 	deniedGraphQL := transportE2EPostJSON(t, client, baseURL+"/graphql", userToken, graphQLPayload)
 	if !transportE2EGraphQLHasErrors(deniedGraphQL) || upstreamCalls.Load() != 1 {
@@ -315,6 +315,12 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 	allowedGraphQL := transportE2EPostJSON(t, client, baseURL+"/graphql", userToken, graphQLPayload)
 	if transportE2EGraphQLHasErrors(allowedGraphQL) || upstreamCalls.Load() != 2 {
 		t.Fatalf("allowed GraphQL integration execution: response=%#v upstream=%d", allowedGraphQL, upstreamCalls.Load())
+	}
+	const operation = "data.executeInvokeOnAuthorizationexample."
+	ok, _ := transportE2EPath(allowedGraphQL, operation+"0.Payload.ok")
+	status, _ := transportE2EPath(allowedGraphQL, operation+"1.Payload")
+	if ok != true || status != float64(http.StatusOK) {
+		t.Fatalf("GraphQL integration payloads lost the JSON result or status: %#v", allowedGraphQL)
 	}
 
 	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/integration/"+integrationReference, adminToken,

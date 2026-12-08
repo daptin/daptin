@@ -381,22 +381,25 @@ func TestAuthCheckMiddlewareJWTAuthVersionLifecycle(t *testing.T) {
 		}
 	})
 
-	if err := db.Close(); err != nil {
-		t.Fatalf("close sqlite before cache-hit checks: %v", err)
-	}
-
-	t.Run("matching cached token continues without database lookup", func(t *testing.T) {
+	t.Run("cached identity uses the current group memberships", func(t *testing.T) {
+		if _, err := db.Exec(`delete from user_account_user_account_id_has_usergroup_usergroup_id where id = 1`); err != nil {
+			t.Fatal(err)
+		}
 		ok, abort, req := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(float64(2)), httptest.NewRecorder(), false)
 		if !ok || abort {
 			t.Fatalf("expected cached matching token to continue, got ok=%v abort=%v", ok, abort)
 		}
-		sessionUser, ok := req.Context().Value("user").(*SessionUser)
-		if !ok || sessionUser == nil {
-			t.Fatal("expected cached session user in request context")
+		user, ok := req.Context().Value("user").(*SessionUser)
+		if !ok || user.AuthVersion != 2 || len(user.Groups) != 0 {
+			t.Fatalf("expected valid identity with no memberships, got %+v", user)
 		}
-		if sessionUser.AuthVersion != 2 {
-			t.Fatalf("expected cached session auth version 2, got %d", sessionUser.AuthVersion)
-		}
+	})
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("close sqlite before cache-hit checks: %v", err)
+	}
+	t.Run("cached identity is rejected when memberships are unavailable", func(t *testing.T) {
+		assertRejected(float64(2))
 	})
 
 	t.Run("stale token is unauthorized", func(t *testing.T) {

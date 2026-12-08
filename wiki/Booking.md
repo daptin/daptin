@@ -87,6 +87,8 @@ before choosing another time.
 | `committed` | The original booking exists. The response includes its booking reference, current booking state, and private guest token. |
 | `rejected` | The attempt is permanently closed. A delayed reserve using its key cannot create a booking. |
 
+In GraphQL, select the action's `Payload` field to receive these values as JSON.
+
 Lookup is read-only. Fence returns the committed receipt if reserve won the
 race. Otherwise it records a rejection before replying and creates no booking,
 calendar event, or invitation. If the fence itself times out, retry it with the

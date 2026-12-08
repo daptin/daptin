@@ -49,6 +49,36 @@ func startDaptinE2E(t testing.TB, options transportE2EDaptinOptions) *daptinE2EF
 	}
 }
 
+func transportE2EClusterStarter(t *testing.T, options transportE2EDaptinOptions) (func() *daptinE2EFixture, func() *daptinE2EFixture) {
+	t.Helper()
+	type address struct{ http, https, cache int }
+	var nodes [2]address
+	usedPorts := map[int]bool{}
+	for index := range nodes {
+		nodes[index] = address{
+			http: freeTransportE2EPort(t, usedPorts), https: freeTransportE2EPort(t, usedPorts),
+			cache: freeTransportE2EPortPair(t, usedPorts),
+		}
+	}
+	peerStarted := false
+	startNode := func(index int) *daptinE2EFixture {
+		nodeOptions := options
+		addr := nodes[index]
+		nodeOptions.olricPort = addr.cache
+		if index == 1 || peerStarted {
+			nodeOptions.olricPeers = fmt.Sprintf("127.0.0.1:%d", nodes[1-index].cache+1)
+		}
+		base := fmt.Sprintf("http://127.0.0.1:%d", addr.http)
+		process := startTransportE2EDaptin(t, addr.http, addr.https, base, nodeOptions)
+		return &daptinE2EFixture{URL: base, Client: &http.Client{Timeout: 20 * time.Second}, Process: process}
+	}
+	return func() *daptinE2EFixture { return startNode(0) }, func() *daptinE2EFixture {
+		node := startNode(1)
+		peerStarted = true
+		return node
+	}
+}
+
 func (fixture *daptinE2EFixture) SignupAdmin(t testing.TB) string {
 	t.Helper()
 	return transportE2ESignupSigninAdmin(t, fixture.Client, fixture.URL)
