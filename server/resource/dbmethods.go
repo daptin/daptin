@@ -834,22 +834,6 @@ func (dbResource *DbResource) GetUserAccountRowByEmailWithTransaction(email stri
 
 }
 
-func (dbResource *DbResource) GetUserPassword(email string, transaction *sqlx.Tx) (string, error) {
-	passwordHash := ""
-
-	existingUsers, _, err := dbResource.Cruds[USER_ACCOUNT_TABLE_NAME].GetRowsByWhereClause("user_account", nil, transaction, goqu.Ex{"email": email})
-	if err != nil {
-		return passwordHash, err
-	}
-	if len(existingUsers) < 1 {
-		return passwordHash, errors.New("user not found")
-	}
-
-	passwordHash = existingUsers[0]["password"].(string)
-
-	return passwordHash, err
-}
-
 // UserGroupNameToId Converts group name to the internal integer id
 func (dbResource *DbResource) UserGroupNameToId(groupName string) (uint64, error) {
 
@@ -955,12 +939,6 @@ func (dbResource *DbResource) BecomeAdmin(userId int64, transaction *sqlx.Tx) bo
 	CheckErr(err, "Failed to add user to administrator usergroup: %v == %v", query, args)
 	if err != nil {
 		return false
-	}
-
-	// Invalidate auth cache so the user's new admin group is picked up immediately
-	email := dbResource.GetUserEmailByIdWithTransaction(userId, transaction)
-	if email != "" {
-		auth.InvalidateAuthCacheForEmail(email)
 	}
 
 	// Update permission on world rows (top-level column)

@@ -3,7 +3,6 @@ package resource
 import (
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
-	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/doug-martin/goqu/v9"
 	"github.com/google/uuid"
@@ -125,14 +124,10 @@ func (dbResource *DbResource) deleteWithoutFiltersWithData(id daptinid.DaptinRef
 	// Invalidate permission caches for the deleted object
 	InvalidateObjectPermissionCache(dbResource.model.GetName(), id)
 
-	// Invalidate auth + admin caches when user-group membership is removed
+	// Invalidate the admin cache when user-group membership is removed
 	if dbResource.model.GetName() == "user_account_user_account_id_has_usergroup_usergroup_id" {
 		if userAccountId, ok := data[USER_ACCOUNT_ID_COLUMN]; ok && userAccountId != nil {
 			if uid, ok := userAccountId.(int64); ok {
-				email := dbResource.GetUserEmailByIdWithTransaction(uid, transaction)
-				if email != "" {
-					auth.InvalidateAuthCacheForEmail(email)
-				}
 				userRefId, refErr := GetIdToReferenceIdWithTransaction(USER_ACCOUNT_TABLE_NAME, uid, transaction)
 				if refErr == nil {
 					InvalidateAdminCacheForUser(userRefId)
@@ -563,11 +558,6 @@ func (dbResource *DbResource) deleteWithoutFiltersWithData(id daptinid.DaptinRef
 		log.Printf("Delete Sql: %v\n", sql1)
 
 		_, err = transaction.Exec(sql1, args...)
-		if err == nil && m.GetTableName() == USER_ACCOUNT_TABLE_NAME {
-			if email, ok := data["email"].(string); ok && email != "" {
-				auth.InvalidateAuthCacheForEmail(email)
-			}
-		}
 		return err
 	}
 

@@ -119,13 +119,16 @@ curl http://localhost:6336/api/todo \
 
 **Default lifetime**: 3 days (72 hours)
 
-### Account Deletion
+### Account Changes and Deletion
 
-Deleting an account through Daptin's resource API invalidates its cached
-authentication identity. Subsequent requests with that account's old JWT return
-HTTP 401, including REST, WebSocket upgrades, and Yjs requests. A token for a
-missing account does not recreate the account. OAuth account provisioning remains
-part of the configured OAuth login action.
+A JWT identifies the account by its `sub` reference ID. Changing the email
+address keeps existing tokens tied to the same account. Changing the password
+revokes older tokens through the account's authentication version.
+
+After account deletion, subsequent requests with that account's old JWT return
+HTTP 401, including REST, WebSocket upgrades, and Yjs requests. The JWT stays
+invalid if the email address is registered again. OAuth account provisioning
+remains part of the configured OAuth login action.
 
 This rejects subsequent authentication attempts; it does not disconnect sessions
 that were already open when the account was deleted.

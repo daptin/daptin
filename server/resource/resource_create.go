@@ -453,14 +453,10 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 		return nil, err
 	}
 
-	// Invalidate auth + admin caches when user-group membership changes
+	// Invalidate the admin cache when user-group membership changes
 	if dbResource.model.GetName() == "user_account_user_account_id_has_usergroup_usergroup_id" {
 		if userAccountId, ok := dataToInsert[USER_ACCOUNT_ID_COLUMN]; ok && userAccountId != nil {
 			if uid, ok := userAccountId.(int64); ok {
-				email := dbResource.GetUserEmailByIdWithTransaction(uid, createTransaction)
-				if email != "" {
-					auth.InvalidateAuthCacheForEmail(email)
-				}
 				userRefId, refErr := GetIdToReferenceIdWithTransaction(USER_ACCOUNT_TABLE_NAME, uid, createTransaction)
 				if refErr == nil {
 					InvalidateAdminCacheForUser(userRefId)

@@ -363,7 +363,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 		err = configStore.SetConfigValueFor("jwt.token.issuer", jwtTokenIssuer, "backend", transaction)
 	}
 	transaction.Commit()
-	authMiddleware := auth.NewAuthMiddlewareBuilder(db, jwtTokenIssuer, olricDb)
+	authMiddleware := auth.NewAuthMiddlewareBuilder(db)
 	auth.InitJwtMiddleware([]byte(jwtSecret), jwtTokenIssuer, olricDb)
 	defaultRouter.Use(authMiddleware.AuthCheckMiddleware)
 	defaultRouter.Use(bufferedRequestBodyMiddleware(bufferedRequestBodyLimit, mailDraftRequestBodyLimit))
@@ -675,10 +675,6 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 		cruds[k].AssetFolderCache = assetColumnFolders
 	}
 	taskScheduler.LoadPersistedTasks()
-
-	authMiddleware.SetUserCrud(cruds[resource.USER_ACCOUNT_TABLE_NAME])
-	authMiddleware.SetUserGroupCrud(cruds["usergroup"])
-	authMiddleware.SetUserUserGroupCrud(cruds["user_account_user_account_id_has_usergroup_usergroup_id"])
 
 	fsmManager := fsm.NewFsmManager(db)
 

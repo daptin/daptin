@@ -69,6 +69,12 @@ func TestDeletedUserJWTRevocationRealE2E(t *testing.T) {
 	if got := identity(firstFrame(token)); got != userID {
 		t.Fatalf("active user identity=%s, want %s", got, userID)
 	}
+	const updatedEmail = "deleted-jwt-updated@test.local"
+	accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/user_account/"+userID, admin,
+		accessGroupsE2ERecordPayload("user_account", userID, map[string]interface{}{"email": updatedEmail}), http.StatusOK)
+	if got := identity(firstFrame(token)); got != userID {
+		t.Fatalf("identity after email change=%s, want %s", got, userID)
+	}
 	assertRevoked := func(stage string) {
 		t.Helper()
 		for _, path := range []string{"/live", "/yjs/deleted-jwt-noncanonical-room", "/api/world"} {
@@ -101,7 +107,7 @@ func TestDeletedUserJWTRevocationRealE2E(t *testing.T) {
 			f.URL+"/api/user_account?page%5Bsize%5D=100", admin, nil, http.StatusOK)
 		for _, item := range accessGroupsE2EDataArray(t, response) {
 			attrs := item.(map[string]interface{})["attributes"].(map[string]interface{})
-			if attrs["email"] == "deleted-jwt@test.local" {
+			if attrs["email"] == "deleted-jwt@test.local" || attrs["email"] == updatedEmail {
 				t.Fatal("deleted account was recreated")
 			}
 		}

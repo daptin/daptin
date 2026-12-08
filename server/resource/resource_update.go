@@ -520,14 +520,10 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 	updatedRefId := daptinid.DaptinReferenceId(updateObjectReferenceId)
 	InvalidateObjectPermissionCache(dbResource.model.GetName(), updatedRefId)
 
-	// Invalidate auth + admin caches when user-group membership is updated
+	// Invalidate the admin cache when user-group membership is updated
 	if dbResource.model.GetName() == "user_account_user_account_id_has_usergroup_usergroup_id" {
 		if userAccountId, ok := data.GetAllAsAttributes()[USER_ACCOUNT_ID_COLUMN]; ok && userAccountId != nil {
 			if uid, ok := userAccountId.(int64); ok {
-				email := dbResource.GetUserEmailByIdWithTransaction(uid, updateTransaction)
-				if email != "" {
-					auth.InvalidateAuthCacheForEmail(email)
-				}
 				userRefId, err := GetIdToReferenceIdWithTransaction(USER_ACCOUNT_TABLE_NAME, uid, updateTransaction)
 				if err == nil {
 					InvalidateAdminCacheForUser(userRefId)
@@ -537,18 +533,6 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 	}
 
 	if passwordChanged {
-		seenEmails := make(map[string]bool)
-		for _, emailValue := range []interface{}{
-			data.GetColumnOriginalValue("email"),
-			data.GetAllAsAttributes()["email"],
-		} {
-			email, ok := emailValue.(string)
-			if !ok || email == "" || seenEmails[email] {
-				continue
-			}
-			seenEmails[email] = true
-			auth.InvalidateAuthCacheForEmail(email)
-		}
 		jwtmiddleware.InvalidateTokenCache()
 	}
 
