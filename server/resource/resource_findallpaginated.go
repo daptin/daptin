@@ -202,14 +202,12 @@ func (dbResource *DbResource) validateSortOrder(sortOrder []string) ([]string, e
 			columnName = columnName[1:]
 		}
 		if len(columnName) == 0 {
-			log.Warnf("Table [%v] invalid sort column [%v]", dbResource.model.GetName(), sort)
-			return nil, fmt.Errorf("table [%v] invalid sort column [%v]", dbResource.model.GetName(), sort)
+			return nil, invalidSortColumnError(dbResource.model.GetName(), sort)
 		}
 
 		columnInfo, ok := dbResource.tableInfo.GetColumnByName(columnName)
-		if !ok {
-			log.Warnf("Table [%v] invalid sort column [%v]", dbResource.model.GetName(), columnName)
-			return nil, fmt.Errorf("table [%v] invalid sort column [%v]", dbResource.model.GetName(), columnName)
+		if !ok || isPrivateAPIColumn(columnInfo) {
+			return nil, invalidSortColumnError(dbResource.model.GetName(), columnName)
 		}
 
 		validSortOrder = append(validSortOrder, direction+columnInfo.ColumnName)
@@ -598,7 +596,8 @@ func (dbResource *DbResource) PaginatedFindAllWithoutFilters(req api2go.Request,
 		colsToAdd := make([]string, 0)
 
 		for _, col := range infos {
-			if (col.IsIndexed || col.IsUnique) && (strings.Index(col.ColumnType, "name") > -1 || col.ColumnType == "label" || col.ColumnType == "email") {
+			if (col.IsIndexed || col.IsUnique) && !isPrivateAPIColumn(&col) &&
+				(strings.Contains(col.ColumnType, "name") || col.ColumnType == "label" || col.ColumnType == "email") {
 				colsToAdd = append(colsToAdd, col.ColumnName)
 			}
 		}
@@ -682,7 +681,7 @@ func (dbResource *DbResource) PaginatedFindAllWithoutFilters(req api2go.Request,
 								return nil, nil, nil, false, fmt.Errorf("missing relation table metadata for %s", rel.GetJoinTableName())
 							}
 							column, ok := joinTable.TableInfo().GetColumnByName(key)
-							if !ok {
+							if !ok || isPrivateAPIColumn(column) {
 								return nil, nil, nil, false, invalidQueryFilterError(rel.GetJoinTableName(), key)
 							}
 							key = column.ColumnName
@@ -1500,6 +1499,11 @@ func invalidQueryFilterError(tableName, columnName string) error {
 	return api2go.NewHTTPError(detail, invalidQueryFilterMessage, http.StatusBadRequest)
 }
 
+func invalidSortColumnError(tableName, columnName string) error {
+	detail := fmt.Errorf("table [%v] invalid sort column [%v]", tableName, columnName)
+	return api2go.NewHTTPError(detail, "invalid sort column", http.StatusBadRequest)
+}
+
 // Helper function to generate partial matches for non-postgres databases
 func generatePartialPatterns(keyword string) []string {
 	patterns := []string{keyword}
@@ -1526,10 +1530,11 @@ func (dbResource *DbResource) processQueryFilter(filterQuery Query, prefix strin
 
 	colInfo, ok := tableInfo.GetColumnByName(columnName)
 
-	if !ok {
+	if !ok || isPrivateAPIColumn(colInfo) {
 		log.Warnf("[1316] Table [%v] invalid column query [%v]", dbResource.model.GetName(), columnName)
 		return nil, invalidQueryFilterError(dbResource.model.GetName(), columnName)
 	}
+	columnName = colInfo.ColumnName
 
 	opValue, ok := OperatorMap[filterQuery.Operator]
 	if !ok {
@@ -1586,21 +1591,21 @@ func (dbResource *DbResource) processQueryFilter(filterQuery Query, prefix strin
 	}
 
 	var actualvalue interface{}
-	query := goqu.I(prefix + filterQuery.ColumnName)
+	query := goqu.I(prefix + columnName)
 
 	actualvalue = filterQuery.Value
 
-	if filterQuery.ColumnName == "reference_id" {
+	if columnName == "reference_id" {
 		if opValue == "in" || opValue == "notIn" {
 			values, ok := filterQuery.Value.([]interface{})
 			if !ok {
-				return nil, invalidQueryFilterError(dbResource.model.GetName(), filterQuery.ColumnName)
+				return nil, invalidQueryFilterError(dbResource.model.GetName(), columnName)
 			}
 			converted := make([]interface{}, 0, len(values))
 			for _, value := range values {
 				referenceID := daptinid.InterfaceToDIR(value)
 				if referenceID == daptinid.NullReferenceId {
-					return nil, invalidQueryFilterError(dbResource.model.GetName(), filterQuery.ColumnName)
+					return nil, invalidQueryFilterError(dbResource.model.GetName(), columnName)
 				}
 				converted = append(converted, referenceID[:])
 			}
@@ -1608,7 +1613,7 @@ func (dbResource *DbResource) processQueryFilter(filterQuery Query, prefix strin
 		} else {
 			referenceID := daptinid.InterfaceToDIR(filterQuery.Value)
 			if referenceID == daptinid.NullReferenceId {
-				return nil, invalidQueryFilterError(dbResource.model.GetName(), filterQuery.ColumnName)
+				return nil, invalidQueryFilterError(dbResource.model.GetName(), columnName)
 			}
 			actualvalue = referenceID[:]
 		}
@@ -1662,7 +1667,7 @@ func (dbResource *DbResource) processQueryFilter(filterQuery Query, prefix strin
 
 	// Build and return the expression
 	if opValue == "=" {
-		return goqu.Ex{prefix + filterQuery.ColumnName: actualvalue}, nil
+		return goqu.Ex{prefix + columnName: actualvalue}, nil
 	} else if opValue == "#" {
 		expression, ok := actualvalue.(goqu.Expression)
 		if !ok {
@@ -1671,7 +1676,7 @@ func (dbResource *DbResource) processQueryFilter(filterQuery Query, prefix strin
 		return expression, nil
 	} else {
 		return goqu.Ex{
-			prefix + filterQuery.ColumnName: goqu.Op{
+			prefix + columnName: goqu.Op{
 				opValue: actualvalue,
 			},
 		}, nil
@@ -1680,26 +1685,20 @@ func (dbResource *DbResource) processQueryFilter(filterQuery Query, prefix strin
 
 // Process fuzzy search with database-specific implementations
 func (dbResource *DbResource) processFuzzySearch(filterQuery Query, prefix string, transaction *sqlx.Tx) (goqu.Expression, error) {
-	searchValue := fmt.Sprintf("%v", filterQuery.Value)
-	keywords := strings.Fields(searchValue) // Split by whitespace
+	columns := strings.Split(filterQuery.ColumnName, ",")
+	for i, name := range columns {
+		name = strings.TrimSpace(name)
+		column, ok := dbResource.tableInfo.GetColumnByName(name)
+		if !ok || isPrivateAPIColumn(column) {
+			log.Warnf("[1484] Table [%v] invalid fuzzy search column [%v]", dbResource.model.GetName(), name)
+			return nil, invalidQueryFilterError(dbResource.model.GetName(), name)
+		}
+		columns[i] = column.ColumnName
+	}
 
+	keywords := strings.Fields(fmt.Sprintf("%v", filterQuery.Value))
 	if len(keywords) == 0 {
 		return nil, nil
-	}
-
-	// Check if column name contains comma-separated columns for multi-column search
-	columns := strings.Split(filterQuery.ColumnName, ",")
-	for i := range columns {
-		columns[i] = strings.TrimSpace(columns[i])
-	}
-
-	// Validate each column against table schema (prevents SQL injection via goqu.L)
-	tableInfo := dbResource.tableInfo
-	for _, col := range columns {
-		if _, ok := tableInfo.GetColumnByName(col); !ok {
-			log.Warnf("[1484] Table [%v] invalid fuzzy search column [%v]", dbResource.model.GetName(), col)
-			return nil, invalidQueryFilterError(dbResource.model.GetName(), col)
-		}
 	}
 
 	dbType := dbResource.Connection().DriverName()

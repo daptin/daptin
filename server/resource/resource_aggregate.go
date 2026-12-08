@@ -282,9 +282,20 @@ func splitFuncArgs(argsStr string) []string {
 	return append(args, strings.TrimSpace(argsStr[start:]))
 }
 
+func isPrivateAPIColumn(col *api2go.ColumnInfo) bool {
+	if col.ExcludeFromApi {
+		return true
+	}
+	switch strings.ToLower(col.ColumnType) {
+	case "password", "bcrypt", "md5", "md5-bcrypt", "encrypted", "hidden":
+		return true
+	}
+	return false
+}
+
 // aggregateColumnAllowed follows the public column metadata for aggregate inputs.
 func aggregateColumnAllowed(col *api2go.ColumnInfo) bool {
-	if col.ExcludeFromApi {
+	if isPrivateAPIColumn(col) {
 		return false
 	}
 	columnType := strings.ToLower(col.ColumnType)
@@ -292,8 +303,7 @@ func aggregateColumnAllowed(col *api2go.ColumnInfo) bool {
 		return false
 	}
 	switch columnType {
-	case "password", "bcrypt", "md5", "md5-bcrypt", "encrypted", "hidden",
-		"content", "html", "markdown", "json", "gzip", "file", "image", "video":
+	case "content", "html", "markdown", "json", "gzip", "file", "image", "video":
 		return false
 	}
 	return true
