@@ -440,6 +440,8 @@ curl -X POST "http://localhost:6336/action/cloud_store/create_site" \
 - `path` (required) - Folder path within cloud store
 - `site_type` - Site type: `static`, `hugo`
 
+Hugo sites build with Hugo 0.170.1. Before syncing a site built for Hugo versions earlier than 0.146, migrate its templates and check the generated pages on a copy of the site. For example, use `gt (len .Site.Languages) 1` in place of `.Site.IsMultiLingual`. [Hugo template migration guide](https://discourse.gohugo.io/t/migrating-templates-to-the-new-template-system-v0-146-0-and-later/57770)
+
 **Note**: Instance ID is passed as `cloud_store_id` in attributes.
 
 ### List Site Files

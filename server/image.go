@@ -6,7 +6,6 @@ import (
 	"github.com/bep/gowebp/libwebp/webpoptions"
 	"github.com/disintegration/gift"
 	"github.com/gin-gonic/gin"
-	"github.com/gohugoio/hugo/resources/images/webp"
 	log "github.com/sirupsen/logrus"
 	"image"
 	"image/jpeg"
@@ -453,7 +452,7 @@ func HandleImageProcessing(c *gin.Context, file *os.File) {
 			EncodingPreset: 0,
 			UseSharpYuv:    false,
 		}
-		err = webp.Encode(c.Writer, dst, encodingOptions)
+		err = encodeWebP(c.Writer, dst, encodingOptions)
 	} else {
 		err = jpeg.Encode(c.Writer, dst, nil)
 	}

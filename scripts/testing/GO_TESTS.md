@@ -396,7 +396,7 @@ take about a minute because an interrupted run may await its existing lease.
 
 ## Agent reliability qualification
 
-Use Go 1.26.11 for release qualification, matching the release workflow.
+Use Go 1.27.5 for release qualification, matching the release workflow.
 
 `cmd/daptin/agent_reliability_real_e2e_test.go` uses the shared process harness,
 normal resource/action APIs, and deterministic local providers. Set
@@ -404,7 +404,7 @@ normal resource/action APIs, and deterministic local providers. Set
 membership observations, transaction responses, and resource measurements.
 
 ```bash
-GOTOOLCHAIN=go1.26.11 GOWORK=off DAPTIN_REAL_E2E=1 DAPTIN_E2E_BINARY=/tmp/daptin-candidate \
+GOTOOLCHAIN=go1.27.5 GOWORK=off DAPTIN_REAL_E2E=1 DAPTIN_E2E_BINARY=/tmp/daptin-candidate \
 DAPTIN_E2E_MAIL_POSTGRES_BIN=/path/to/postgresql/bin \
 DAPTIN_RELIABILITY_RESULTS=/tmp/daptin-reliability \
 go test -vet=off ./cmd/daptin \

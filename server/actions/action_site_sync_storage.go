@@ -102,7 +102,7 @@ func (d *syncSiteStorageActionPerformer) DoAction(request actionresponse.Outcome
 
 		if is_hugo_site && err == nil {
 			log.Printf("Starting hugo build for %v", tempDirectoryPath)
-			hugoCommandResponse := hugoCommand.Execute([]string{"--source", tempDirectoryPath, "--destination", tempDirectoryPath + "/" + "public", "--verbose", "--verboseLog"})
+			hugoCommandResponse := hugoCommand.Execute([]string{"--source", tempDirectoryPath, "--destination", tempDirectoryPath + "/" + "public", "--logLevel", "info"})
 			log.Printf("Hugo command response for [%v] [%v]: %v", tempDirectoryPath, tempDirectoryPath+"/"+"public", hugoCommandResponse)
 		}
 
