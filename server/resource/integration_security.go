@@ -61,7 +61,7 @@ func IntegrationOperationAuthenticationUsage(router *openapi3.T, operation *open
 	hasAnonymous := false
 	hasSupportedAuthentication := false
 	var schemes openapi3.SecuritySchemes
-	if router != nil {
+	if router != nil && router.Components != nil {
 		schemes = router.Components.SecuritySchemes
 	}
 	for _, requirement := range requirements {

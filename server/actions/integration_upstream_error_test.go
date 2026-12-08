@@ -59,7 +59,7 @@ func TestIntegrationHTTPTimeoutAndCancellationReachProvider(t *testing.T) {
 			op := &openapi3.Operation{OperationID: "invoke"}
 			op.Extensions = map[string]interface{}{"x-daptin-timeout-ms": test.timeout}
 			performer := &integrationActionPerformer{integration: resource.Integration{Name: "failure.example"},
-				router:     &openapi3.T{Servers: openapi3.Servers{{URL: upstream.URL}}, Paths: openapi3.Paths{"/invoke": {Get: op}}},
+				router:     &openapi3.T{Servers: openapi3.Servers{{URL: upstream.URL}}, Paths: openapi3.NewPaths(openapi3.WithPath("/invoke", &openapi3.PathItem{Get: op}))},
 				commandMap: map[string]*openapi3.Operation{"invoke": op}, pathMap: map[string]string{"invoke": "/invoke"}, methodMap: map[string]string{"invoke": "get"},
 				runtimeState: func(*sqlx.Tx) (string, bool, error) { return "failure.example", true, nil },
 			}
@@ -103,7 +103,7 @@ func TestIntegrationHTTPResponsesShareOutcomeContract(t *testing.T) {
 			defer upstream.Close()
 			op := &openapi3.Operation{OperationID: "invoke"}
 			performer := &integrationActionPerformer{integration: resource.Integration{Name: "failure.example"},
-				router:     &openapi3.T{Servers: openapi3.Servers{{URL: upstream.URL}}, Paths: openapi3.Paths{"/invoke": {Get: op}}},
+				router:     &openapi3.T{Servers: openapi3.Servers{{URL: upstream.URL}}, Paths: openapi3.NewPaths(openapi3.WithPath("/invoke", &openapi3.PathItem{Get: op}))},
 				commandMap: map[string]*openapi3.Operation{"invoke": op}, pathMap: map[string]string{"invoke": "/invoke"}, methodMap: map[string]string{"invoke": "get"},
 				runtimeState: func(*sqlx.Tx) (string, bool, error) { return "failure.example", true, nil },
 			}

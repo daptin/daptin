@@ -108,7 +108,7 @@ func TestCustomCredentialAuthUsesActiveSessionUser(t *testing.T) {
 		},
 		router: &openapi3.T{
 			Security: openapi3.SecurityRequirements{{"bearer": {}}},
-			Components: openapi3.Components{SecuritySchemes: openapi3.SecuritySchemes{
+			Components: &openapi3.Components{SecuritySchemes: openapi3.SecuritySchemes{
 				"bearer": {Value: &openapi3.SecurityScheme{Type: "http", Scheme: "bearer"}},
 			}},
 		},

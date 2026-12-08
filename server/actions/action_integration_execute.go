@@ -663,7 +663,7 @@ func selectedIntegrationServerBaseURL(router *openapi3.T, pathItem *openapi3.Pat
 }
 
 func createIntegrationMultipartBody(media *openapi3.MediaType, values map[string]interface{}) ([]byte, string, error) {
-	if media == nil || media.Schema == nil || media.Schema.Value == nil || media.Schema.Value.Type != "object" {
+	if media == nil || media.Schema == nil || media.Schema.Value == nil || !media.Schema.Value.Type.Is("object") {
 		return nil, "", errors.New("multipart request body must have an object schema")
 	}
 	schema := media.Schema.Value
@@ -672,7 +672,7 @@ func createIntegrationMultipartBody(media *openapi3.MediaType, values map[string
 		if property == nil || property.Value == nil {
 			return nil, "", fmt.Errorf("multipart field %s has no schema", name)
 		}
-		if property.Value.Type == "string" && property.Value.Format == "binary" {
+		if property.Value.Type.Is("string") && property.Value.Format == "binary" {
 			files = append(files, name)
 		} else {
 			fields = append(fields, name)
@@ -724,7 +724,7 @@ func createIntegrationMultipartBody(media *openapi3.MediaType, values map[string
 			if contentType == "" {
 				contentType = "application/octet-stream"
 			}
-		} else if schema.Properties[name].Value.Type == "object" || schema.Properties[name].Value.Type == "array" {
+		} else if schema.Properties[name].Value.Type.Is("object") || schema.Properties[name].Value.Type.Is("array") {
 			var err error
 			contents, err = stdjson.Marshal(value)
 			if err != nil {
@@ -887,7 +887,7 @@ func isIntegrationRuntimeParameter(
 			return true
 		}
 	}
-	if router == nil || router.Components.SecuritySchemes == nil {
+	if router == nil || router.Components == nil {
 		return false
 	}
 	for _, securityRef := range router.Components.SecuritySchemes {
@@ -986,12 +986,16 @@ func (d *integrationActionPerformer) resolveIntegrationTransportAuth(
 		}
 	}
 
+	var schemes openapi3.SecuritySchemes
+	if d.router.Components != nil {
+		schemes = d.router.Components.SecuritySchemes
+	}
 	var lastErr error
 	for _, requirement := range requirements {
 		if len(requirement) == 0 {
 			continue
 		}
-		supported, requirementErr := resource.IntegrationSecurityRequirementSupported(authType, requirement, d.router.Components.SecuritySchemes)
+		supported, requirementErr := resource.IntegrationSecurityRequirementSupported(authType, requirement, schemes)
 		if requirementErr != nil {
 			return empty, requirementErr
 		}
@@ -1007,7 +1011,7 @@ func (d *integrationActionPerformer) resolveIntegrationTransportAuth(
 		sort.Strings(schemeNames)
 		complete := true
 		for _, schemeName := range schemeNames {
-			scheme := d.router.Components.SecuritySchemes[schemeName].Value
+			scheme := schemes[schemeName].Value
 			var part integrationTransportAuth
 			switch authType {
 			case "oauth2":
@@ -1622,7 +1626,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 	}
 
 	switch {
-	case schema.Type == "boolean":
+	case schema.Type.Is("boolean"):
 		value, ok := values[name]
 
 		if !ok {
@@ -1643,7 +1647,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 		}
 
 		return false, nil
-	case schema.Type == "number", schema.Type == "integer":
+	case schema.Type.Is("number"), schema.Type.Is("integer"):
 
 		value := values[name]
 		intValue := int64(0)
@@ -1665,12 +1669,12 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 			}
 		}
 
-		if schema.Type == "integer" {
+		if schema.Type.Is("integer") {
 			return int(value.(float64)), nil
 		}
 
 		return value, nil
-	case schema.Type == "string":
+	case schema.Type.Is("string"):
 		str := values[name]
 		if str == nil {
 			return nil, nil
@@ -1678,7 +1682,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 
 		example := str.(string)
 		return example, nil
-	case schema.Type == "array", schema.Items != nil:
+	case schema.Type.Is("array"), schema.Items != nil:
 
 		val := values[name]
 
@@ -1728,7 +1732,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 		}
 
 		return items, nil
-	case schema.Type == "object":
+	case schema.Type.Is("object"):
 		if len(schema.Properties) == 0 {
 			if name == "" {
 				value := values["body"]
@@ -1768,7 +1772,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 			isEmpty = false
 			if mediaType == "application/x-www-form-urlencoded" {
 
-				if v.Value.Type == "array" {
+				if v.Value.Type.Is("array") {
 
 					for _, val := range ex.([]interface{}) {
 
@@ -1782,7 +1786,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 							newObjectInstance[fmt.Sprintf("%s[]", suffix+k)] = val
 						}
 					}
-				} else if v.Value.Type == "object" {
+				} else if v.Value.Type.Is("object") {
 					if suffix == "" {
 						for k1, v := range ex.(map[string]interface{}) {
 							newObjectInstance[fmt.Sprintf("%s[%s]", k, k1)] = v
@@ -1799,8 +1803,8 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 
 		}
 
-		if schema.AdditionalProperties != nil && schema.AdditionalProperties.Value != nil {
-			addl := schema.AdditionalProperties.Value
+		if schema.AdditionalProperties.Schema != nil && schema.AdditionalProperties.Schema.Value != nil {
+			addl := schema.AdditionalProperties.Schema.Value
 
 			if !excludeFromMode(mode, addl) {
 				ex, err := CreateRequestBody(mode, mediaType, suffix+name, addl, values)
@@ -1813,7 +1817,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 				}
 			}
 		}
-		if schema.AdditionalPropertiesAllowed != nil && *schema.AdditionalPropertiesAllowed {
+		if schema.AdditionalProperties.Has != nil && *schema.AdditionalProperties.Has {
 			valMap, ok := values[name].(map[string]interface{})
 			if ok {
 				for key, val := range valMap {
@@ -2020,7 +2024,7 @@ func NewIntegrationActionPerformer(integration resource.Integration, initConfig 
 	pathMap := make(map[string]string)
 	methodMap := make(map[string]string)
 	count := 0
-	for path, pathItem := range router.Paths {
+	for path, pathItem := range router.Paths.Map() {
 		if pathItem == nil {
 			log.Warnf("Skipping nil path item in integration spec [%s] path=[%s]", integration.Name, path)
 			continue

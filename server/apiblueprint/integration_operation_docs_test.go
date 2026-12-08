@@ -13,7 +13,7 @@ import (
 
 func TestOperationInputSchemaUsesProviderSpecFields(t *testing.T) {
 	router := &openapi3.T{
-		Components: openapi3.Components{
+		Components: &openapi3.Components{
 			SecuritySchemes: openapi3.SecuritySchemes{
 				"api_key": &openapi3.SecuritySchemeRef{
 					Value: &openapi3.SecurityScheme{

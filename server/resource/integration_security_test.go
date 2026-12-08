@@ -22,7 +22,7 @@ func TestEffectiveIntegrationSecurityRequirementsUsesOperationOverride(t *testin
 }
 
 func TestIntegrationOperationAuthenticationUsagePreservesAndOrSemantics(t *testing.T) {
-	router := &openapi3.T{Components: openapi3.Components{SecuritySchemes: openapi3.SecuritySchemes{
+	router := &openapi3.T{Components: &openapi3.Components{SecuritySchemes: openapi3.SecuritySchemes{
 		"first":  {Value: &openapi3.SecurityScheme{Type: "apiKey", In: "header", Name: "X-First"}},
 		"second": {Value: &openapi3.SecurityScheme{Type: "apiKey", In: "query", Name: "second_key"}},
 		"oauth":  {Value: &openapi3.SecurityScheme{Type: "oauth2"}},
@@ -70,7 +70,7 @@ func TestIntegrationOperationAuthenticationUsageRejectsMissingAndUnresolvedSchem
 	} {
 		router := &openapi3.T{
 			Security:   openapi3.SecurityRequirements{{"missing": {}}},
-			Components: openapi3.Components{SecuritySchemes: schemes},
+			Components: &openapi3.Components{SecuritySchemes: schemes},
 		}
 		if _, err := IntegrationOperationAuthenticationUsage(router, &openapi3.Operation{}, "custom_credentials"); err == nil {
 			t.Fatalf("expected invalid security scheme to fail: %#v", schemes)
@@ -92,7 +92,7 @@ func TestOpenAPIV2ConversionPreservesOperationSecurityOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	operation := document.Paths["/public"].Get
+	operation := document.Paths.Value("/public").Get
 	if operation.Security == nil {
 		t.Fatal("OpenAPI v2 empty operation security lost its explicit override")
 	}

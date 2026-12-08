@@ -3812,7 +3812,7 @@ func addIntegrationOperationPathsForRouter(integration resource.Integration, rou
 		}
 	}()
 	seen := make(map[string]bool)
-	for providerPath, pathItem := range router.Paths {
+	for providerPath, pathItem := range router.Paths.Map() {
 		if pathItem == nil {
 			log.Warnf("Skipping nil path item in provider spec provider=[%s] path=[%s]", integration.Name, providerPath)
 			continue
@@ -4046,8 +4046,8 @@ func integrationOperationResponseSchema(operation *openapi3.Operation) map[strin
 	if operation == nil || operation.Responses == nil {
 		return map[string]interface{}{"type": "object", "additionalProperties": true}
 	}
-	for _, status := range []int{200, 201, 202} {
-		responseRef := operation.Responses.Get(status)
+	for _, status := range []string{"200", "201", "202"} {
+		responseRef := operation.Responses.Value(status)
 		if responseRef == nil || responseRef.Value == nil {
 			continue
 		}
@@ -4072,23 +4072,25 @@ func openAPI3SchemaToMapWithVisited(schemaRef *openapi3.SchemaRef, visited map[*
 		return map[string]interface{}{"type": "string"}
 	}
 	schema := schemaRef.Value
+	out := make(map[string]interface{})
+	types := schema.Type.Slice()
+	switch len(types) {
+	case 0:
+	case 1:
+		out["type"] = types[0]
+	default:
+		out["type"] = types
+	}
 	if visited[schema] {
-		out := map[string]interface{}{
-			"type":        "object",
-			"description": "<circular reference>",
+		if len(types) == 0 {
+			out["type"] = "object"
 		}
-		if schema.Type != "" {
-			out["type"] = schema.Type
-		}
+		out["description"] = "<circular reference>"
 		return out
 	}
 	visited[schema] = true
 	defer delete(visited, schema)
 
-	out := make(map[string]interface{})
-	if schema.Type != "" {
-		out["type"] = schema.Type
-	}
 	if schema.Format != "" {
 		out["format"] = schema.Format
 	}
@@ -4131,7 +4133,7 @@ func isIntegrationAuthParameter(router *openapi3.T, parameter *openapi3.Paramete
 	if strings.EqualFold(parameter.In, "header") && strings.EqualFold(parameter.Name, "authorization") {
 		return true
 	}
-	if router == nil || router.Components.SecuritySchemes == nil {
+	if router == nil || router.Components == nil {
 		return false
 	}
 	for _, securityRef := range router.Components.SecuritySchemes {
