@@ -5,6 +5,7 @@ import (
 
 	"github.com/daptin/daptin/server/database"
 	"github.com/daptin/daptin/server/resource"
+	log "github.com/sirupsen/logrus"
 )
 
 func InitialiseServerResources(initConfig *resource.CmsConfig, db database.DatabaseConnection) error {
@@ -57,6 +58,7 @@ func InitialiseServerResources(initConfig *resource.CmsConfig, db database.Datab
 		resource.CheckErr(err, "Failed to begin transaction [1042]")
 		return fmt.Errorf("begin metadata transaction: %w", err)
 	}
+	defer transaction.Rollback()
 
 	resource.UpdateExchanges(initConfig, transaction)
 	resource.UpdateStateMachineDescriptions(initConfig, transaction)
@@ -77,4 +79,26 @@ func InitialiseServerResources(initConfig *resource.CmsConfig, db database.Datab
 	}
 
 	return nil
+}
+
+func restoreStartupActions(initConfig *resource.CmsConfig, explicitActions map[[2]string]struct{}, db database.DatabaseConnection) {
+	initConfig.Actions = nil
+	tx, err := db.Beginx()
+	if err != nil {
+		log.Errorf("Begin startup action recovery: %v", err)
+		return
+	}
+	defer tx.Rollback()
+
+	committed, recovered, err := resource.RecoverStartupActions(explicitActions, tx)
+	initConfig.Actions = committed
+	if err != nil {
+		log.Errorf("Recover startup actions: %v", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		log.Errorf("Commit startup action recovery: %v", err)
+		return
+	}
+	initConfig.Actions = recovered
 }

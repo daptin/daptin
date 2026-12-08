@@ -48,6 +48,7 @@ var (
 type DaptinDAVBackend struct {
 	cruds           map[string]*DbResource
 	sessionUser     *auth.SessionUser
+	requestContext  context.Context
 	prefix          string
 	home            string
 	headers         http.Header
@@ -301,7 +302,7 @@ func (b *DaptinDAVBackend) calendarCreate(table, requestPath string, attrs map[s
 func (b *DaptinDAVBackend) calendarCreateEvent(requestPath string, collection map[string]interface{}, attrs map[string]interface{}, tx *sqlx.Tx) error {
 	crud := b.cruds[calendarObjectTable]
 	if !IsAdminWithTransaction(b.sessionUser, tx) {
-		tablePermission := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+		tablePermission := crud.GetTablePermission(calendarObjectTable, tx)
 		if !tablePermission.CanCreate(b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId) {
 			return webdav.NewHTTPError(http.StatusForbidden, errors.New("calendar table create access denied"))
 		}
@@ -397,8 +398,12 @@ func davResourceError(err error) error {
 }
 
 func (b *DaptinDAVBackend) request(method, requestPath string) api2go.Request {
+	ctx := b.requestContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	r := (&http.Request{Method: method, URL: &url.URL{Path: requestPath}}).
-		WithContext(context.WithValue(context.Background(), "user", b.sessionUser))
+		WithContext(context.WithValue(ctx, "user", b.sessionUser))
 	return api2go.Request{PlainRequest: r}
 }
 
@@ -739,8 +744,8 @@ func (b *DaptinDAVBackend) GetCalendar(_ context.Context, requestPath string) (*
 }
 
 func (b *DaptinDAVBackend) calendarTablePermissions(tx *sqlx.Tx) (permission.PermissionInstance, permission.PermissionInstance) {
-	collectionTable := b.cruds[calendarCollectionTable].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarCollectionTable, tx)
-	eventTable := b.cruds[calendarObjectTable].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+	collectionTable := b.cruds[calendarCollectionTable].GetTablePermission(calendarCollectionTable, tx)
+	eventTable := b.cruds[calendarObjectTable].GetTablePermission(calendarObjectTable, tx)
 	return collectionTable, eventTable
 }
 
@@ -1115,8 +1120,8 @@ func (b *DaptinDAVBackend) addressBookInfo(row map[string]interface{}, requestPa
 	bookCRUD := b.cruds[addressBookTable]
 	contactCRUD := b.cruds[addressObjectTable]
 	user, groups, admin := b.sessionUser.UserReferenceId, b.sessionUser.Groups, bookCRUD.AdministratorGroupId
-	bookTable := bookCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", addressBookTable, tx)
-	contactTable := contactCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", addressObjectTable, tx)
+	bookTable := bookCRUD.GetTablePermission(addressBookTable, tx)
+	contactTable := contactCRUD.GetTablePermission(addressObjectTable, tx)
 	bookRow := GetObjectPermissionByReferenceIdWithTransaction(addressBookTable, daptinid.InterfaceToDIR(row["reference_id"]), tx)
 	canUpdate := bookRow.CanUpdate(user, groups, admin)
 	return carddav.AddressBook{
@@ -1144,14 +1149,14 @@ func (b *DaptinDAVBackend) DeleteAddressBook(_ context.Context, requestPath stri
 	}
 	bookRef := daptinid.InterfaceToDIR(collection["reference_id"])
 	bookCRUD := b.cruds[addressBookTable]
-	bookTable := bookCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", addressBookTable, tx)
+	bookTable := bookCRUD.GetTablePermission(addressBookTable, tx)
 	bookRow := GetObjectPermissionByReferenceIdWithTransaction(addressBookTable, bookRef, tx)
 	user, groups, admin := b.sessionUser.UserReferenceId, b.sessionUser.Groups, bookCRUD.AdministratorGroupId
 	if !bookTable.CanDelete(user, groups, admin) || !bookRow.CanDelete(user, groups, admin) {
 		return webdav.NewHTTPError(http.StatusForbidden, errors.New("address book deletion denied"))
 	}
 	contactCRUD := b.cruds[addressObjectTable]
-	contactTable := contactCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", addressObjectTable, tx)
+	contactTable := contactCRUD.GetTablePermission(addressObjectTable, tx)
 	if !contactTable.CanDelete(user, groups, contactCRUD.AdministratorGroupId) {
 		return webdav.NewHTTPError(http.StatusForbidden, errors.New("contact deletion denied"))
 	}
@@ -1310,7 +1315,7 @@ func (b *DaptinDAVBackend) PutAddressObject(_ context.Context, requestPath strin
 	etag := ""
 	if exists {
 		grant := GetObjectPermissionByReferenceIdWithTransaction(addressObjectTable, daptinid.InterfaceToDIR(existing["reference_id"]), tx)
-		table := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", addressObjectTable, tx)
+		table := crud.GetTablePermission(addressObjectTable, tx)
 		user, groups, admin := b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId
 		if !table.CanUpdate(user, groups, admin) || !grant.CanUpdate(user, groups, admin) {
 			return nil, webdav.NewHTTPError(http.StatusForbidden, errors.New("contact update denied"))
@@ -1321,7 +1326,7 @@ func (b *DaptinDAVBackend) PutAddressObject(_ context.Context, requestPath strin
 		}
 		etag = GetMD5Hash(current)
 	} else if !IsAdminWithTransaction(b.sessionUser, tx) {
-		table := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", addressObjectTable, tx)
+		table := crud.GetTablePermission(addressObjectTable, tx)
 		if !table.CanCreate(b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId) {
 			return nil, webdav.NewHTTPError(http.StatusForbidden, errors.New("contact table create access denied"))
 		}
@@ -1417,7 +1422,7 @@ func (b *DaptinDAVBackend) DeleteAddressObject(_ context.Context, requestPath st
 		}
 	}
 	grant := GetObjectPermissionByReferenceIdWithTransaction(addressObjectTable, daptinid.InterfaceToDIR(row["reference_id"]), tx)
-	table := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", addressObjectTable, tx)
+	table := crud.GetTablePermission(addressObjectTable, tx)
 	user, groups, admin := b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId
 	if !table.CanDelete(user, groups, admin) || !grant.CanDelete(user, groups, admin) {
 		return webdav.NewHTTPError(http.StatusForbidden, errors.New("contact deletion denied"))

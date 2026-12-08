@@ -15,17 +15,64 @@ import (
 	log "github.com/sirupsen/logrus"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
+// actionIdentity keys an action by the table it runs on and its name.
+type actionIdentity struct{ onType, name string }
+
+// actionSet appends actions while letting a later definition with the same
+// identity replace an earlier one without broadening its execute grant.
+type actionSet struct {
+	actions []actionresponse.Action
+	indexes map[actionIdentity]int
+}
+
+func (set *actionSet) add(actions []actionresponse.Action) {
+	if set.indexes == nil {
+		set.indexes = make(map[actionIdentity]int)
+	}
+	for _, action := range actions {
+		key := actionIdentity{action.OnType, action.Name}
+		index, exists := set.indexes[key]
+		if !exists {
+			set.indexes[key] = len(set.actions)
+			set.actions = append(set.actions, action)
+			continue
+		}
+
+		previous := set.actions[index]
+		// Replacing the definition must not broaden an omitted execute grant.
+		if action.Permission == nil {
+			action.Permission = previous.Permission
+		}
+		groups := slices.Clone(previous.AccessGroups)
+		for _, group := range action.AccessGroups {
+			match := slices.IndexFunc(groups, func(existing table_info.DefaultGroupBinding) bool {
+				return existing.Name == group.Name
+			})
+			if match == -1 {
+				groups = append(groups, group)
+			} else {
+				groups[match] = group
+			}
+		}
+		action.AccessGroups = groups
+		set.actions[index] = action
+	}
+}
+
 func baseCmsConfig() resource.CmsConfig {
+	systemActions := &actionSet{}
+	systemActions.add(resource.SystemActions)
 	return resource.CmsConfig{
 		Tables:                   append([]table_info.TableInfo(nil), resource.StandardTables...),
 		Relations:                make([]api2go.TableRelation, 0),
 		Imports:                  make([]rootpojo.DataFileImport, 0),
 		EnableGraphQL:            false,
 		Tasks:                    append([]task.Task(nil), resource.StandardTasks...),
-		Actions:                  append([]actionresponse.Action(nil), resource.SystemActions...),
+		Actions:                  append([]actionresponse.Action(nil), systemActions.actions...),
 		StateMachineDescriptions: append([]fsm.LoopbookFsmDescription(nil), resource.SystemSmds...),
 		Streams:                  append([]resource.StreamContract(nil), resource.StandardStreams...),
 		ExchangeContracts:        append([]resource.ExchangeContract(nil), resource.SystemExchanges...),
@@ -34,6 +81,11 @@ func baseCmsConfig() resource.CmsConfig {
 
 // Load local schema files through the same parser as transactional uploads.
 func LoadConfigFiles() (resource.CmsConfig, []error) {
+	config, _, errs := loadStartupConfigFiles()
+	return config, errs
+}
+
+func loadStartupConfigFiles() (resource.CmsConfig, map[[2]string]struct{}, []error) {
 	dirs := []string{"."}
 	if schemaPath, specifiedSchemaPath := os.LookupEnv("DAPTIN_SCHEMA_FOLDER"); specifiedSchemaPath {
 		if len(schemaPath) == 0 {
@@ -41,12 +93,26 @@ func LoadConfigFiles() (resource.CmsConfig, []error) {
 		}
 		dirs = append(dirs, schemaPath)
 	}
-	return loadConfigFilesFromDirs(dirs...)
+	return loadConfigFilesAndActionsFromDirs(dirs...)
 }
 
 func loadConfigFilesFromDirs(dirs ...string) (resource.CmsConfig, []error) {
+	config, _, errs := loadConfigFilesAndActionsFromDirs(dirs...)
+	return config, errs
+}
+
+// loadConfigFilesAndActionsFromDirs also reports which actions the schema
+// files define explicitly, so startup recovery leaves those untouched.
+func loadConfigFilesAndActionsFromDirs(dirs ...string) (resource.CmsConfig, map[[2]string]struct{}, []error) {
+	explicitActions := make(map[[2]string]struct{})
 	errs := make([]error, 0)
 	globalInitConfig := baseCmsConfig()
+	actions := &actionSet{}
+	actions.add(globalInitConfig.Actions)
+	addActions := func(defined []actionresponse.Action) {
+		actions.add(defined)
+		globalInitConfig.Actions = actions.actions
+	}
 
 	type discoveredFile struct {
 		dir  string
@@ -67,7 +133,7 @@ func loadConfigFilesFromDirs(dirs ...string) (resource.CmsConfig, []error) {
 		matches, err := filepath.Glob(pattern)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("glob schema files in %q: %w", dir, err))
-			return globalInitConfig, errs
+			return globalInitConfig, explicitActions, errs
 		}
 		for _, fileName := range matches {
 			key := canonicalSchemaFilePath(fileName)
@@ -121,7 +187,10 @@ func loadConfigFilesFromDirs(dirs ...string) (resource.CmsConfig, []error) {
 		globalInitConfig.Imports = append(globalInitConfig.Imports, initConfig.Imports...)
 		globalInitConfig.Streams = append(globalInitConfig.Streams, initConfig.Streams...)
 		globalInitConfig.Tasks = append(globalInitConfig.Tasks, initConfig.Tasks...)
-		globalInitConfig.Actions = append(globalInitConfig.Actions, initConfig.Actions...)
+		for _, action := range initConfig.Actions {
+			explicitActions[[2]string{action.OnType, action.Name}] = struct{}{}
+		}
+		addActions(initConfig.Actions)
 		globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, initConfig.StateMachineDescriptions...)
 		globalInitConfig.ExchangeContracts = append(globalInitConfig.ExchangeContracts, initConfig.ExchangeContracts...)
 
@@ -141,7 +210,7 @@ func loadConfigFilesFromDirs(dirs ...string) (resource.CmsConfig, []error) {
 		log.Tracef("File added to config %v", fileName)
 	}
 
-	return globalInitConfig, errs
+	return globalInitConfig, explicitActions, errs
 }
 
 func canonicalSchemaFilePath(path string) string {

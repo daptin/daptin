@@ -164,7 +164,7 @@ func (s store) discover(ctx context.Context, state *runState, entity string, pag
 	var result []interface{}
 	for _, name := range names {
 		crud := s.cruds[name]
-		perm := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", name, tx)
+		perm := crud.GetTablePermission(name, tx)
 		if !perm.CanPeek(user.UserReferenceId, user.Groups, crud.AdministratorGroupId) {
 			continue
 		}

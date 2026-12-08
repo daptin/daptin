@@ -47,7 +47,7 @@ func addIntegrationOperationGraphQLMutations(mutationFields graphql.Fields, acti
 		}
 		seen := make(map[string]bool)
 		registered := 0
-		for _, pathItem := range router.Paths {
+		for _, pathItem := range router.Paths.Map() {
 			if pathItem == nil {
 				log.Warnf("Skipping nil path item in GraphQL integration schema provider=[%s]", integration.Name)
 				continue

@@ -2,9 +2,9 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -110,8 +110,9 @@ func TestOutboxMailServerReferRequiresAdminContext(t *testing.T) {
 	_, err = outboxCrud.CreateWithoutFilter(testOutboxModel(mailServerRef), testOutboxRequest(&auth.SessionUser{
 		UserReferenceId: daptinid.DaptinReferenceId(uuid.New()),
 	}), tx)
-	if err == nil || !strings.Contains(err.Error(), "refer object not allowed [mail_server]") {
-		t.Fatalf("expected normal user refer failure, got %v", err)
+	var httpErr api2go.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Status() != http.StatusForbidden {
+		t.Fatalf("expected Refer denial with HTTP 403, got %v", err)
 	}
 
 	_, err = outboxCrud.CreateWithoutFilter(testOutboxModel(mailServerRef), testOutboxRequest(&auth.SessionUser{

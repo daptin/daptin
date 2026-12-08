@@ -94,3 +94,54 @@ func TestMySQLTransactionContextCancelsExistingSQLHelpers(t *testing.T) {
 		t.Fatalf("pooled connection invalid after cancellation: %d %v", value, err)
 	}
 }
+
+func TestCommitCallbacksFollowTransactionResult(t *testing.T) {
+	db, err := Open("sqlite3", "file:commit-callbacks?mode=memory&cache=shared&_foreign_keys=on")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, statement := range []string{
+		"CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE child (parent_id INTEGER, FOREIGN KEY (parent_id) REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)",
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, outcome := range []string{"commit", "rollback", "failed commit"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := WithCommitCallbacks(context.Background())
+			tx, err := db.BeginTxx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+
+			calls := 0
+			if !OnCommit(ctx, func() { calls++ }) || calls != 0 {
+				t.Fatal("callback ran before commit or was not registered")
+			}
+			switch outcome {
+			case "commit":
+				if err := tx.Commit(); err != nil || calls != 1 {
+					t.Fatalf("successful commit ran %d callbacks: %v", calls, err)
+				}
+			case "rollback":
+				if err := tx.Rollback(); err != nil || calls != 0 {
+					t.Fatalf("rollback ran %d callbacks: %v", calls, err)
+				}
+			case "failed commit":
+				if _, err := tx.Exec("INSERT INTO child VALUES (99)"); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err == nil || calls != 0 {
+					t.Fatalf("failed commit ran %d callbacks: %v", calls, err)
+				}
+			}
+			if OnCommit(ctx, func() {}) {
+				t.Fatal("completed transaction accepted a callback")
+			}
+		})
+	}
+}

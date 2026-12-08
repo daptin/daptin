@@ -108,10 +108,10 @@ func TestDAVCalendarPropertiesAndTransfersRealE2E(t *testing.T) {
 	destinationGroupID := accessGroupsE2ECreateUsergroup(t, client, base, adminToken, "dav-mutation-destination-share")
 	usersGroupID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "usergroup", "name", "users")
 	otherID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "user_account", "email", "dav-mutation-other@test.local")
-	davE2EExpect(t, davE2ERequest(client, http.MethodPatch, base+"/api/user_account/"+otherID+"/relationships/usergroup_id", adminToken,
+	davE2EExpect(t, davE2ERequest(client, http.MethodPost, base+"/api/user_account/"+otherID+"/relationships/usergroup_id", adminToken,
 		"application/vnd.api+json", fmt.Sprintf(`{"data":[{"type":"usergroup","id":%q},{"type":"usergroup","id":%q}]}`, usersGroupID, groupID), nil), http.StatusNoContent)
 	destinationReaderID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "user_account", "email", "dav-mutation-destination-reader@test.local")
-	davE2EExpect(t, davE2ERequest(client, http.MethodPatch, base+"/api/user_account/"+destinationReaderID+"/relationships/usergroup_id", adminToken,
+	davE2EExpect(t, davE2ERequest(client, http.MethodPost, base+"/api/user_account/"+destinationReaderID+"/relationships/usergroup_id", adminToken,
 		"application/vnd.api+json", fmt.Sprintf(`{"data":[{"type":"usergroup","id":%q},{"type":"usergroup","id":%q}]}`, usersGroupID, destinationGroupID), nil), http.StatusNoContent)
 	collectionID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "collection", "name", "source")
 	davE2EExpect(t, davE2ERequest(client, http.MethodPost, base+"/action/collection/share", ownerToken, "application/json",

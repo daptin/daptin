@@ -151,6 +151,20 @@ var StandardRelations = []api2go.TableRelation{
 var SystemSmds []fsm.LoopbookFsmDescription
 var SystemExchanges []ExchangeContract
 
+var bookingAttemptFields = []api2go.ColumnInfo{
+	{Name: "bookable_ref", ColumnName: "bookable_ref", ColumnType: "alias"},
+	{Name: "start", ColumnName: "start", ColumnType: "label"},
+	{Name: "guest_name", ColumnName: "guest_name", ColumnType: "label"},
+	{Name: "guest_email", ColumnName: "guest_email", ColumnType: "label"},
+	{Name: "attempt_key", ColumnName: "attempt_key", ColumnType: "label"},
+	{Name: "answers", ColumnName: "answers", ColumnType: "json", IsNullable: true},
+}
+
+var bookingAttemptAttributes = map[string]interface{}{
+	"bookable_ref": "~bookable_ref", "start": "~start", "guest_name": "~guest_name",
+	"guest_email": "~guest_email", "attempt_key": "~attempt_key", "answers": "~answers",
+}
+
 var SystemActions = []actionresponse.Action{
 	{
 		Name: "set_calendar", Label: "Set required booking calendar", OnType: "bookable", InstanceOptional: true,
@@ -162,21 +176,25 @@ var SystemActions = []actionresponse.Action{
 		Name: "slots", Label: "Available appointment slots", OnType: "bookable", InstanceOptional: true,
 		Permission: &publicBookingActionPermission,
 		InFields:   []api2go.ColumnInfo{{Name: "bookable_ref", ColumnName: "bookable_ref", ColumnType: "alias"}, {Name: "date", ColumnName: "date", ColumnType: "label"}},
-		OutFields: []actionresponse.Outcome{
-			{Type: "bookable.resolve", Method: "EXECUTE", Reference: "verified", SkipInResponse: true, Attributes: map[string]interface{}{"bookable_ref": "~bookable_ref"}},
-			{Type: "__as_user", Method: "SWITCH_USER", SkipInResponse: true, Attributes: map[string]interface{}{"user_reference_id": "~verified.owner_ref"}},
-			{Type: "bookable.slots", Method: "EXECUTE", Attributes: map[string]interface{}{"bookable_ref": "~bookable_ref", "date": "~date"}},
-		},
+		OutFields:  []actionresponse.Outcome{{Type: "bookable.slots", Method: "EXECUTE", Attributes: map[string]interface{}{"bookable_ref": "~bookable_ref", "date": "~date"}}},
 	},
 	{
 		Name: "reserve", Label: "Reserve appointment", OnType: "bookable", InstanceOptional: true,
 		Permission: &publicBookingActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "bookable_ref", ColumnName: "bookable_ref", ColumnType: "alias"}, {Name: "start", ColumnName: "start", ColumnType: "label"}, {Name: "guest_name", ColumnName: "guest_name", ColumnType: "label"}, {Name: "guest_email", ColumnName: "guest_email", ColumnType: "label"}, {Name: "attempt_key", ColumnName: "attempt_key", ColumnType: "label"}, {Name: "answers", ColumnName: "answers", ColumnType: "json"}},
-		OutFields: []actionresponse.Outcome{
-			{Type: "bookable.resolve", Method: "EXECUTE", Reference: "verified", SkipInResponse: true, Attributes: map[string]interface{}{"bookable_ref": "~bookable_ref", "attempt_key": "~attempt_key"}},
-			{Type: "__as_user", Method: "SWITCH_USER", SkipInResponse: true, Attributes: map[string]interface{}{"user_reference_id": "~verified.owner_ref"}},
-			{Type: "bookable.reserve", Method: "EXECUTE", Attributes: map[string]interface{}{"bookable_ref": "~bookable_ref", "start": "~start", "guest_name": "~guest_name", "guest_email": "~guest_email", "attempt_key": "~attempt_key", "answers": "~answers"}},
-		},
+		InFields:   bookingAttemptFields,
+		OutFields:  []actionresponse.Outcome{{Type: "bookable.reserve", Method: "EXECUTE", Attributes: bookingAttemptAttributes}},
+	},
+	{
+		Name: "lookup_attempt", Label: "Look up reservation attempt", OnType: "bookable", InstanceOptional: true,
+		Permission: &publicBookingActionPermission,
+		InFields:   bookingAttemptFields,
+		OutFields:  []actionresponse.Outcome{{Type: "bookable.lookup_attempt", Method: "EXECUTE", Attributes: bookingAttemptAttributes}},
+	},
+	{
+		Name: "fence_attempt", Label: "Close reservation attempt", OnType: "bookable", InstanceOptional: true,
+		Permission: &publicBookingActionPermission,
+		InFields:   bookingAttemptFields,
+		OutFields:  []actionresponse.Outcome{{Type: "bookable.fence_attempt", Method: "EXECUTE", Attributes: bookingAttemptAttributes}},
 	},
 	{
 		Name: "status", Label: "Appointment status", OnType: "bookable", InstanceOptional: true,
@@ -188,21 +206,13 @@ var SystemActions = []actionresponse.Action{
 		Name: "cancel", Label: "Cancel appointment", OnType: "bookable", InstanceOptional: true,
 		Permission: &publicBookingActionPermission,
 		InFields:   []api2go.ColumnInfo{{Name: "booking_ref", ColumnName: "booking_ref", ColumnType: "alias"}, {Name: "token", ColumnName: "token", ColumnType: "label"}},
-		OutFields: []actionresponse.Outcome{
-			{Type: "bookable.resolve_booking", Method: "EXECUTE", Reference: "verified", SkipInResponse: true, Attributes: map[string]interface{}{"booking_ref": "~booking_ref", "token": "~token"}},
-			{Type: "__as_user", Method: "SWITCH_USER", SkipInResponse: true, Attributes: map[string]interface{}{"user_reference_id": "~verified.owner_ref"}},
-			{Type: "bookable.cancel", Method: "EXECUTE", Attributes: map[string]interface{}{"booking_ref": "~booking_ref", "token": "~token"}},
-		},
+		OutFields:  []actionresponse.Outcome{{Type: "bookable.cancel", Method: "EXECUTE", Attributes: map[string]interface{}{"booking_ref": "~booking_ref", "token": "~token"}}},
 	},
 	{
 		Name: "reschedule", Label: "Reschedule appointment", OnType: "bookable", InstanceOptional: true,
 		Permission: &publicBookingActionPermission,
 		InFields:   []api2go.ColumnInfo{{Name: "booking_ref", ColumnName: "booking_ref", ColumnType: "alias"}, {Name: "token", ColumnName: "token", ColumnType: "label"}, {Name: "start", ColumnName: "start", ColumnType: "label"}},
-		OutFields: []actionresponse.Outcome{
-			{Type: "bookable.resolve_booking", Method: "EXECUTE", Reference: "verified", SkipInResponse: true, Attributes: map[string]interface{}{"booking_ref": "~booking_ref", "token": "~token"}},
-			{Type: "__as_user", Method: "SWITCH_USER", SkipInResponse: true, Attributes: map[string]interface{}{"user_reference_id": "~verified.owner_ref"}},
-			{Type: "bookable.reschedule", Method: "EXECUTE", Attributes: map[string]interface{}{"booking_ref": "~booking_ref", "token": "~token", "start": "~start"}},
-		},
+		OutFields:  []actionresponse.Outcome{{Type: "bookable.reschedule", Method: "EXECUTE", Attributes: map[string]interface{}{"booking_ref": "~booking_ref", "token": "~token", "start": "~start"}}},
 	},
 	{
 		Name:             "share",
@@ -2250,6 +2260,16 @@ var StandardTables = []table_info.TableInfo{
 			{Name: "attempt_hash", ColumnName: "attempt_hash", ColumnType: "label", DataType: "varchar(64)", IsUnique: true, IsNullable: false},
 			{Name: "request_hash", ColumnName: "request_hash", ColumnType: "label", DataType: "varchar(64)", IsNullable: false},
 			{Name: "answers", ColumnName: "answers", ColumnType: "json", DataType: "text", IsNullable: true},
+		},
+	},
+	{
+		TableName: bookingAttemptRejectionTable, IsHidden: true, DefaultGroups: adminsGroup,
+		Permission: auth.UserPeek, DefaultPermission: auth.UserPeek,
+		Columns: []api2go.ColumnInfo{
+			// Keep the original scope even if the bookable is retired.
+			{Name: "bookable_ref", ColumnName: "bookable_ref", ColumnType: "label", DataType: "varchar(36)", IsIndexed: true, IsNullable: false},
+			{Name: "attempt_hash", ColumnName: "attempt_hash", ColumnType: "label", DataType: "varchar(64)", IsUnique: true, IsNullable: false, ExcludeFromApi: true},
+			{Name: "request_hash", ColumnName: "request_hash", ColumnType: "label", DataType: "varchar(64)", IsNullable: false, ExcludeFromApi: true},
 		},
 	},
 	{

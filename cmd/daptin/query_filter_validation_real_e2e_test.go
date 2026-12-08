@@ -21,6 +21,20 @@ Tables:
         DataType: varchar(100)
         ColumnType: label
         IsNullable: false
+        IsIndexed: true
+      - Name: private_label
+        DataType: varchar(100)
+        ColumnType: label
+        IsIndexed: true
+        IsNullable: true
+        ExcludeFromApi: true
+        DefaultValue: "'private-fixture-marker'"
+      - Name: credential_value
+        DataType: varchar(100)
+        ColumnType: password
+        IsNullable: true
+  - TableName: filter_probe_filter_probe_id_has_usergroup_usergroup_id
+    DefaultPermission: 32768
 
 Actions:
   - Name: query_filter_lookup
@@ -88,6 +102,55 @@ func TestQueryFilterValidationRealE2E(t *testing.T) {
 	}
 }
 
+func TestPrivateListColumnsRealE2E(t *testing.T) {
+	fixture := startDaptinE2E(t, transportE2EDaptinOptions{schema: "EnableGraphQL: true\n" + queryFilterValidationRealE2ESchema})
+	base, client := fixture.URL, fixture.Client
+	admin := fixture.SignupAdmin(t)
+	user := accessGroupsE2ESignupSigninUser(t, client, base, admin, "private-list-reader")
+	ref := accessGroupsE2ECreateRecord(t, client, base, admin, "filter_probe", map[string]interface{}{"name": "visible"})
+	listURL := base + "/api/filter_probe"
+
+	const deniedQuery = `[{"column":"private_label","operator":"is","value":"placeholder"}]`
+	for _, query := range []string{
+		deniedQuery,
+		`[{"column":"credential_value","operator":"is","value":"placeholder","logical_group":"group1"}]`,
+		`[{"column":"name, private_label","operator":"fuzzy_any","value":"placeholder"}]`,
+		`[{"column":"private_label","operator":"fuzzy","value":" "}]`,
+		`[{"column":"id","operator":"is","value":0}]`,
+	} {
+		accessGroupsE2ERequestJSON(t, client, http.MethodGet, queryFilterE2EURL(listURL, query), user, nil, http.StatusBadRequest)
+	}
+	for _, column := range []string{"-private_label", "credential_value", "id"} {
+		query := url.Values{"sort": {"name," + column}}
+		accessGroupsE2ERequestJSON(t, client, http.MethodGet, listURL+"?"+query.Encode(), user, nil, http.StatusBadRequest)
+	}
+	for _, name := range []string{"filter", "filter[]"} {
+		for term, want := range map[string]int{"private-fixture-marker": 0, "visible": 1} {
+			query := url.Values{name: {term}}
+			response := accessGroupsE2ERequestJSON(t, client, http.MethodGet, listURL+"?"+query.Encode(), user, nil, http.StatusOK)
+			if rows := accessGroupsE2EDataArray(t, response); len(rows) != want {
+				t.Fatalf("%s returned %d rows, want %d", name, len(rows), want)
+			}
+		}
+	}
+	query := fmt.Sprintf(`[{"column":"reference_id","operator":"is","value":%q}]`, ref)
+	response := accessGroupsE2ERequestJSON(t, client, http.MethodGet, queryFilterE2EURL(listURL, query)+"&sort=name", user, nil, http.StatusOK)
+	if rows := accessGroupsE2EDataArray(t, response); len(rows) != 1 {
+		t.Fatalf("reference_id filter returned %d rows, want 1", len(rows))
+	}
+
+	graphQL := accessGroupsE2ERequestJSON(t, client, http.MethodPost, base+"/graphql", user,
+		map[string]interface{}{"query": `{ filter_probe(query: [{column: "private_label", operator: "is", value: "placeholder"}]) { name } }`}, http.StatusOK)
+	if !transportE2EGraphQLHasErrors(graphQL) {
+		t.Fatalf("GraphQL accepted a private filter column: %#v", graphQL)
+	}
+	action := accessGroupsE2ERequestJSON(t, client, http.MethodPost, base+"/action/filter_probe/query_filter_lookup", user,
+		map[string]interface{}{"attributes": map[string]interface{}{"query_filter": deniedQuery}}, http.StatusBadRequest)
+	if !strings.Contains(fmt.Sprint(action), invalidQueryFilterE2EMessage) {
+		t.Fatalf("action did not report an invalid filter column: %#v", action)
+	}
+}
+
 func TestRelationJoinFilterValidationRealE2E(t *testing.T) {
 	fixture := startDaptinE2E(t, transportE2EDaptinOptions{schema: queryFilterValidationRealE2ESchema})
 	waitForQueryFilterE2EResource(t, fixture.URL, fixture.Process)
@@ -95,9 +158,8 @@ func TestRelationJoinFilterValidationRealE2E(t *testing.T) {
 	userToken := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, adminToken, "relation-filter-user")
 	probeID := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, adminToken, "filter_probe", map[string]interface{}{"name": "visible"})
 	groupID := accessGroupsE2ECreateUsergroup(t, fixture.Client, fixture.URL, adminToken, "relation-filter-group")
-	accessGroupsE2ECreateJoin(t, fixture.Client, fixture.URL, adminToken,
-		"filter_probe_filter_probe_id_has_usergroup_usergroup_id",
-		map[string]interface{}{"filter_probe_id": probeID, "usergroup_id": groupID}, 32768)
+	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/filter_probe/"+probeID+"/relationships/usergroup_id", adminToken,
+		map[string]interface{}{"data": []map[string]interface{}{{"type": "usergroup", "id": groupID}}}, http.StatusNoContent)
 
 	resourceURL := fixture.URL + "/api/filter_probe"
 	filterURL := func(value string) string {
@@ -122,6 +184,7 @@ func TestRelationJoinFilterValidationRealE2E(t *testing.T) {
 		value string
 	}{
 		{"unknown column", groupID + "@(missing:1)"},
+		{"private join column", groupID + "@(id:0)"},
 		{"unknown column with missing reference", "00000000-0000-0000-0000-000000000000@(missing:1)"},
 		{"backtick injection", groupID + "@(permission`<>-1 AND ((SELECT count(*) FROM user_account)>0) OR `name:x)"},
 		{"double quote injection", groupID + "@(permission\" OR (SELECT count(*) FROM user_account)>0 OR \"name:x)"},
@@ -147,12 +210,12 @@ func TestRelationJoinFilterValidationRealE2E(t *testing.T) {
 	invalidAction := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, actionURL,
 		userToken, map[string]interface{}{"attributes": map[string]interface{}{
 			"relation_filter": groupID + "@(permission` OR 1=1 OR `name:x)",
-		}}, http.StatusOK)
+		}}, http.StatusBadRequest)
 	if got := relationFilterActionRowCount(t, validAction); got != 1 {
 		t.Fatalf("valid action relation filter returned %d rows, want 1: %#v", got, validAction)
 	}
-	if got := relationFilterActionRowCount(t, invalidAction); got != 0 {
-		t.Fatalf("injected action relation filter returned %d rows, want 0: %#v", got, invalidAction)
+	if !strings.Contains(fmt.Sprint(invalidAction), invalidQueryFilterE2EMessage) {
+		t.Fatalf("action did not report an invalid relation filter column: %#v", invalidAction)
 	}
 }
 

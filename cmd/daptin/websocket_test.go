@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/artpar/resty"
 	"github.com/daptin/daptin/server/resource"
-	"github.com/imroc/req"
 	"golang.org/x/net/websocket"
 )
 
@@ -129,16 +129,16 @@ func signUpAndGetToken(t testing.TB) string {
 		t.Helper()
 	}
 	wsTokenOnce.Do(func() {
-		client := req.New()
+		client := resty.New()
 		client.SetTimeout(30 * time.Second)
 
 		// Try signing in as test@gmail.com (created by TestServerApis)
-		resp, err := client.Post(wsBaseAddress+"/action/user_account/signin", req.BodyJSON(map[string]interface{}{
+		resp, err := client.R().SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 			"attributes": map[string]interface{}{
 				"email":    "test@gmail.com",
 				"password": "tester123",
 			},
-		}))
+		}).Post(wsBaseAddress + "/action/user_account/signin")
 		if err == nil {
 			if tok := extractToken(resp); tok != "" {
 				wsToken = tok
@@ -147,21 +147,21 @@ func signUpAndGetToken(t testing.TB) string {
 		}
 
 		// TestServerApis hasn't run — sign up as guest
-		client.Post(wsBaseAddress+"/action/user_account/signup", req.BodyJSON(map[string]interface{}{
+		client.R().SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 			"attributes": map[string]interface{}{
 				"email":           "test@gmail.com",
 				"name":            "test",
 				"password":        "tester123",
 				"passwordConfirm": "tester123",
 			},
-		}))
+		}).Post(wsBaseAddress + "/action/user_account/signup")
 
-		resp, err = client.Post(wsBaseAddress+"/action/user_account/signin", req.BodyJSON(map[string]interface{}{
+		resp, err = client.R().SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 			"attributes": map[string]interface{}{
 				"email":    "test@gmail.com",
 				"password": "tester123",
 			},
-		}))
+		}).Post(wsBaseAddress + "/action/user_account/signin")
 		if err != nil {
 			panic(fmt.Sprintf("signin failed: %v", err))
 		}
@@ -173,9 +173,9 @@ func signUpAndGetToken(t testing.TB) string {
 	return wsToken
 }
 
-func extractToken(resp *req.Resp) string {
+func extractToken(resp *resty.Response) string {
 	var signInResp []interface{}
-	resp.ToJSON(&signInResp)
+	json.Unmarshal(resp.Body(), &signInResp)
 	for _, item := range signInResp {
 		attrs, ok := item.(map[string]interface{})
 		if ok && attrs["ResponseType"] == "client.store.set" {
@@ -1531,36 +1531,36 @@ func TestWebSocketSubscribeUnsubscribeChurn(t *testing.T) {
 
 // signUpUser creates a user and returns a JWT token. Each user has a unique email.
 func signUpUser(email, password string) (string, error) {
-	client := req.New()
+	client := resty.New()
 	client.SetTimeout(30 * time.Second)
 
 	// Guest signup is locked after become_an_administrator, so use admin token
 	adminToken := signUpAndGetToken(nil)
-	adminHeader := req.Header{"Authorization": "Bearer " + adminToken}
+	adminHeader := map[string]string{"Authorization": "Bearer " + adminToken}
 
 	// signup — ignore error (user may exist from previous run)
-	client.Post(wsBaseAddress+"/action/user_account/signup", adminHeader, req.BodyJSON(map[string]interface{}{
+	client.R().SetHeaders(adminHeader).SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 		"attributes": map[string]interface{}{
 			"email":           email,
 			"name":            email,
 			"password":        password,
 			"passwordConfirm": password,
 		},
-	}))
+	}).Post(wsBaseAddress + "/action/user_account/signup")
 
 	// signin
-	resp, err := client.Post(wsBaseAddress+"/action/user_account/signin", req.BodyJSON(map[string]interface{}{
+	resp, err := client.R().SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 		"attributes": map[string]interface{}{
 			"email":    email,
 			"password": password,
 		},
-	}))
+	}).Post(wsBaseAddress + "/action/user_account/signin")
 	if err != nil {
 		return "", fmt.Errorf("signin: %v", err)
 	}
 
 	var signInResp interface{}
-	resp.ToJSON(&signInResp)
+	json.Unmarshal(resp.Body(), &signInResp)
 	arr, ok := signInResp.([]interface{})
 	if !ok || len(arr) == 0 {
 		return "", fmt.Errorf("unexpected signin response: %v", signInResp)

@@ -195,7 +195,7 @@ func sortedIntegrationOperationRecords(integration resource.Integration, router 
 	}
 	seen := make(map[string]bool)
 	records := make([]integrationOperationRecord, 0)
-	for providerPath, pathItem := range router.Paths {
+	for providerPath, pathItem := range router.Paths.Map() {
 		if pathItem == nil {
 			log.Warnf("Skipping nil path item in operation discovery provider=[%s] path=[%s]", integration.Name, providerPath)
 			continue
@@ -299,14 +299,14 @@ func integrationOperationResponses(operation *openapi3.Operation) []IntegrationO
 	if operation == nil || operation.Responses == nil {
 		return nil
 	}
-	statuses := make([]string, 0, len(operation.Responses))
-	for status := range operation.Responses {
+	statuses := make([]string, 0, operation.Responses.Len())
+	for status := range operation.Responses.Map() {
 		statuses = append(statuses, status)
 	}
 	sort.Strings(statuses)
 	responses := make([]IntegrationOperationResponse, 0, len(statuses))
 	for _, status := range statuses {
-		responseRef := operation.Responses[status]
+		responseRef := operation.Responses.Value(status)
 		if responseRef == nil || responseRef.Value == nil {
 			continue
 		}

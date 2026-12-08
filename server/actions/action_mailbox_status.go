@@ -72,7 +72,7 @@ func (d *mailboxStatusActionPerformer) DoAction(request actionresponse.Outcome, 
 	}
 
 	statusRows := make([]map[string]interface{}, 0, len(boxes))
-	accountTable := d.cruds["mail_account"].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "mail_account", tx)
+	accountTable := d.cruds["mail_account"].GetTablePermission("mail_account", tx)
 	readableAccounts := make(map[daptinid.DaptinReferenceId]bool)
 	for _, box := range boxes {
 		boxReferenceID := daptinid.InterfaceToDIR(box["reference_id"])

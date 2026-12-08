@@ -227,11 +227,7 @@ func (op *OAuthProvider) ExchangeCode(app map[string]interface{}, code string, r
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	codeID, conversionErr := ResourceRowInt64(codeRow["id"])
-	if conversionErr != nil || codeID <= 0 {
-		return nil, nil, nil, fmt.Errorf("invalid grant")
-	}
-	if err := op.markUsed("oauth_code", codeID, transaction); err != nil {
+	if err := claimOAuthGrant("oauth_code", "used_at", codeRow, app, transaction); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -270,11 +266,7 @@ func (op *OAuthProvider) Refresh(app map[string]interface{}, refreshToken string
 	if err != nil {
 		return nil, nil, err
 	}
-	refreshID, conversionErr := ResourceRowInt64(refreshRow["id"])
-	if conversionErr != nil || refreshID <= 0 {
-		return nil, nil, fmt.Errorf("invalid grant")
-	}
-	if err := op.revokeByID("oauth_refresh", refreshID, transaction); err != nil {
+	if err := claimOAuthGrant("oauth_refresh", "revoked_at", refreshRow, app, transaction); err != nil {
 		return nil, nil, err
 	}
 	token, err := op.createTokenPair(sessionUser, app, fmt.Sprintf("%v", refreshRow["scope"]), transaction)
@@ -536,22 +528,39 @@ func (op *OAuthProvider) sessionUserFromRow(row map[string]interface{}, transact
 	}, nil
 }
 
-func (op *OAuthProvider) markUsed(tableName string, id int64, transaction *sqlx.Tx) error {
-	query, args, err := statementbuilder.Squirrel.Update(tableName).Prepared(true).Set(goqu.Record{"used_at": time.Now().Unix()}).Where(goqu.Ex{"id": id}).ToSQL()
-	if err != nil {
-		return err
+// claimOAuthGrant is the single-use check at the write boundary. Token inserts
+// share this transaction so a rollback also releases the claim.
+func claimOAuthGrant(tableName, stateColumn string, grant, app map[string]interface{}, transaction *sqlx.Tx) error {
+	id, idErr := ResourceRowInt64(grant["id"])
+	appID, appErr := ResourceRowInt64(app["id"])
+	if idErr != nil || appErr != nil || id <= 0 || appID <= 0 {
+		return fmt.Errorf("invalid grant")
 	}
-	_, err = transaction.Exec(query, args...)
-	return err
-}
 
-func (op *OAuthProvider) revokeByID(tableName string, id int64, transaction *sqlx.Tx) error {
-	query, args, err := statementbuilder.Squirrel.Update(tableName).Prepared(true).Set(goqu.Record{"revoked_at": time.Now().Unix()}).Where(goqu.Ex{"id": id}).ToSQL()
+	now := time.Now().Unix()
+	state := goqu.C(stateColumn)
+	query, args, err := statementbuilder.Squirrel.Update(tableName).Prepared(true).
+		Set(goqu.Record{stateColumn: now}).
+		Where(
+			goqu.Ex{"id": id, "oauth_app_id": appID},
+			goqu.C("expires_at").Gt(now),
+			goqu.Or(state.IsNull(), state.Eq(0)),
+		).ToSQL()
 	if err != nil {
 		return err
 	}
-	_, err = transaction.Exec(query, args...)
-	return err
+	result, err := transaction.Exec(query, args...)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		return fmt.Errorf("invalid grant")
+	}
+	return nil
 }
 
 func (op *OAuthProvider) revokeByHash(tableName string, tokenHash string, transaction *sqlx.Tx) error {

@@ -38,7 +38,7 @@ import (
 
 func (dbResource *DbResource) CreateWithoutFilter(obj interface{}, req api2go.Request, createTransaction *sqlx.Tx) (result map[string]interface{}, err error) {
 	return dbResource.createWithoutFilter(obj, req, createTransaction, func(namespace string, referenceID daptinid.DaptinReferenceId) bool {
-		permission := GetObjectPermissionByReferenceIdWithTransaction(namespace, referenceID, createTransaction)
+		permission := getRowPermissionByReference(namespace, referenceID, nil, createTransaction)
 		user, _ := req.PlainRequest.Context().Value("user").(*auth.SessionUser)
 		if user == nil {
 			user = &auth.SessionUser{}
@@ -149,14 +149,14 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 					var uId interface{}
 					foreignObjectReferenceId, err := GetReferenceIdToIdWithTransaction(col.ForeignKeyData.Namespace, dir, createTransaction)
 					if err != nil {
-						return nil, fmt.Errorf("[129] foreign object not found [%v][%v]", col.ForeignKeyData.Namespace, dir)
+						return nil, relationshipTargetLookupError(err)
 					}
 
 					if canRefer(col.ForeignKeyData.Namespace, dir) {
 						uId = foreignObjectReferenceId
 					} else {
 						log.Errorf("[137] User cannot refer this object [%v][%v]", col.ForeignKeyData.Namespace, columnValue)
-						return nil, fmt.Errorf("refer object not allowed [%v][%v]", col.ForeignKeyData.Namespace, columnValue)
+						return nil, api2go.NewHTTPError(nil, "target does not grant Refer permission", http.StatusForbidden)
 					}
 
 					columnValue = uId
@@ -453,14 +453,10 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 		return nil, err
 	}
 
-	// Invalidate auth + admin caches when user-group membership changes
+	// Invalidate the admin cache when user-group membership changes
 	if dbResource.model.GetName() == "user_account_user_account_id_has_usergroup_usergroup_id" {
 		if userAccountId, ok := dataToInsert[USER_ACCOUNT_ID_COLUMN]; ok && userAccountId != nil {
 			if uid, ok := userAccountId.(int64); ok {
-				email := dbResource.GetUserEmailByIdWithTransaction(uid, createTransaction)
-				if email != "" {
-					auth.InvalidateAuthCacheForEmail(email)
-				}
 				userRefId, refErr := GetIdToReferenceIdWithTransaction(USER_ACCOUNT_TABLE_NAME, uid, createTransaction)
 				if refErr == nil {
 					InvalidateAdminCacheForUser(userRefId)
@@ -1063,7 +1059,7 @@ func (dbResource *DbResource) Create(obj interface{}, req api2go.Request) (api2g
 	data := obj.(api2go.Api2GoModel)
 	//log.Printf("Create object request: [%v] %v", dbResource.model.GetTableName(), data.Data)
 
-	transaction, err := dbResource.Connection().Beginx()
+	transaction, err := dbResource.BeginResourceMutation(&req)
 	if err != nil {
 		CheckErr(err, "Failed to begin transaction [980]")
 		return nil, err

@@ -128,7 +128,7 @@ func (d *integrationInstallationPerformer) DoAction(request actionresponse.Outco
 	commandMap := make(map[string]*openapi3.Operation)
 	pathMap := make(map[string]string)
 	methodMap := make(map[string]string)
-	for path, pathItem := range router.Paths {
+	for path, pathItem := range router.Paths.Map() {
 		if pathItem == nil {
 			log.Warnf("install_integration skipping nil path item provider=[%v] path=[%s]", integration["name"], path)
 			continue
@@ -245,7 +245,7 @@ func (d *integrationInstallationPerformer) DoAction(request actionresponse.Outco
 			}
 
 			if bodyMedia != nil {
-				if multipart && (bodyMedia.Schema == nil || bodyMedia.Schema.Value == nil || bodyMedia.Schema.Value.Type != "object") {
+				if multipart && (bodyMedia.Schema == nil || bodyMedia.Schema.Value == nil || !bodyMedia.Schema.Value.Type.Is("object")) {
 					return nil, nil, []error{fmt.Errorf("integration operation [%s] needs an object schema for multipart form data", commandId)}
 				}
 				var bodyParameterNames []string
@@ -269,7 +269,7 @@ func (d *integrationInstallationPerformer) DoAction(request actionresponse.Outco
 					dataType := "varchar(100)"
 					if multipart {
 						if property := bodyMedia.Schema.Value.Properties[param]; property != nil && property.Value != nil &&
-							(property.Value.Type == "object" || property.Value.Type == "array" || property.Value.Format == "binary") {
+							(property.Value.Type.Is("object") || property.Value.Type.Is("array") || property.Value.Format == "binary") {
 							columnType = "json"
 							dataType = "text"
 						}
@@ -559,7 +559,7 @@ func requiredIntegrationBodyParameters(required bool, schemaRef *openapi3.Schema
 		return requiredNames
 	}
 	schema := schemaRef.Value
-	if schema.Type != "object" || len(schema.Properties) == 0 {
+	if !schema.Type.Is("object") || len(schema.Properties) == 0 {
 		requiredNames["body"] = true
 		return requiredNames
 	}
@@ -620,28 +620,28 @@ func getBodyParameterNames(mode Mode, name string, schema *openapi3.Schema) ([]s
 	}
 
 	switch {
-	case schema.Type == "boolean":
+	case schema.Type.Is("boolean"):
 		if name == "" {
 			return append(names, "body"), nil
 		}
 		return names, nil
-	case schema.Type == "number", schema.Type == "integer":
+	case schema.Type.Is("number"), schema.Type.Is("integer"):
 		if name == "" {
 			return append(names, "body"), nil
 		}
 		return names, nil
-	case schema.Type == "string":
+	case schema.Type.Is("string"):
 		if name == "" {
 			return append(names, "body"), nil
 		}
 		return names, nil
-	case schema.Type == "array", schema.Items != nil:
+	case schema.Type.Is("array"), schema.Items != nil:
 		if name == "" {
 			names = append(names, "body")
 		}
 
 		return names, nil
-	case schema.Type == "object" && len(schema.Properties) > 0:
+	case schema.Type.Is("object") && len(schema.Properties) > 0:
 
 		for k, v := range schema.Properties {
 			if excludeFromMode(mode, v.Value) {
@@ -659,8 +659,8 @@ func getBodyParameterNames(mode Mode, name string, schema *openapi3.Schema) ([]s
 			names = append(names, childNames...)
 		}
 
-		if schema.AdditionalProperties != nil && schema.AdditionalProperties.Value != nil {
-			addl := schema.AdditionalProperties.Value
+		if schema.AdditionalProperties.Schema != nil && schema.AdditionalProperties.Schema.Value != nil {
+			addl := schema.AdditionalProperties.Schema.Value
 
 			if !excludeFromMode(mode, addl) {
 				childNames, err := getBodyParameterNames(mode, name, addl)
@@ -673,7 +673,7 @@ func getBodyParameterNames(mode Mode, name string, schema *openapi3.Schema) ([]s
 		}
 
 		return names, nil
-	case schema.Type == "object":
+	case schema.Type.Is("object"):
 		if name == "" {
 			return append(names, "body"), nil
 		}

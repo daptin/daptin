@@ -23,13 +23,13 @@ import (
 	"time"
 
 	"github.com/GeertJohan/go.rice"
+	"github.com/artpar/resty"
 	"github.com/daptin/daptin/server"
 	"github.com/daptin/daptin/server/resource"
 	"github.com/daptin/daptin/server/statementbuilder"
 	"github.com/doug-martin/goqu/v9"
 	"github.com/gin-gonic/gin"
 	"github.com/gocraft/health"
-	"github.com/imroc/req"
 	"github.com/jamiealquiza/envy"
 	"github.com/jmoiron/sqlx"
 )
@@ -358,16 +358,16 @@ func runTests(t *testing.T) error {
 
 	const baseAddress = "http://localhost:6337"
 
-	requestClient := req.New()
+	requestClient := resty.New()
 	requestClient.SetTimeout(900 * time.Second)
 
 	responseMap := make(map[string]interface{})
 
-	resp, err := requestClient.Get(baseAddress+"/api/world", req.QueryParam{
-		"page[size]":   100,
-		"page[number]": 1,
+	resp, err := requestClient.R().SetQueryParams(map[string]string{
+		"page[size]":   "100",
+		"page[number]": "1",
 		"sort":         "",
-	})
+	}).Get(baseAddress + "/api/world")
 	if err != nil {
 		log.Printf("Failed to get %s %s", "world", err)
 		return fmt.Errorf("failed to get world %v", err)
@@ -375,17 +375,17 @@ func runTests(t *testing.T) error {
 
 	responseMap = make(map[string]interface{})
 
-	resp, err = requestClient.Get(baseAddress+"/api/world", req.QueryParam{
-		"page[size]":   100,
-		"page[number]": 1,
+	resp, err = requestClient.R().SetQueryParams(map[string]string{
+		"page[size]":   "100",
+		"page[number]": "1",
 		"sort":         "-reference_id",
-	})
+	}).Get(baseAddress + "/api/world")
 	if err != nil {
 		log.Printf("Failed to get %s %s", "world", err)
 		return fmt.Errorf("340 failed to get world %v", err)
 	}
 
-	resp.ToJSON(&responseMap)
+	json.Unmarshal(resp.Body(), &responseMap)
 
 	tableNameToIdMap := map[string]string{}
 
@@ -401,14 +401,14 @@ func runTests(t *testing.T) error {
 		t.Errorf("world type mismatch")
 	}
 
-	resp, err = requestClient.Get(baseAddress + "/actions")
+	resp, err = requestClient.R().Get(baseAddress + "/actions")
 
 	if err != nil {
 		return fmt.Errorf("362 failed to get actions %v", err)
 	}
 
 	actionMap := make(map[string]interface{})
-	resp.ToJSON(&actionMap)
+	json.Unmarshal(resp.Body(), &actionMap)
 
 	signInAction, ok := actionMap["user:signin"].(map[string]interface{})
 	if !ok {
@@ -427,44 +427,44 @@ func runTests(t *testing.T) error {
 		t.Errorf("Unexpected on type")
 	}
 
-	resp, err = requestClient.Get(baseAddress + "/meta?query=column_types")
+	resp, err = requestClient.R().Get(baseAddress + "/meta?query=column_types")
 	if err != nil {
 		log.Printf("Failed to get %s %s", "meta", err)
 		return err
 	}
 
 	cols := make(map[string]interface{})
-	resp.ToJSON(&cols)
+	json.Unmarshal(resp.Body(), &cols)
 
 	if cols["label"] == nil {
 		t.Errorf("label not found")
 	}
 
-	resp, err = requestClient.Get(baseAddress + "/aggregate/world?group=id&column=id,count")
+	resp, err = requestClient.R().Get(baseAddress + "/aggregate/world?group=id&column=id,count")
 	if err != nil {
 		log.Printf("Failed query aggregate endpoint %s %s", "world", err)
 		return err
 	}
-	if resp.Response().StatusCode != 403 {
+	if resp.StatusCode() != 403 {
 		t.Errorf("Was able to get aggreagte without auth token")
 		t.FailNow()
 	}
 
-	resp, err = requestClient.Post(baseAddress+"/action/user_account/signup", req.BodyJSON(map[string]interface{}{
+	resp, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 		"attributes": map[string]interface{}{
 			"email":           "test@gmail.com",
 			"name":            "name",
 			"password":        "tester123",
 			"passwordConfirm": "tester123",
 		},
-	}))
+	}).Post(baseAddress + "/action/user_account/signup")
 
 	if err != nil {
 		return fmt.Errorf("failed to get signup %v", err)
 	}
 	var signUpResponse interface{}
 
-	err = resp.ToJSON(&signUpResponse)
+	err = json.Unmarshal(resp.Body(), &signUpResponse)
 	if err != nil {
 		panic(err)
 	}
@@ -474,12 +474,12 @@ func runTests(t *testing.T) error {
 		t.FailNow()
 	}
 
-	resp, err = requestClient.Post(baseAddress+"/action/user_account/signin", req.BodyJSON(map[string]interface{}{
+	resp, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 		"attributes": map[string]interface{}{
 			"email":    "test@gmail.com",
 			"password": "tester123",
 		},
-	}))
+	}).Post(baseAddress + "/action/user_account/signin")
 
 	if err != nil {
 		t.FailNow()
@@ -489,7 +489,7 @@ func runTests(t *testing.T) error {
 	var token string
 	var signInResponse interface{}
 
-	resp.ToJSON(&signInResponse)
+	json.Unmarshal(resp.Body(), &signInResponse)
 
 	responseAttr := signInResponse.([]interface{})[0].(map[string]interface{})
 	if responseAttr["ResponseType"] != "client.store.set" {
@@ -498,11 +498,11 @@ func runTests(t *testing.T) error {
 	}
 
 	token = responseAttr["Attributes"].(map[string]interface{})["value"].(string)
-	authTokenHeader := req.Header{
+	authTokenHeader := map[string]string{
 		"Authorization": "Bearer " + token,
 	}
 
-	resp, err = requestClient.Get(baseAddress+"/aggregate/world?group=is_hidden&column=is_hidden,count(*)", authTokenHeader)
+	resp, err = requestClient.R().SetHeaders(authTokenHeader).Get(baseAddress + "/aggregate/world?group=is_hidden&column=is_hidden,count(*)")
 	if err != nil {
 		log.Printf("Failed query aggregate endpoint %s %s", "world", err)
 		t.FailNow()
@@ -510,14 +510,14 @@ func runTests(t *testing.T) error {
 	}
 	t.Logf("Aggregation response: %v", resp.String())
 
-	resp, err = requestClient.Get(baseAddress + "/jsmodel/world.js")
+	resp, err = requestClient.R().Get(baseAddress + "/jsmodel/world.js")
 	if err != nil {
 		log.Printf("Failed to get %s %s", "jsmodel world", err)
 		t.FailNow()
 		return err
 	}
 	jsModelMap := make(map[string]interface{})
-	err = resp.ToJSON(&jsModelMap)
+	err = json.Unmarshal(resp.Body(), &jsModelMap)
 	if err != nil {
 		log.Printf("Failed to get %s %s", "unmarshal jsmomdel world", err)
 		t.FailNow()
@@ -528,28 +528,28 @@ func runTests(t *testing.T) error {
 		return errors.New("unexpected model map response")
 	}
 
-	_, err = requestClient.Get(baseAddress + "/favicon.ico")
+	_, err = requestClient.R().Get(baseAddress + "/favicon.ico")
 	if err != nil {
 		log.Printf("Failed to get %s %s", "favicon.ico", err)
 		t.FailNow()
 		return err
 	}
 
-	_, err = requestClient.Get(baseAddress + "/favicon.png")
+	_, err = requestClient.R().Get(baseAddress + "/favicon.png")
 	if err != nil {
 		log.Printf("Failed to get %s %s", "favicon.png", err)
 		t.FailNow()
 		return err
 	}
 
-	resp, err = requestClient.Get(baseAddress+"/statistics", authTokenHeader)
+	resp, err = requestClient.R().SetHeaders(authTokenHeader).Get(baseAddress + "/statistics")
 	if err != nil {
 		log.Printf("Failed to get %s %s", "statistics", err)
 		t.FailNow()
 		return err
 	}
 
-	resp, err = requestClient.Get(baseAddress + "/openapi.yaml")
+	resp, err = requestClient.R().Get(baseAddress + "/openapi.yaml")
 	if err != nil {
 		log.Printf("Failed to get %s %s", "openapi.yaml", err)
 		t.FailNow()
@@ -557,14 +557,14 @@ func runTests(t *testing.T) error {
 	}
 
 	// check user flow
-	resp, err = requestClient.Get(baseAddress+"/api/world", authTokenHeader)
+	resp, err = requestClient.R().SetHeaders(authTokenHeader).Get(baseAddress + "/api/world")
 	if err != nil {
 		log.Printf("Failed to get %s %s", "world with token ", err)
 		t.FailNow()
 		return err
 	}
 
-	resp.ToJSON(&responseMap)
+	json.Unmarshal(resp.Body(), &responseMap)
 
 	data = responseMap["data"].([]interface{})
 	firstRow = data[0].(map[string]interface{})
@@ -574,7 +574,7 @@ func runTests(t *testing.T) error {
 		t.FailNow()
 	}
 
-	resp, err = requestClient.Get(baseAddress+"/api/gallery_image?sort=reference_id,-created_at", authTokenHeader)
+	resp, err = requestClient.R().SetHeaders(authTokenHeader).Get(baseAddress + "/api/gallery_image?sort=reference_id,-created_at")
 
 	if err != nil {
 		log.Printf("Failed to get %s %s", "gallerty image get", err)
@@ -584,7 +584,7 @@ func runTests(t *testing.T) error {
 
 	var x interface{}
 	json.Unmarshal([]byte(OneImage), &x)
-	resp, err = requestClient.Post(baseAddress+"/api/gallery_image", req.BodyJSON(x))
+	resp, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(x).Post(baseAddress + "/api/gallery_image")
 	if err != nil {
 		log.Printf("Failed to create %s %s", "gallery image post", err)
 		t.FailNow()
@@ -592,7 +592,7 @@ func runTests(t *testing.T) error {
 	}
 
 	createImageResp := make(map[string]interface{})
-	err = resp.ToJSON(&createImageResp)
+	err = json.Unmarshal(resp.Body(), &createImageResp)
 	if err != nil {
 		log.Printf("Failed to get %s %s", "unmarshal gallery image post", err)
 		t.FailNow()
@@ -607,10 +607,10 @@ func runTests(t *testing.T) error {
 	//t2o1 := CreateObject("table2", map[string]interface{}{
 	//	"title": "hello",
 	//})
-	createObjectPayload := req.BodyJSON(map[string]interface{}{
+	createObjectPayload := map[string]interface{}{
 		"data": map[string]interface{}{
 			"type": "table10cols",
-			"attributes": req.Param{
+			"attributes": map[string]interface{}{
 				"col1":  "value 1 value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1",
 				"col2":  "value 1 value 1value 1value 1value 1value 1",
 				"col3":  "value value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1 1",
@@ -625,9 +625,9 @@ func runTests(t *testing.T) error {
 				"col12": time.Now().Unix(),
 			},
 		},
-	})
+	}
 
-	resp, err = requestClient.Post(baseAddress+"/api/table10cols", createObjectPayload)
+	resp, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(createObjectPayload).Post(baseAddress + "/api/table10cols")
 	if err != nil {
 		log.Printf("Failed to create %s %s", "table10cols post", err)
 		t.FailNow()
@@ -635,7 +635,7 @@ func runTests(t *testing.T) error {
 	}
 
 	createdObjectResponse := make(map[string]interface{})
-	err = resp.ToJSON(&createdObjectResponse)
+	err = json.Unmarshal(resp.Body(), &createdObjectResponse)
 	if err != nil {
 		log.Printf("Failed to get %s %s", "unmarshal gallery image post", err)
 		t.FailNow()
@@ -648,9 +648,9 @@ func runTests(t *testing.T) error {
 		t.FailNow()
 	}
 
-	resp, err = requestClient.Get(baseAddress + "/api/gallery_image/" + createdID)
+	resp, err = requestClient.R().Get(baseAddress + "/api/gallery_image/" + createdID)
 	readImageResp := make(map[string]interface{})
-	err = resp.ToJSON(&readImageResp)
+	err = json.Unmarshal(resp.Body(), &readImageResp)
 	if err != nil {
 
 		log.Printf("Failed to get %s %s", "unmarshal gallery image get", err)
@@ -660,14 +660,14 @@ func runTests(t *testing.T) error {
 
 	//t.Logf("Image read response id: %v", readImageResp)
 
-	resp, err = requestClient.Get(baseAddress + "/asset/gallery_image/" + createdID + "/file.png")
+	resp, err = requestClient.R().Get(baseAddress + "/asset/gallery_image/" + createdID + "/file.png")
 	if err != nil {
 		log.Printf("Failed to get %s %s", "gallery image get by id", err)
 		t.FailNow()
 		return err
 	}
 
-	imbBody, err := ioutil.ReadAll(resp.Response().Body)
+	imbBody := resp.Body()
 	if err != nil || len(imbBody) == 0 {
 		log.Printf("Failed to get %s %s", "read image body gallery image get by id", err)
 		t.FailNow()
@@ -723,14 +723,14 @@ func runTests(t *testing.T) error {
 	}
 
 	for _, param := range Params {
-		resp, err = requestClient.Get(baseAddress + "/asset/gallery_image/" + createdID + "/file.png?" + param)
+		resp, err = requestClient.R().Get(baseAddress + "/asset/gallery_image/" + createdID + "/file.png?" + param)
 		if err != nil {
 			log.Printf("Failed to get %s %s", param, err)
 			t.FailNow()
 			return err
 		}
 
-		imbBody, err := ioutil.ReadAll(resp.Response().Body)
+		imbBody := resp.Body()
 		if err != nil || len(imbBody) == 0 {
 			log.Printf("Failed to get read image %s %s", param, err)
 			t.FailNow()
@@ -741,9 +741,9 @@ func runTests(t *testing.T) error {
 	}
 
 	// do a sign in
-	resp, err = requestClient.Post(baseAddress+"/action/world/become_an_administrator", req.BodyJSON(map[string]interface{}{
+	resp, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 		"attributes": map[string]interface{}{},
-	}), authTokenHeader)
+	}).SetHeaders(authTokenHeader).Post(baseAddress + "/action/world/become_an_administrator")
 
 	if err != nil {
 		log.Printf("Failed to get read response %s %s", "become admin", err)
@@ -758,7 +758,7 @@ func runTests(t *testing.T) error {
 	t.Logf("Become admin response: [%v]", becomeAdminResponse)
 	runLLMGatewayActionE2E(t, baseAddress, token)
 
-	resp, err = requestClient.Get(baseAddress+"/_config/backend/hostname", authTokenHeader)
+	resp, err = requestClient.R().SetHeaders(authTokenHeader).Get(baseAddress + "/_config/backend/hostname")
 	if err != nil {
 		log.Printf("Failed to get read image %s %s", "config hostname get", err)
 		t.FailNow()
@@ -767,14 +767,14 @@ func runTests(t *testing.T) error {
 
 	t.Logf("Hostname from config: %v", resp.String())
 
-	resp, err = requestClient.Post(baseAddress+"/_config/backend/hostname", authTokenHeader, "test")
+	resp, err = requestClient.R().SetHeaders(authTokenHeader).SetBody("test").Post(baseAddress + "/_config/backend/hostname")
 	if err != nil {
 		log.Printf("Failed to get read image %s %s", "config hostname post", err)
 		t.FailNow()
 		return err
 	}
 
-	resp, err = requestClient.Get(baseAddress+"/_config/backend/hostname", authTokenHeader)
+	resp, err = requestClient.R().SetHeaders(authTokenHeader).Get(baseAddress + "/_config/backend/hostname")
 	if err != nil {
 		log.Printf("Failed to read %s %s", "config hostname get", err)
 		t.FailNow()
@@ -788,9 +788,7 @@ func runTests(t *testing.T) error {
 		return err
 	}
 
-	graphqlResponse, err := requestClient.Post(baseAddress+"/graphql",
-		`{"query":"query {\n  action (filter:\"become_an_administrator\")  {\n    action_name\n  }\n}","variables":null}`,
-		authTokenHeader)
+	graphqlResponse, err := requestClient.R().SetHeader("Content-Type", "application/json").SetBody(`{"query":"query {\n  action (filter:\"become_an_administrator\")  {\n    action_name\n  }\n}","variables":null}`).SetHeaders(authTokenHeader).Post(baseAddress + "/graphql")
 	if err != nil {
 		log.Printf("Failed to get graphql response for graphql query %s", err)
 		return err
@@ -800,8 +798,7 @@ func runTests(t *testing.T) error {
 		t.Errorf("Expected action name not found in response from graphql [%v]", graphqlResponse.String())
 	}
 
-	graphqlResponse, err = requestClient.Post(baseAddress+"/graphql",
-		`{"query":"query {\n  action {\n    action_name\n  }\n}","variables":null}`)
+	graphqlResponse, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(`{"query":"query {\n  action {\n    action_name\n  }\n}","variables":null}`).Post(baseAddress + "/graphql")
 	if err != nil {
 		log.Printf("Failed to get action name from graphl query %s", err)
 		t.FailNow()
@@ -812,8 +809,7 @@ func runTests(t *testing.T) error {
 		t.Errorf("Unexpected action name found in response from graphql [%v] without auth token", graphqlResponse.String())
 	}
 
-	graphqlResponse, err = requestClient.Post(baseAddress+"/graphql",
-		`{"query":"mutation {\n  addCertificate (hostname: \"test\", generated_at: \"2020-10-09T00:00:00Z\", issuer:\"localhost\", private_key_pem:\"\") {\n    created_at\n    reference_id\n  }\n  \n}","variables":{}}`)
+	graphqlResponse, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(`{"query":"mutation {\n  addCertificate (hostname: \"test\", generated_at: \"2020-10-09T00:00:00Z\", issuer:\"localhost\", private_key_pem:\"\") {\n    created_at\n    reference_id\n  }\n  \n}","variables":{}}`).Post(baseAddress + "/graphql")
 	if err != nil {
 		log.Printf("Success in add graphql endpoint without token %s %s", "addCertificate", err)
 		log.Printf("body %v", graphqlResponse.String())
@@ -825,9 +821,7 @@ func runTests(t *testing.T) error {
 		t.FailNow()
 	}
 
-	graphqlResponse, err = requestClient.Post(baseAddress+"/graphql",
-		`{"query":"mutation {\n  addCertificate (hostname: \"test\", issuer:\"localhost\", private_key_pem:\"\") {\n    created_at\n    reference_id\n  }\n  \n}","variables":{}}`,
-		authTokenHeader)
+	graphqlResponse, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(`{"query":"mutation {\n  addCertificate (hostname: \"test\", issuer:\"localhost\", private_key_pem:\"\") {\n    created_at\n    reference_id\n  }\n  \n}","variables":{}}`).SetHeaders(authTokenHeader).Post(baseAddress + "/graphql")
 	if err != nil {
 		log.Printf("Failed to query graphql endpoint 2 %s %s", "addCertificate", err)
 		t.FailNow()
@@ -841,9 +835,8 @@ func runTests(t *testing.T) error {
 	certReferenceId := strings.Split(strings.Split(graphqlResponse.String(), `"reference_id": "`)[1], "\"")[0]
 	t.Logf("reference id from certificate: %v", certReferenceId)
 
-	graphqlResponse, err = requestClient.Post(baseAddress+"/graphql",
-		fmt.Sprintf(`{"query":"mutation {\n  updateCertificate (reference_id:\"%s\", hostname:\"hello\") {\n    reference_id\n    hostname\n  }\n  \n}","variables":{}}`,
-			certReferenceId))
+	graphqlResponse, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(fmt.Sprintf(`{"query":"mutation {\n  updateCertificate (reference_id:\"%s\", hostname:\"hello\") {\n    reference_id\n    hostname\n  }\n  \n}","variables":{}}`,
+		certReferenceId)).Post(baseAddress + "/graphql")
 	if err != nil {
 		log.Printf("Success in  query graphql endpoint without auth token %s %s", "updateCertificate", err)
 		t.FailNow()
@@ -855,9 +848,7 @@ func runTests(t *testing.T) error {
 	}
 
 	graphqlRequest := fmt.Sprintf(`{"query":"mutation {\n  updateCertificate (reference_id:\"%s\", hostname:\"hello\") {\n    reference_id\n    hostname\n  }\n  \n}","variables":{}}`, certReferenceId)
-	graphqlResponse, err = requestClient.Post(baseAddress+"/graphql",
-		graphqlRequest,
-		authTokenHeader)
+	graphqlResponse, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(graphqlRequest).SetHeaders(authTokenHeader).Post(baseAddress + "/graphql")
 	if err != nil {
 		log.Printf("Failed to query graphql endpoint %s %s", "updateCertificate", err)
 		t.FailNow()
@@ -869,8 +860,7 @@ func runTests(t *testing.T) error {
 		t.Errorf("graphql request was: %v", graphqlRequest)
 	}
 
-	graphqlResponse, err = requestClient.Post(baseAddress+"/graphql",
-		fmt.Sprintf(`{"query":"mutation {\n  deleteCertificate (reference_id:\"%s\") {\n    reference_id\n    hostname\n  }\n  \n}","variables":{}}`, certReferenceId))
+	graphqlResponse, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(fmt.Sprintf(`{"query":"mutation {\n  deleteCertificate (reference_id:\"%s\") {\n    reference_id\n    hostname\n  }\n  \n}","variables":{}}`, certReferenceId)).Post(baseAddress + "/graphql")
 	if err != nil {
 		log.Printf("Success in delete graphql endpoint without auth token %s %s", "deleteCertificate", err)
 		t.FailNow()
@@ -881,9 +871,7 @@ func runTests(t *testing.T) error {
 		t.Errorf("Expected auth error not found in response from graphql [%v] without auth token on certificate delete", graphqlResponse.String())
 	}
 
-	graphqlResponse, err = requestClient.Post(baseAddress+"/graphql",
-		fmt.Sprintf(`{"query":"mutation {\n  deleteCertificate (reference_id:\"%s\") {\n    reference_id\n    hostname\n  }\n  \n}","variables":{}}`, certReferenceId),
-		authTokenHeader)
+	graphqlResponse, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(fmt.Sprintf(`{"query":"mutation {\n  deleteCertificate (reference_id:\"%s\") {\n    reference_id\n    hostname\n  }\n  \n}","variables":{}}`, certReferenceId)).SetHeaders(authTokenHeader).Post(baseAddress + "/graphql")
 	if err != nil {
 		log.Printf("Failed to delete graphql endpoint %s %s", "deleteCertificate", err)
 		t.FailNow()
@@ -898,11 +886,11 @@ func runTests(t *testing.T) error {
 	FtpTest(t)
 
 	// do a sign in
-	resp, err = requestClient.Post(baseAddress+"/action/world/import_files_from_store", req.BodyJSON(map[string]interface{}{
+	resp, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 		"attributes": map[string]interface{}{
 			"world_id": tableNameToIdMap["gallery_image"],
 		},
-	}), authTokenHeader)
+	}).SetHeaders(authTokenHeader).Post(baseAddress + "/action/world/import_files_from_store")
 
 	if err != nil {
 		log.Errorf("Failed to get read response %s %s", "become admin", err)
@@ -1331,34 +1319,34 @@ func BenchmarkCreate(m *testing.B) {
 	const baseAddress = "http://localhost:6337"
 	ensureServer()
 
-	requestClient := req.New()
+	requestClient := resty.New()
 
-	resp, err := requestClient.Post(baseAddress+"/action/user_account/signup", req.BodyJSON(map[string]interface{}{
+	resp, err := requestClient.R().SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 		"attributes": map[string]interface{}{
 			"email":           "test@gmail.com",
 			"name":            "name",
 			"password":        "tester123",
 			"passwordConfirm": "tester123",
 		},
-	}))
+	}).Post(baseAddress + "/action/user_account/signup")
 
 	if err != nil {
 		panic(err)
 	}
 	var signUpResponse interface{}
 
-	resp.ToJSON(&signUpResponse)
+	json.Unmarshal(resp.Body(), &signUpResponse)
 
 	if signUpResponse.([]interface{})[0].(map[string]interface{})["ResponseType"] != "client.notify" {
 		m.Errorf("809 Unexpected response type from sign up - %v", signUpResponse)
 	}
 
-	resp, err = requestClient.Post(baseAddress+"/action/user_account/signin", req.BodyJSON(map[string]interface{}{
+	resp, err = requestClient.R().SetHeader("Content-Type", "application/json").SetBody(map[string]interface{}{
 		"attributes": map[string]interface{}{
 			"email":    "test@gmail.com",
 			"password": "tester123",
 		},
-	}))
+	}).Post(baseAddress + "/action/user_account/signin")
 
 	if err != nil {
 		panic(err)
@@ -1367,7 +1355,7 @@ func BenchmarkCreate(m *testing.B) {
 	var token string
 	var signInResponse interface{}
 
-	resp.ToJSON(&signInResponse)
+	json.Unmarshal(resp.Body(), &signInResponse)
 
 	responseAttr := signInResponse.([]interface{})[0].(map[string]interface{})
 	if responseAttr["ResponseType"] != "client.store.set" {
@@ -1375,14 +1363,14 @@ func BenchmarkCreate(m *testing.B) {
 	}
 
 	token = responseAttr["Attributes"].(map[string]interface{})["value"].(string)
-	authTokenHeader := req.Header{
+	authTokenHeader := map[string]string{
 		"Authorization": "Bearer " + token,
 	}
 
-	createPayload := req.BodyJSON(map[string]interface{}{
+	createPayload := map[string]interface{}{
 		"data": map[string]interface{}{
 			"type": "table10cols",
-			"attributes": req.Param{
+			"attributes": map[string]interface{}{
 				"col1":  "value 1 value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1",
 				"col2":  "value 1 value 1value 1value 1value 1value 1",
 				"col3":  "value value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1 1",
@@ -1397,30 +1385,30 @@ func BenchmarkCreate(m *testing.B) {
 				"col12": time.Now().Unix(),
 			},
 		},
-	})
+	}
 
 	m.StartTimer()
 
 	m.Run("GET", func(b *testing.B) {
 		for n := 0; n < b.N; n++ {
-			requestClient.Get(baseAddress+"/api/world", req.QueryParam{
-				"page[size]":   100,
-				"page[number]": 1,
+			requestClient.R().SetQueryParams(map[string]string{
+				"page[size]":   "100",
+				"page[number]": "1",
 				"sort":         "-table_name",
-			}, authTokenHeader)
+			}).SetHeaders(authTokenHeader).Get(baseAddress + "/api/world")
 		}
 	})
 	ids := make([]string, 0)
 
 	m.Run("POST", func(b *testing.B) {
 		for n := 0; n < b.N; n++ {
-			res, err := requestClient.Post(baseAddress+"/api/table10cols", createPayload, authTokenHeader)
+			res, err := requestClient.R().SetHeader("Content-Type", "application/json").SetBody(createPayload).SetHeaders(authTokenHeader).Post(baseAddress + "/api/table10cols")
 			if err != nil {
 				b.Errorf("failed too create - %v", err)
 			}
 			b.StopTimer()
 			resMap := make(map[string]interface{})
-			res.ToJSON(&resMap)
+			json.Unmarshal(res.Body(), &resMap)
 			ids = append(ids, resMap["data"].(map[string]interface{})["id"].(string))
 			b.StartTimer()
 		}
@@ -1431,11 +1419,11 @@ func BenchmarkCreate(m *testing.B) {
 		randomstring := random.String(10)
 		for n := 0; n < b.N; n++ {
 			id := ids[n%len(ids)]
-			updatePayload := req.BodyJSON(map[string]interface{}{
+			updatePayload := map[string]interface{}{
 				"data": map[string]interface{}{
 					"type": "table10cols",
 					"id":   id,
-					"attributes": req.Param{
+					"attributes": map[string]interface{}{
 						"col1":  "value 1 value 1value 1valuealue 1value 1value 1value 1" + randomstring,
 						"col2":  "value 1 value 1value 1value 1value 1value 1" + randomstring,
 						"col3":  "value value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1value 1 1" + randomstring,
@@ -1450,9 +1438,9 @@ func BenchmarkCreate(m *testing.B) {
 						"col12": time.Now().Unix(),
 					},
 				},
-			})
+			}
 
-			_, err := requestClient.Patch(baseAddress+"/api/table10cols/"+id, updatePayload, authTokenHeader)
+			_, err := requestClient.R().SetHeader("Content-Type", "application/json").SetBody(updatePayload).SetHeaders(authTokenHeader).Patch(baseAddress + "/api/table10cols/" + id)
 			if err != nil {
 				b.Errorf("Failed to update %v - %v", id, err)
 			}
@@ -1462,7 +1450,7 @@ func BenchmarkCreate(m *testing.B) {
 	m.Run("Get By Id", func(b *testing.B) {
 		for n := 0; n < b.N; n++ {
 			id := ids[n%len(ids)]
-			_, err := requestClient.Get(baseAddress+"/api/table10cols/"+id, authTokenHeader)
+			_, err := requestClient.R().SetHeaders(authTokenHeader).Get(baseAddress + "/api/table10cols/" + id)
 			if err != nil {
 				b.Errorf("Failed to get by id %v - %v", id, err)
 			}
@@ -1472,7 +1460,7 @@ func BenchmarkCreate(m *testing.B) {
 	m.Run("DELETE", func(b *testing.B) {
 		for n := 0; n < b.N; n++ {
 			id := ids[n%len(ids)]
-			_, err := requestClient.Delete(baseAddress+"/api/table10cols/"+id, authTokenHeader)
+			_, err := requestClient.R().SetHeaders(authTokenHeader).Delete(baseAddress + "/api/table10cols/" + id)
 			if err != nil {
 				b.Errorf("Failed to delete %v - %v", id, err)
 			}

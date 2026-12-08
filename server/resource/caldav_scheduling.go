@@ -317,7 +317,7 @@ func (a *itipDeliveryStatusAction) DoAction(_ actionresponse.Outcome, fields map
 		return nil, nil, []error{api2go.NewHTTPError(errors.New("scheduling status denied"), "scheduling status denied", http.StatusForbidden)}
 	}
 	collectionCRUD := a.cruds[calendarCollectionTable]
-	collectionTablePermission := collectionCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarCollectionTable, tx)
+	collectionTablePermission := collectionCRUD.GetTablePermission(calendarCollectionTable, tx)
 	collectionPermission := GetObjectPermissionByReferenceIdWithTransaction(calendarCollectionTable, collectionRef, tx)
 	if !collectionTablePermission.CanRead(user, groups, collectionCRUD.AdministratorGroupId) || !collectionPermission.CanRead(user, groups, collectionCRUD.AdministratorGroupId) {
 		return denied()
@@ -340,7 +340,7 @@ func (a *itipDeliveryStatusAction) DoAction(_ actionresponse.Outcome, fields map
 		}
 	} else {
 		eventCRUD := a.cruds[calendarObjectTable]
-		eventTablePermission := eventCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+		eventTablePermission := eventCRUD.GetTablePermission(calendarObjectTable, tx)
 		eventPermission := GetObjectPermissionByReferenceIdWithTransaction(calendarObjectTable, eventRef, tx)
 		if !eventTablePermission.CanRead(user, groups, eventCRUD.AdministratorGroupId) || !eventPermission.CanRead(user, groups, eventCRUD.AdministratorGroupId) {
 			return denied()

@@ -1,11 +1,18 @@
 package resource
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/artpar/api2go/v2"
+	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/daptin/server/statementbuilder"
+	"github.com/daptin/daptin/server/table_info"
+	"github.com/doug-martin/goqu/v9"
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/mattn/go-sqlite3"
@@ -262,4 +269,68 @@ func TestExpiredFinalLeaseBecomesTerminal(t *testing.T) {
 		t.Fatalf("exhausted lease = %s/%s, want terminal_failed/lease_expired", state, code)
 	}
 	_ = tx.Rollback()
+}
+
+func TestJoinDeletionQueuesOnlyWhenExchangeActorCanReadTheLink(t *testing.T) {
+	db, cruds, actor := newCanonicalMeteringDatabase(t)
+	const join = "test_parent_parent_id_has_test_target_target_id"
+	columns := []api2go.ColumnInfo{{ColumnName: "id"}, {ColumnName: "reference_id"}, {ColumnName: "permission"}}
+	source := &DbResource{
+		model:      api2go.NewApi2GoModel(join, columns, 0, nil),
+		tableInfo:  &table_info.TableInfo{TableName: join, Columns: columns, IsJoinTable: true},
+		connection: db, Cruds: cruds, AdministratorGroupId: cruds[USER_ACCOUNT_TABLE_NAME].AdministratorGroupId,
+	}
+	cruds[join] = source
+	CRUD_MAP[join] = source
+	t.Cleanup(func() { delete(CRUD_MAP, join) })
+
+	// This database-layer fixture isolates the ownerless source and its
+	// durable exchange configuration without executing an external target.
+	exchangeRef := daptinid.DaptinReferenceId(uuid.New())
+	db.MustExec(`create table test_parent_parent_id_has_test_target_target_id (
+		id integer primary key, reference_id blob unique, permission integer)`)
+	db.MustExec(`insert into data_exchange (name, reference_id, user_account_id, source_type, target_type,
+		source_attributes, target_attributes, attributes, options, permission) values (?, ?, ?, 'self', 'rest', '{}', '{}', '{}', '{}', ?)`,
+		"test join delete", exchangeRef[:], actor.UserId, auth.GuestRefer)
+	exchange := ExchangeContract{
+		Name: "test join delete", SourceType: "self", TargetType: "rest", ReferenceId: exchangeRef.String(),
+		Attributes: map[string]interface{}{
+			"name": join, "hook": "after", "methods": []interface{}{"delete"}, "event_handler": true,
+		},
+	}
+	source.ms = &MiddlewareSet{AfterDelete: []DatabaseRequestInterceptor{
+		NewExchangeMiddleware(&CmsConfig{ExchangeContracts: []ExchangeContract{exchange}}, &cruds),
+	}}
+	for _, grant := range []struct {
+		permission auth.AuthPermission
+		wantQueued int
+	}{{auth.UserRead, 0}, {auth.GuestRead, 1}} {
+		ref := daptinid.DaptinReferenceId(uuid.New())
+		db.MustExec(`insert into test_parent_parent_id_has_test_target_target_id (reference_id, permission) values (?, ?)`, ref[:], grant.permission)
+		tx := db.MustBegin()
+		defer tx.Rollback()
+		acl := GetObjectPermissionByReferenceIdWithTransaction(join, ref, tx)
+		if grant.wantQueued == 0 && acl.CanRead(daptinid.NullReferenceId, nil, source.AdministratorGroupId) {
+			t.Fatal("anonymous identity inherited a missing join owner’s grant")
+		}
+		req := httptest.NewRequest(http.MethodDelete, "/api/test_parent/relationships/test_target", nil)
+		req = req.WithContext(context.WithValue(req.Context(), "user", actor))
+		if _, err := source.deleteAfterAuthorizationWithTransaction(ref, api2go.Request{PlainRequest: req}, tx); err != nil {
+			t.Fatal(err)
+		}
+		var queued int
+		if err := tx.Get(&queued, `select count(*) from exchange_run where source_reference_id = ?`, ref[:]); err != nil {
+			t.Fatal(err)
+		}
+		if queued != grant.wantQueued {
+			t.Fatalf("join permission %d queued %d exchanges, want %d", grant.permission, queued, grant.wantQueued)
+		}
+		remaining, err := GetObjectByWhereClauseWithTransaction(join, tx, goqu.Ex{"reference_id": ref[:]})
+		if err != nil || len(remaining) != 0 {
+			t.Fatalf("unlink left rows %#v, error %v", remaining, err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

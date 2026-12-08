@@ -3,11 +3,10 @@ package auth
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/artpar/api2go/v2"
 	"github.com/buraksezer/olric"
 	"github.com/daptin/daptin/server/database"
 	daptinid "github.com/daptin/daptin/server/id"
@@ -22,9 +21,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"net/http"
 	"strconv"
-	"strings"
-	"sync"
-	"time"
 )
 
 const AuthVersionClaim = "auth_version"
@@ -77,38 +73,12 @@ func (a AuthPermission) String() string {
 	return fmt.Sprintf("%d", a)
 }
 
-type ResourceAdapter interface {
-	api2go.CRUD
-	GetUserPassword(email string, transaction *sqlx.Tx) (string, error)
-}
-
 type AuthMiddleware struct {
-	db                database.DatabaseConnection
-	userCrud          ResourceAdapter
-	userGroupCrud     ResourceAdapter
-	userUserGroupCrud ResourceAdapter
-	issuer            string
-	olricDb           *olric.EmbeddedClient
+	db database.DatabaseConnection
 }
 
-func NewAuthMiddlewareBuilder(db database.DatabaseConnection, issuer string, olricDb *olric.EmbeddedClient) *AuthMiddleware {
-	return &AuthMiddleware{
-		db:      db,
-		issuer:  issuer,
-		olricDb: olricDb,
-	}
-}
-
-func (a *AuthMiddleware) SetUserCrud(curd ResourceAdapter) {
-	a.userCrud = curd
-}
-
-func (a *AuthMiddleware) SetUserGroupCrud(curd ResourceAdapter) {
-	a.userGroupCrud = curd
-}
-
-func (a *AuthMiddleware) SetUserUserGroupCrud(curd ResourceAdapter) {
-	a.userUserGroupCrud = curd
+func NewAuthMiddlewareBuilder(db database.DatabaseConnection) *AuthMiddleware {
+	return &AuthMiddleware{db: db}
 }
 
 var jwtMiddleware *jwtmiddleware.JWTMiddleware
@@ -158,48 +128,27 @@ func StartsWith(bigStr string, smallString string) bool {
 
 }
 
-func (a *AuthMiddleware) BasicAuthCheckMiddlewareWithHttp(req *http.Request, writer http.ResponseWriter) (token *jwt.Token, err error) {
-	token = nil
-	authHeaderValue := req.Header.Get("Authorization")
-	bearerValueParts := strings.Split(authHeaderValue, " ")
-	if len(bearerValueParts) < 2 {
-		return
+func (a *AuthMiddleware) basicSessionIdentity(req *http.Request) (daptinid.DaptinReferenceId, int64, error) {
+	username, password, ok := req.BasicAuth()
+	if !ok {
+		return daptinid.NullReferenceId, 0, errors.New("Basic credentials missing")
 	}
 
-	tokenString := bearerValueParts[1]
-	tokenValue, err := base64.StdEncoding.DecodeString(tokenString)
+	query, args, err := basicAccountQuery.Where(goqu.Ex{"email": username}).ToSQL()
 	if err != nil {
-		return
+		return daptinid.NullReferenceId, 0, err
 	}
-	tokenValueParts := strings.Split(string(tokenValue), ":")
-	username := tokenValueParts[0]
-	password := ""
-	if len(tokenValueParts) > 1 {
-		password = tokenValueParts[1]
+	var hash sql.NullString
+	var refBytes []byte
+	var version int64
+	if err := a.db.QueryRow(query, args...).Scan(&hash, &refBytes, &version); err != nil {
+		return daptinid.NullReferenceId, 0, err
 	}
-	transaction, err := a.db.Beginx()
-	if err != nil {
-		CheckErr(err, "Failed to begin transaction [168]")
-		return
+	ref, err := uuid.FromBytes(refBytes)
+	if err != nil || ref == uuid.Nil || version < 1 || !hash.Valid || !BcryptCheckStringHash(password, hash.String) {
+		return daptinid.NullReferenceId, 0, errors.New("invalid Basic credentials")
 	}
-
-	existingPasswordHash, err := a.userCrud.GetUserPassword(username, transaction)
-	transaction.Rollback()
-	if err != nil {
-		return
-	}
-
-	if BcryptCheckStringHash(password, existingPasswordHash) {
-		token = &jwt.Token{
-			Claims: jwt.MapClaims{
-				"name":  strings.Split(username, "@")[0],
-				"email": username,
-				"sub":   username,
-			},
-		}
-	}
-
-	return
+	return daptinid.DaptinReferenceId(ref), version, nil
 }
 
 func BcryptCheckStringHash(newString, hash string) bool {
@@ -293,275 +242,142 @@ func CheckErr(err error, message ...interface{}) {
 	}
 }
 
-var UserGroupSelectQuery = statementbuilder.Squirrel.Select(
+const membershipTable = "user_account_user_account_id_has_usergroup_usergroup_id"
+
+var groupPermissionColumns = []interface{}{
 	goqu.I("ug.reference_id").As("groupreferenceid"),
 	goqu.I("uug.reference_id").As("relationreferenceid"),
-	goqu.I("uug.permission")).Prepared(true).
-	From(goqu.T("usergroup").As("ug")).
-	Join(goqu.T("user_account_user_account_id_has_usergroup_usergroup_id").As("uug"),
-		goqu.On(goqu.Ex{
-			"uug.usergroup_id": goqu.I("ug.id"),
-		}))
+	goqu.I("uug.permission"),
+}
+
+var UserGroupSelectQuery, sessionAccountQuery, basicAccountQuery = buildAuthQueries()
+
+func buildAuthQueries() (groups, session, basic *goqu.SelectDataset) {
+	builder := statementbuilder.Squirrel
+	groupTable := goqu.T("usergroup").As("ug")
+	membership := goqu.T(membershipTable).As("uug")
+	groupJoin := goqu.On(goqu.Ex{"uug.usergroup_id": goqu.I("ug.id")})
+	groups = builder.Select(groupPermissionColumns...).Prepared(true).
+		From(groupTable).Join(membership, groupJoin)
+
+	// A left join preserves accounts without memberships. The version predicate
+	// lets the database reject stale sessions before loading any grants.
+	session = builder.Select(goqu.I("u.id")).SelectAppend(groupPermissionColumns...).Prepared(true).
+		From(goqu.T("user_account").As("u")).
+		LeftJoin(membership, goqu.On(goqu.Ex{"uug.user_account_id": goqu.I("u.id")})).
+		LeftJoin(groupTable, groupJoin)
+	basic = builder.Select("password", "reference_id", AuthVersionColumn).Prepared(true).From("user_account")
+	return groups, session, basic
+}
 
 func PrepareAuthQueries() {
-	UserGroupSelectQuery = statementbuilder.Squirrel.Select(
-		goqu.I("ug.reference_id").As("groupreferenceid"),
-		goqu.I("uug.reference_id").As("relationreferenceid"),
-		goqu.I("uug.permission")).Prepared(true).
-		From(goqu.T("usergroup").As("ug")).
-		Join(
-			goqu.T("user_account_user_account_id_has_usergroup_usergroup_id").As("uug"),
-			goqu.On(goqu.Ex{
-				"uug.usergroup_id": goqu.I("ug.id"),
-			}))
-
+	UserGroupSelectQuery, sessionAccountQuery, basicAccountQuery = buildAuthQueries()
 }
 
-type CachedUserAccount struct {
-	Account SessionUser
-	Expiry  time.Time
+// LoadUserGroups reads the persisted grants for an authenticated account.
+func LoadUserGroups(queryer sqlx.Queryer, id int64, ref daptinid.DaptinReferenceId) (GroupPermissionList, error) {
+	query, args, err := UserGroupSelectQuery.Where(goqu.Ex{"uug.user_account_id": id}).ToSQL()
+	if err != nil {
+		return nil, err
+	}
+	var groups GroupPermissionList
+	if err := sqlx.Select(queryer, &groups, query, args...); err != nil {
+		return nil, err
+	}
+	for i := range groups {
+		groups[i].ObjectReferenceId = ref
+	}
+	return groups, nil
 }
 
-// var LocalUserCacheMap = make(map[string]CachedUserAccount)
-var LocalUserCacheLock = sync.Mutex{}
-var olricCache olric.DMap
+func loadSessionUser(db database.DatabaseConnection, ref daptinid.DaptinReferenceId, version int64) (*SessionUser, error) {
+	query, args, err := sessionAccountQuery.Where(goqu.Ex{
+		"u.reference_id": ref[:], "u." + AuthVersionColumn: version,
+	}).ToSQL()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.Queryx(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	user := &SessionUser{UserReferenceId: ref, AuthVersion: version}
+	var groupRef, relationRef sql.RawBytes
+	var permission sql.NullInt64
+	for rows.Next() {
+		if err := rows.Scan(&user.UserId, &groupRef, &relationRef, &permission); err != nil {
+			return nil, err
+		}
+		if groupRef == nil {
+			continue
+		}
+		group, groupErr := uuid.FromBytes(groupRef)
+		relation, relationErr := uuid.FromBytes(relationRef)
+		if groupErr != nil || relationErr != nil || !permission.Valid {
+			return nil, errors.New("invalid authenticated account membership")
+		}
+		user.Groups = append(user.Groups, GroupPermission{
+			GroupReferenceId:    daptinid.DaptinReferenceId(group),
+			ObjectReferenceId:   ref,
+			RelationReferenceId: daptinid.DaptinReferenceId(relation),
+			Permission:          AuthPermission(permission.Int64),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if user.UserId <= 0 {
+		return nil, sql.ErrNoRows
+	}
+	return user, nil
+}
 
 func (a *AuthMiddleware) AuthCheckMiddlewareWithHttp(req *http.Request, writer http.ResponseWriter,
 	doBasicAuthCheck bool) (okToContinue, abortRequest bool, returnRequest *http.Request) {
 
-	okToContinue = true
-	abortRequest = false
-
 	if StartsWith(req.RequestURI, "/static") || StartsWith(req.RequestURI, "/favicon.ico") {
-		okToContinue = true
-		return okToContinue, abortRequest, req
+		return true, false, req
 	}
 
-	if olricCache == nil {
-		log.Infof("Create olric default-cache for auth")
-		if a.olricDb != nil {
-			var cacheErr error
-			olricCache, cacheErr = a.olricDb.NewDMap("auth-cache")
-			if cacheErr != nil {
-				log.Warnf("failed to create auth cache: %v", cacheErr)
-			}
+	token, err := jwtMiddleware.CheckJWT(writer, req)
+	var ref daptinid.DaptinReferenceId
+	var version int64
+	switch {
+	case err != nil:
+		if !doBasicAuthCheck {
+			return true, false, req
 		}
+		ref, version, err = a.basicSessionIdentity(req)
+		if err != nil {
+			return false, false, req
+		}
+	case token == nil:
+		ctx := context.WithValue(req.Context(), "user_id", "")
+		ctx = context.WithValue(ctx, "usergroup_id", []GroupPermission{})
+		return true, false, req.WithContext(ctx)
+	default:
+		version, err = AuthVersionFromJWTToken(token)
+		if err != nil {
+			return false, false, req
+		}
+		subject, _ := token.Claims.(jwt.MapClaims)["sub"].(string)
+		id, err := uuid.Parse(subject)
+		if err != nil || id == uuid.Nil {
+			return false, false, req
+		}
+		ref = daptinid.DaptinReferenceId(id)
 	}
 
-	hasUser := false
-	hasJWTUser := false
-
-	userJwtToken, err := jwtMiddleware.CheckJWT(writer, req)
-
+	user, err := loadSessionUser(a.db, ref, version)
 	if err != nil {
-		//log.Warnf("failed to identify user in auth middleware: %v", err)
-		if doBasicAuthCheck {
-			userJwtToken, err = a.BasicAuthCheckMiddlewareWithHttp(req, writer)
-			if err != nil || userJwtToken == nil {
-				okToContinue = false
-				CheckErr(err, "JWT middleware auth check failed")
-				CheckErr(err, "BASIC middleware auth check failed")
-			} else {
-				hasUser = true
-			}
-		} else {
-			//hasUser = true
-			//log.Printf("JWT auth failed: %v", err)
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Warnf("Failed to load authenticated account: %v", err)
 		}
-	} else {
-		hasUser = true
-		hasJWTUser = true
+		return false, false, req
 	}
-
-	if hasUser {
-
-		if userJwtToken == nil {
-
-			newRequest := req.WithContext(context.WithValue(req.Context(), "user_id", ""))
-			newRequest = newRequest.WithContext(context.WithValue(newRequest.Context(), "usergroup_id", []GroupPermission{}))
-			req = newRequest
-			okToContinue = true
-		} else {
-
-			userToken := userJwtToken
-			if hasJWTUser {
-				_, err = AuthVersionFromJWTToken(userToken)
-				if err != nil {
-					log.Warnf("JWT auth version check failed: %v", err)
-					return false, false, req
-				}
-			}
-			email := userToken.Claims.(jwt.MapClaims)["email"].(string)
-			//log.Printf("User is not nil: %v", email)
-
-			var sessionUser *SessionUser
-
-			ok := false
-			//LocalUserCacheLock.Lock()
-			//localCachedUser, ok := LocalUserCacheMap[email]
-			//
-			//if ok && time.Now().After(localCachedUser.Expiry) {
-			//	delete(LocalUserCacheMap, email)
-			//	ok = false
-			//}
-			//LocalUserCacheLock.Unlock()
-
-			if !ok {
-
-				var cachedUser *olric.GetResponse
-				if olricCache != nil {
-					cachedUser, err = olricCache.Get(context.Background(), email)
-				} else {
-					err = errors.New("auth cache unavailable")
-				}
-				var referenceIdBytes []byte
-				var userId int64
-				var userGroups []GroupPermission
-				if err != nil || cachedUser == nil {
-					//log.Errorf("cached user [%v] is nil", email)
-
-					sql, args, err := statementbuilder.Squirrel.Select(goqu.I("u.id"),
-						goqu.I("u.reference_id"),
-						goqu.I("u."+AuthVersionColumn)).Prepared(true).
-						From(goqu.T("user_account").As("u")).Where(
-						goqu.Ex{"email": email}).ToSQL()
-					if err != nil {
-						log.Errorf("Failed to create select query for user table")
-						return false, false, req
-					}
-
-					stmt1, err := a.db.Preparex(sql)
-					if err != nil {
-						log.Errorf("[315] failed to prepare statment: %v", err)
-						return false, false, req
-					}
-
-					rowx := stmt1.QueryRowx(args...)
-					var authVersion int64
-					err = rowx.Scan(&userId, &referenceIdBytes, &authVersion)
-					if closeErr := stmt1.Close(); closeErr != nil {
-						log.Errorf("failed to close prepared statement: %v", closeErr)
-					}
-					if err != nil {
-						log.Warnf("Failed to load authenticated account: %v", err)
-						return false, false, req
-					}
-
-					uu, err := uuid.FromBytes(referenceIdBytes)
-					if err != nil || uu == uuid.Nil || userId <= 0 {
-						log.Warn("Invalid authenticated account identity")
-						return false, false, req
-					}
-					referenceId := daptinid.DaptinReferenceId(uu)
-
-					query, args1, err := UserGroupSelectQuery.Where(goqu.Ex{"uug.user_account_id": userId}).ToSQL()
-
-					stmt1, err = a.db.Preparex(query)
-					if err != nil {
-						log.Errorf("[382] failed to prepare statment: %v", err)
-						return false, true, nil
-					}
-					defer func(stmt1 *sqlx.Stmt) {
-						err := stmt1.Close()
-						if err != nil {
-							log.Errorf("failed to close prepared statement: %v", err)
-						}
-					}(stmt1)
-
-					rows, err := stmt1.Queryx(args1...)
-					if err != nil {
-						log.Errorf("Failed to get user group permissions: %v", err)
-					} else {
-						defer func() {
-							if err := rows.Close(); err != nil {
-								log.Errorf("failed to close result after fetching user in auth: %v", err)
-							}
-						}()
-
-						//cols, _ := rows.Columns()
-						//log.Debugf("Usergroup selection query for user [%v] : [%v]", email, query)
-						for rows.Next() {
-							var p GroupPermission
-							err = rows.StructScan(&p)
-							p.ObjectReferenceId = referenceId
-							if err != nil {
-								log.Errorf("failed to scan group permission struct: %v", err)
-								continue
-							}
-							userGroups = append(userGroups, p)
-						}
-
-					}
-
-					//log.Printf("Group permissions :%v", userGroups)
-
-					sessionUser = &SessionUser{
-						UserId:          userId,
-						UserReferenceId: referenceId,
-						Groups:          userGroups,
-						AuthVersion:     AuthVersionOrDefault(authVersion),
-					}
-					//
-					LocalUserCacheLock.Lock()
-					//LocalUserCacheMap[email] = CachedUserAccount{
-					//	Account: *sessionUser,
-					//	Expiry:  time.Now().Add(2 * time.Minute),
-					//}
-
-					//if rand.Int() % 10 == 0 {
-					//j, _ := json.Marshal(*sessionUser)
-					//strJ := string(j)
-					//log.Errorf("cache user account auth [%v] -> %v", len(strJ), strJ)
-					if olricCache != nil {
-						repeatCheck, err := olricCache.Get(context.Background(), email)
-						if err != nil || repeatCheck == nil {
-							err = olricCache.Put(context.Background(), email, *sessionUser, olric.EX(10*time.Minute), olric.NX())
-							CheckErr(err, "failed to put user in cache %s", email)
-						}
-					}
-					//}
-					LocalUserCacheLock.Unlock()
-
-				} else {
-					var sessionUserValue SessionUser
-					err = cachedUser.Scan(&sessionUserValue)
-					if err == nil {
-						sessionUser = &sessionUserValue
-					}
-					//LocalUserCacheLock.Lock()
-					//LocalUserCacheMap[email] = CachedUserAccount{
-					//	Account: *sessionUser,
-					//	Expiry:  time.Now().Add(2 * time.Minute),
-					//}
-					//LocalUserCacheLock.Unlock()
-				}
-			} else {
-				//sessionUser = &localCachedUser.Account
-			}
-
-			if sessionUser == nil || sessionUser.UserId <= 0 || sessionUser.UserReferenceId == daptinid.NullReferenceId {
-				return false, false, req
-			}
-
-			if hasJWTUser {
-				err = ValidateJWTAuthVersion(userToken, sessionUser)
-				if err != nil {
-					log.Warnf("JWT auth version check failed: %v", err)
-					return false, false, req
-				}
-			}
-
-			//log.Tracef("User cache map size: %v", len(LocalUserCacheMap))
-
-			ct := req.Context()
-			ct = context.WithValue(ct, "user", sessionUser)
-			newRequest := req.WithContext(ct)
-			req = newRequest
-			okToContinue = true
-		}
-	}
-
-	return okToContinue, abortRequest, req
+	return true, false, req.WithContext(context.WithValue(req.Context(), "user", user))
 }
 
 func (a *AuthMiddleware) AuthCheckMiddleware(c *gin.Context) {
@@ -583,18 +399,6 @@ type SessionUser struct {
 	UserReferenceId daptinid.DaptinReferenceId
 	Groups          GroupPermissionList
 	AuthVersion     int64
-}
-
-// InvalidateAuthCacheForEmail removes the cached SessionUser for the given email,
-// forcing the next request to re-fetch groups from the database.
-func InvalidateAuthCacheForEmail(email string) {
-	if olricCache == nil {
-		return
-	}
-	_, err := olricCache.Delete(context.Background(), email)
-	if err != nil {
-		log.Warnf("failed to invalidate auth cache for %s: %v", email, err)
-	}
 }
 
 func (s SessionUser) MarshalBinary() ([]byte, error) {

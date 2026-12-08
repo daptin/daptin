@@ -84,7 +84,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	}
 	/// Start system initialise
 	log.Printf("Load config files")
-	initConfig, errs := LoadConfigFiles()
+	initConfig, explicitActions, errs := loadStartupConfigFiles()
 	if len(errs) > 0 {
 		for _, err := range errs {
 			log.Errorf("Failed to load config file: %v", err)
@@ -133,7 +133,8 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	} else {
 		log.Infof("ENV[DAPTIN_SKIP_INITIALISE_RESOURCES] value: %v", skipResourceInitialise)
 		if err := InitialiseServerResources(&initConfig, db); err != nil {
-			return nil, fmt.Errorf("initialize server resources: %w", err)
+			log.Errorf("Startup schema synchronization failed: %v", err)
+			restoreStartupActions(&initConfig, explicitActions, db)
 		}
 	}
 	diskFileCache, err = lru.New(cacheSize)
@@ -364,7 +365,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 		err = configStore.SetConfigValueFor("jwt.token.issuer", jwtTokenIssuer, "backend", transaction)
 	}
 	transaction.Commit()
-	authMiddleware := auth.NewAuthMiddlewareBuilder(db, jwtTokenIssuer, olricDb)
+	authMiddleware := auth.NewAuthMiddlewareBuilder(db)
 	auth.InitJwtMiddleware([]byte(jwtSecret), jwtTokenIssuer, olricDb)
 	defaultRouter.Use(authMiddleware.AuthCheckMiddleware)
 	defaultRouter.Use(bufferedRequestBodyMiddleware(bufferedRequestBodyLimit, mailDraftRequestBodyLimit))
@@ -377,7 +378,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	api := api2go.NewAPIWithRouting(
 		"api",
 		api2go.NewStaticResolver("/"),
-		gingonic.New(defaultRouter),
+		relationshipRouter{Routeable: gingonic.New(defaultRouter), resources: cruds},
 	)
 
 	dtopicMap := make(map[string]*olric.PubSub)
@@ -407,6 +408,9 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	log.Tracef("Created middleware set")
 	if err := AddResourcesToApi2Go(api, initConfig.Tables, db, &ms, configStore, olricDb, cruds); err != nil {
 		return nil, fmt.Errorf("register API resources: %w", err)
+	}
+	if err := resource.LoadWorldReferences(db, cruds); err != nil {
+		return nil, fmt.Errorf("load world references: %w", err)
 	}
 	defaultRouter.GET("/statistics", CreateStatisticsHandler(db, olricDb, localOlricAddr, cruds[resource.USER_ACCOUNT_TABLE_NAME]))
 	log.Tracef("Added ResourcesToApi2Go")
@@ -678,10 +682,6 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 		cruds[k].AssetFolderCache = assetColumnFolders
 	}
 	taskScheduler.LoadPersistedTasks()
-
-	authMiddleware.SetUserCrud(cruds[resource.USER_ACCOUNT_TABLE_NAME])
-	authMiddleware.SetUserGroupCrud(cruds["usergroup"])
-	authMiddleware.SetUserUserGroupCrud(cruds["user_account_user_account_id_has_usergroup_usergroup_id"])
 
 	fsmManager := fsm.NewFsmManager(db)
 

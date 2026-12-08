@@ -5,12 +5,13 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	encodingjson "encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
-	"net/mail"
 	"net/url"
 	"path"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/artpar/api2go/v2"
+	"github.com/artpar/api2go/v2/jsonapi"
 	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
@@ -66,14 +68,12 @@ func (a *bookableAction) DoAction(_ actionresponse.Outcome, fields map[string]in
 	switch a.name {
 	case "set_calendar":
 		result, err = a.setCalendar(fields, tx)
-	case "resolve":
-		result, err = a.resolve(fields, tx)
 	case "slots":
 		result, err = a.slots(fields, tx)
 	case "reserve":
 		result, err = a.reserve(fields, tx)
-	case "resolve_booking":
-		result, err = a.resolveBooking(fields, tx)
+	case "lookup_attempt", "fence_attempt":
+		result, err = a.resolveAttempt(fields, tx)
 	case "status", "cancel", "reschedule":
 		result, err = a.manage(fields, tx)
 	default:
@@ -83,7 +83,14 @@ func (a *bookableAction) DoAction(_ actionresponse.Outcome, fields map[string]in
 		return nil, nil, []error{err}
 	}
 	model := api2go.NewApi2GoModelWithData("bookable", nil, 0, nil, result)
-	return api2go.Response{Res: model}, []actionresponse.ActionResponse{NewActionResponse(a.Name(), result)}, nil
+	response := result
+	if a.name == "reserve" {
+		// Keep the receipt stable across replays. Composed outcomes can use
+		// the reference result to run their own writes on the first execution.
+		response = maps.Clone(result)
+		delete(response, "created")
+	}
+	return api2go.Response{Res: model}, []actionresponse.ActionResponse{NewActionResponse(a.Name(), response)}, nil
 }
 
 func bookingHTTP(status int, message string) error {
@@ -121,32 +128,32 @@ func (a *bookableAction) loadPage(ref daptinid.DaptinReferenceId, lock, requireP
 			return nil, err
 		}
 	}
-	row, _, err := a.cruds["bookable"].GetSingleRowByReferenceIdWithTransaction("bookable", ref, nil, tx)
-	if err != nil || (requirePublished && !bookingBool(row["published"])) {
+	var row map[string]interface{}
+	var err error
+	if lock && tx.DriverName() == "mysql" {
+		// A plain InnoDB read may still see the snapshot from action authorization.
+		rows, readErr := readBookingRows(tx, "bookable", goqu.Ex{"reference_id": ref[:]}, 1, true)
+		err = readErr
+		if err == nil {
+			if len(rows) == 0 {
+				err = sql.ErrNoRows
+			} else {
+				row = rows[0]
+			}
+		}
+	} else {
+		row, _, err = a.cruds["bookable"].GetSingleRowByReferenceIdWithTransaction("bookable", ref, nil, tx)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, bookingHTTP(http.StatusNotFound, "bookable not found")
 	}
-	return row, nil
-}
-
-func (a *bookableAction) loadReservePage(fields map[string]interface{}, tx *sqlx.Tx) (map[string]interface{}, error) {
-	ref := bookingRef(fields["bookable_ref"])
-	page, err := a.loadPage(ref, true, false, tx)
 	if err != nil {
 		return nil, err
 	}
-	if bookingBool(page["published"]) {
-		return page, nil
-	}
-	key, err := uuid.Parse(StringOrEmpty(fields["attempt_key"]))
-	if err != nil || key.Version() != 4 {
+	if requirePublished && !bookingBool(row["published"]) {
 		return nil, bookingHTTP(http.StatusNotFound, "bookable not found")
 	}
-	if existing, err := a.existingAttempt(bookingHash(ref.String(), key.String()), tx); err != nil {
-		return nil, err
-	} else if existing == nil {
-		return nil, bookingHTTP(http.StatusNotFound, "bookable not found")
-	}
-	return page, nil
+	return row, nil
 }
 
 func bookingBool(value interface{}) bool {
@@ -181,26 +188,11 @@ func (a *bookableAction) owner(page map[string]interface{}, tx *sqlx.Tx) (*auth.
 	if err != nil {
 		return nil, err
 	}
-	groups := a.cruds["bookable"].GetObjectUserGroupsByWhereWithTransaction(USER_ACCOUNT_TABLE_NAME, tx, "id", id)
+	groups, err := auth.LoadUserGroups(tx, id, ref)
+	if err != nil {
+		return nil, err
+	}
 	return &auth.SessionUser{UserId: id, UserReferenceId: ref, Groups: groups}, nil
-}
-
-func (a *bookableAction) resolve(fields map[string]interface{}, tx *sqlx.Tx) (map[string]interface{}, error) {
-	var page map[string]interface{}
-	var err error
-	if _, reserve := fields["attempt_key"]; reserve {
-		page, err = a.loadReservePage(fields, tx)
-	} else {
-		page, err = a.loadPage(bookingRef(fields["bookable_ref"]), false, true, tx)
-	}
-	if err != nil {
-		return nil, err
-	}
-	owner, err := a.owner(page, tx)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"owner_ref": owner.UserReferenceId.String()}, nil
 }
 
 func (a *bookableAction) setCalendar(fields map[string]interface{}, tx *sqlx.Tx) (map[string]interface{}, error) {
@@ -225,7 +217,7 @@ func (a *bookableAction) setCalendar(fields map[string]interface{}, tx *sqlx.Tx)
 		return nil, bookingHTTP(http.StatusForbidden, "bookable management denied")
 	}
 	pageCRUD := a.cruds["bookable"]
-	pageTable := pageCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "bookable", tx)
+	pageTable := pageCRUD.GetTablePermission("bookable", tx)
 	pageRow := GetObjectPermissionByReferenceIdWithTransaction("bookable", pageRef, tx)
 	if !pageTable.CanUpdate(owner.UserReferenceId, owner.Groups, pageCRUD.AdministratorGroupId) ||
 		!pageRow.CanUpdate(owner.UserReferenceId, owner.Groups, pageCRUD.AdministratorGroupId) {
@@ -239,22 +231,25 @@ func (a *bookableAction) setCalendar(fields map[string]interface{}, tx *sqlx.Tx)
 		!pageRow.CanRefer(owner.UserReferenceId, owner.Groups, pageCRUD.AdministratorGroupId)) {
 		return nil, bookingHTTP(http.StatusForbidden, "bookable reference denied")
 	}
-	pageID, err := bookingLinkedID("bookable", page["id"], tx)
-	if err != nil {
-		return nil, err
-	}
+
 	calendarID, err := GetReferenceIdToIdWithTransaction("collection", calendarRef, tx)
 	if err != nil {
-		return nil, bookingHTTP(http.StatusNotFound, "calendar not found")
+		return nil, relationshipTargetLookupError(err)
 	}
-	bookableCollectionJoinTableName := "bookable_bookable_id_has_collection_collection_id"
-	links, err := GetObjectByWhereClauseWithTransaction(bookableCollectionJoinTableName, tx, goqu.Ex{"bookable_id": pageID, "collection_id": calendarID})
+	pageID, err := ResourceRowInt64(page["id"])
 	if err != nil {
 		return nil, err
 	}
+	relation, forward, ok := pageCRUD.relationshipDefinition(requiredBookingCalendars)
+	if !ok || !forward {
+		return nil, errors.New("required booking calendar relationship is missing")
+	}
+	join := a.cruds[relation.GetJoinTableName()]
+	route := "/api/bookable/" + pageRef.String() + "/relationships/" + requiredBookingCalendars.Name
+	ctx := bookingContext(fields)
 	if enabled {
 		collection := a.cruds["collection"]
-		table := collection.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "collection", tx)
+		table := collection.GetTablePermission("collection", tx)
 		row := GetObjectPermissionByReferenceIdWithTransaction("collection", calendarRef, tx)
 		admin := collection.AdministratorGroupId
 		if (!table.CanPeek(owner.UserReferenceId, owner.Groups, admin) && !table.CanRead(owner.UserReferenceId, owner.Groups, admin)) ||
@@ -262,21 +257,24 @@ func (a *bookableAction) setCalendar(fields map[string]interface{}, tx *sqlx.Tx)
 			!table.CanRefer(owner.UserReferenceId, owner.Groups, admin) || !row.CanRefer(owner.UserReferenceId, owner.Groups, admin) {
 			return nil, bookingHTTP(http.StatusForbidden, "required calendar reference denied")
 		}
-		if len(links) == 0 {
-			model := api2go.NewApi2GoModelWithData(bookableCollectionJoinTableName, nil, 0, nil, map[string]interface{}{"bookable_id": pageRef.String(), "collection_id": calendarRef.String()})
-			if _, err := a.cruds[bookableCollectionJoinTableName].createAfterAuthorizationWithTransaction(model, a.request(http.MethodPost, "/action/bookable/set_calendar", owner), tx); err != nil {
-				return nil, err
-			}
+		link := map[string]interface{}{relation.GetSubjectName(): pageRef.String(), relation.GetObjectName(): calendarRef.String()}
+		req := bookingRequest(ctx, http.MethodPost, route, owner)
+		if err := join.saveRelationshipLink(relation, pageID, calendarID, link, false, req, tx, join.createAfterAuthorizationWithTransaction); err != nil {
+			return nil, err
 		}
 	} else {
-		for _, link := range links {
-			if _, err := a.cruds[bookableCollectionJoinTableName].deleteAfterAuthorizationWithTransaction(bookingRef(link["reference_id"]), a.request(http.MethodDelete, "/action/bookable/set_calendar", owner), tx); err != nil {
-				return nil, err
-			}
+		links, err := relationshipLinks(relation, pageID, calendarID, tx)
+		if err != nil {
+			return nil, err
+		}
+		if err := join.deleteRelationshipLinks(links, bookingRequest(ctx, http.MethodDelete, route, owner), tx); err != nil {
+			return nil, err
 		}
 	}
 	return map[string]interface{}{"bookable_ref": pageRef.String(), "calendar_ref": calendarRef.String(), "enabled": enabled}, nil
 }
+
+var requiredBookingCalendars = jsonapi.Reference{Name: "collection_id", Type: "collection", Relationship: jsonapi.ToManyRelationship}
 
 type bookingCalendars struct {
 	destination map[string]interface{}
@@ -285,7 +283,7 @@ type bookingCalendars struct {
 	backend     *DaptinDAVBackend
 }
 
-func (a *bookableAction) calendars(page map[string]interface{}, owner *auth.SessionUser, tx *sqlx.Tx) (*bookingCalendars, error) {
+func (a *bookableAction) calendars(ctx context.Context, page map[string]interface{}, owner *auth.SessionUser, tx *sqlx.Tx) (*bookingCalendars, error) {
 	pageID, err := ResourceRowInt64(page["id"])
 	if err != nil {
 		return nil, err
@@ -298,7 +296,11 @@ func (a *bookableAction) calendars(page map[string]interface{}, owner *auth.Sess
 	if err != nil {
 		return nil, err
 	}
-	links, err := GetObjectByWhereClauseWithTransaction("bookable_bookable_id_has_collection_collection_id", tx, goqu.Ex{"bookable_id": pageID})
+	relation, forward, ok := a.cruds["bookable"].relationshipDefinition(requiredBookingCalendars)
+	if !ok || !forward {
+		return nil, errors.New("required booking calendar relationship is missing")
+	}
+	links, err := GetObjectByWhereClauseWithTransaction(relation.GetJoinTableName(), tx, goqu.Ex{relation.GetSubjectName(): pageID})
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +309,7 @@ func (a *bookableAction) calendars(page map[string]interface{}, owner *auth.Sess
 	}
 	refs := []daptinid.DaptinReferenceId{destinationRef}
 	for _, link := range links {
-		id, err := bookingLinkedID("collection", link["collection_id"], tx)
+		id, err := bookingLinkedID("collection", link[relation.GetObjectName()], tx)
 		if err != nil {
 			return nil, err
 		}
@@ -319,6 +321,7 @@ func (a *bookableAction) calendars(page map[string]interface{}, owner *auth.Sess
 	}
 	sort.Slice(refs, func(i, j int) bool { return refs[i].String() < refs[j].String() })
 	b := NewCalDAVBackend(a.cruds, owner, nil)
+	b.requestContext = ctx
 	rows := make(map[daptinid.DaptinReferenceId]map[string]interface{})
 	for _, ref := range refs {
 		if rows[ref] != nil {
@@ -338,10 +341,10 @@ func (a *bookableAction) calendars(page map[string]interface{}, owner *auth.Sess
 		}
 	}
 	collectionCRUD := a.cruds["collection"]
-	collectionTable := collectionCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "collection", tx)
+	collectionTable := collectionCRUD.GetTablePermission("collection", tx)
 	collectionAdmin := collectionCRUD.AdministratorGroupId
 	eventCRUD := a.cruds["calendar"]
-	eventTable := eventCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "calendar", tx)
+	eventTable := eventCRUD.GetTablePermission("calendar", tx)
 	eventAdmin := eventCRUD.AdministratorGroupId
 	user, groups := owner.UserReferenceId, owner.Groups
 	destinationGrant := GetObjectPermissionByReferenceIdWithTransaction("collection", destinationRef, tx)
@@ -353,7 +356,7 @@ func (a *bookableAction) calendars(page map[string]interface{}, owner *auth.Sess
 	sources := make([]map[string]interface{}, 0, len(links))
 	seen := map[daptinid.DaptinReferenceId]bool{}
 	for _, link := range links {
-		id, _ := bookingLinkedID("collection", link["collection_id"], tx)
+		id, _ := bookingLinkedID("collection", link[relation.GetObjectName()], tx)
 		ref, _ := GetIdToReferenceIdWithTransaction("collection", id, tx)
 		if seen[ref] {
 			continue
@@ -651,7 +654,7 @@ func bookingStoredTime(value interface{}) (time.Time, error) {
 	return time.Time{}, errors.New("invalid stored booking time")
 }
 
-func (a *bookableAction) bookingRows(page map[string]interface{}, tx *sqlx.Tx) ([]map[string]interface{}, error) {
+func (a *bookableAction) bookingRows(ctx context.Context, page map[string]interface{}, owner *auth.SessionUser, tx *sqlx.Tx) ([]map[string]interface{}, error) {
 	id, err := ResourceRowInt64(page["id"])
 	if err != nil {
 		return nil, err
@@ -664,17 +667,13 @@ func (a *bookableAction) bookingRows(page map[string]interface{}, tx *sqlx.Tx) (
 		return nil, bookingHTTP(http.StatusConflict, "bookable has too many bookings")
 	}
 	rows := make([]map[string]interface{}, 0, len(refs))
-	owner, err := a.owner(page, tx)
-	if err != nil {
-		return nil, err
-	}
 	for offset := 0; offset < len(refs); offset += 200 {
 		end := offset + 200
 		if end > len(refs) {
 			end = len(refs)
 		}
 		batch, err := a.cruds["booking"].readByReferenceIDsAfterAuthorizationWithTransaction(refs[offset:end], nil,
-			a.request(http.MethodGet, "/api/booking", owner), tx)
+			bookingRequest(ctx, http.MethodGet, "/api/booking", owner), tx)
 		if err != nil {
 			return nil, err
 		}
@@ -726,7 +725,7 @@ func (a *bookableAction) busy(page map[string]interface{}, calendars *bookingCal
 				return nil
 			}
 			rows, err := crud.readByReferenceIDsAfterAuthorizationWithTransaction(authorized, map[string]bool{"content": true},
-				a.request(http.MethodGet, "/api/calendar", calendars.owner), tx)
+				calendars.backend.request(http.MethodGet, "/api/calendar"), tx)
 			if err != nil {
 				return err
 			}
@@ -882,15 +881,11 @@ func (a *bookableAction) slots(fields map[string]interface{}, tx *sqlx.Tx) (map[
 	if err != nil {
 		return nil, err
 	}
-	active, ok := fields["sessionUser"].(*auth.SessionUser)
-	if !ok || active.UserReferenceId != owner.UserReferenceId {
-		return nil, bookingHTTP(http.StatusForbidden, "bookable owner context is required")
-	}
-	calendars, err := a.calendars(page, owner, tx)
+	calendars, err := a.calendars(bookingContext(fields), page, owner, tx)
 	if err != nil {
 		return nil, err
 	}
-	bookings, err := a.bookingRows(page, tx)
+	bookings, err := a.bookingRows(bookingContext(fields), page, owner, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -940,24 +935,16 @@ func (a *bookableAction) bookingResult(row, page map[string]interface{}) (map[st
 	return map[string]interface{}{"booking_ref": ref.String(), "bookable_ref": bookingRef(page["reference_id"]).String(), "time_zone": page["time_zone"], "state": row["state"], "start": start.Format(time.RFC3339), "end": end.Format(time.RFC3339), "token": token}, nil
 }
 
-func (a *bookableAction) request(method, route string, user *auth.SessionUser) api2go.Request {
-	httpRequest := (&http.Request{Method: method, URL: &url.URL{Path: route}}).WithContext(context.WithValue(context.Background(), "user", user))
-	return api2go.Request{PlainRequest: httpRequest}
+func bookingContext(fields map[string]interface{}) context.Context {
+	if req, ok := fields["httpRequest"].(*http.Request); ok && req != nil {
+		return req.Context()
+	}
+	return context.Background()
 }
 
-func (a *bookableAction) existingAttempt(hash string, tx *sqlx.Tx) (map[string]interface{}, error) {
-	refs, err := GetReferenceIdByWhereClauseWithTransaction("booking", tx, goqu.Ex{"attempt_hash": hash})
-	if err != nil {
-		return nil, err
-	}
-	if len(refs) == 0 {
-		return nil, nil
-	}
-	if len(refs) != 1 {
-		return nil, errors.New("booking attempt is not unique")
-	}
-	row, _, err := a.cruds["booking"].GetSingleRowByReferenceIdWithTransaction("booking", refs[0], nil, tx)
-	return row, err
+func bookingRequest(ctx context.Context, method, route string, user *auth.SessionUser) api2go.Request {
+	httpRequest := (&http.Request{Method: method, URL: &url.URL{Path: route}}).WithContext(context.WithValue(ctx, "user", user))
+	return api2go.Request{PlainRequest: httpRequest}
 }
 
 func (a *bookableAction) eventCalendar(page, collection map[string]interface{}, guestName, guestEmail string, start, end time.Time, uid string, tx *sqlx.Tx) (*ical.Calendar, string, error) {
@@ -1044,51 +1031,32 @@ func (a *bookableAction) destinationPath(collection map[string]interface{}, file
 
 func (a *bookableAction) reserve(fields map[string]interface{}, tx *sqlx.Tx) (map[string]interface{}, error) {
 	pageRef := bookingRef(fields["bookable_ref"])
-	page, err := a.loadReservePage(fields, tx)
+	page, err := a.loadPage(pageRef, true, false, tx)
 	if err != nil {
 		return nil, err
+	}
+	attempt, err := parseBookingAttempt(pageRef, fields)
+	if err != nil {
+		if !bookingBool(page["published"]) {
+			return nil, bookingHTTP(http.StatusNotFound, "bookable not found")
+		}
+		return nil, err
+	}
+	existing, rejected, err := bookingAttemptOutcome(page, attempt, true, tx)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return a.reservationResult(existing, page, false)
+	}
+	if rejected {
+		return nil, bookingHTTP(http.StatusConflict, "reservation attempt was rejected")
 	}
 	owner, err := a.owner(page, tx)
 	if err != nil {
 		return nil, err
 	}
-	active, ok := fields["sessionUser"].(*auth.SessionUser)
-	if !ok || active.UserReferenceId != owner.UserReferenceId {
-		return nil, bookingHTTP(http.StatusForbidden, "bookable owner context is required")
-	}
-	start, err := bookingTime(StringOrEmpty(fields["start"]))
-	if err != nil {
-		return nil, err
-	}
-	name := strings.TrimSpace(StringOrEmpty(fields["guest_name"]))
-	email := strings.ToLower(strings.TrimSpace(StringOrEmpty(fields["guest_email"])))
-	if len(name) == 0 || len(name) > 200 || len(email) > 200 {
-		return nil, bookingHTTP(http.StatusBadRequest, "invalid guest details")
-	}
-	address, err := mail.ParseAddress(email)
-	if err != nil || address.Address != email {
-		return nil, bookingHTTP(http.StatusBadRequest, "invalid guest email")
-	}
-	key, err := uuid.Parse(StringOrEmpty(fields["attempt_key"]))
-	if err != nil || key.Version() != 4 {
-		return nil, bookingHTTP(http.StatusBadRequest, "attempt_key must be a UUIDv4")
-	}
-	attemptHash := bookingHash(pageRef.String(), key.String())
-	answers, _, err := canonicalBookingAnswers(fields["answers"])
-	if err != nil {
-		return nil, err
-	}
-	requestHash := bookingHash(pageRef.String(), start.Format(time.RFC3339Nano), name, email, answers)
-	existing, err := a.existingAttempt(attemptHash, tx)
-	if err != nil {
-		return nil, err
-	}
-	if existing != nil {
-		if StringOrEmpty(existing["request_hash"]) != requestHash {
-			return nil, bookingHTTP(http.StatusConflict, "attempt key was used for another request")
-		}
-		return a.bookingResult(existing, page)
-	}
+	start := attempt.start
 	p, err := parseBookingPolicy(page)
 	if err != nil {
 		return nil, err
@@ -1096,11 +1064,11 @@ func (a *bookableAction) reserve(fields map[string]interface{}, tx *sqlx.Tx) (ma
 	if _, err = bookingAnswers(page, fields["answers"]); err != nil {
 		return nil, err
 	}
-	calendars, err := a.calendars(page, owner, tx)
+	calendars, err := a.calendars(bookingContext(fields), page, owner, tx)
 	if err != nil {
 		return nil, err
 	}
-	bookings, err := a.bookingRows(page, tx)
+	bookings, err := a.bookingRows(bookingContext(fields), page, owner, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -1121,7 +1089,7 @@ func (a *bookableAction) reserve(fields map[string]interface{}, tx *sqlx.Tx) (ma
 	}
 	end := start.Add(time.Duration(p.duration) * time.Minute)
 	uid := uuid.NewString()
-	event, organizer, err := a.eventCalendar(page, calendars.destination, name, email, start, end, uid, tx)
+	event, organizer, err := a.eventCalendar(page, calendars.destination, attempt.name, attempt.email, start, end, uid, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -1152,10 +1120,10 @@ func (a *bookableAction) reserve(fields map[string]interface{}, tx *sqlx.Tx) (ma
 	}
 	model := api2go.NewApi2GoModelWithData("booking", nil, int64(a.cruds["booking"].TableInfo().DefaultPermission), nil, map[string]interface{}{
 		"bookable_id": pageRef.String(), "calendar_id": eventRef.String(), "starts_at": start, "ends_at": end,
-		"state": "confirmed", "guest_name": name, "guest_email": email,
-		"attempt_hash": attemptHash, "request_hash": requestHash, "answers": answers,
+		"state": "confirmed", "guest_name": attempt.name, "guest_email": attempt.email,
+		"attempt_hash": attempt.hash, "request_hash": attempt.requestHash, "answers": attempt.answers,
 	})
-	created, err := a.cruds["booking"].CreateWithTransaction(model, a.request(http.MethodPost, "/action/bookable/reserve", owner), tx)
+	created, err := a.cruds["booking"].CreateWithTransaction(model, bookingRequest(bookingContext(fields), http.MethodPost, "/action/bookable/reserve", owner), tx)
 	if err != nil {
 		return nil, err
 	}
@@ -1168,7 +1136,15 @@ func (a *bookableAction) reserve(fields map[string]interface{}, tx *sqlx.Tx) (ma
 	if err != nil {
 		return nil, err
 	}
-	return a.bookingResult(row, page)
+	return a.reservationResult(row, page, true)
+}
+
+func (a *bookableAction) reservationResult(row, page map[string]interface{}, created bool) (map[string]interface{}, error) {
+	result, err := a.bookingResult(row, page)
+	if err == nil {
+		result["created"] = created
+	}
+	return result, err
 }
 
 func (a *bookableAction) authorizedBooking(fields map[string]interface{}, lock bool, tx *sqlx.Tx) (map[string]interface{}, map[string]interface{}, *auth.SessionUser, error) {
@@ -1219,14 +1195,6 @@ func (a *bookableAction) authorizedBooking(fields map[string]interface{}, lock b
 		return nil, nil, nil, bookingHTTP(http.StatusForbidden, "booking access denied")
 	}
 	return row, page, owner, nil
-}
-
-func (a *bookableAction) resolveBooking(fields map[string]interface{}, tx *sqlx.Tx) (map[string]interface{}, error) {
-	_, _, owner, err := a.authorizedBooking(fields, true, tx)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"owner_ref": owner.UserReferenceId.String()}, nil
 }
 
 func (a *bookableAction) delivery(row map[string]interface{}, tx *sqlx.Tx) (map[string]int, error) {
@@ -1291,10 +1259,6 @@ func (a *bookableAction) manage(fields map[string]interface{}, tx *sqlx.Tx) (map
 		result["mail_configured"] = bookingRef(collection["scheduling_mail_account_id"]) != daptinid.NullReferenceId
 		return result, nil
 	}
-	active, ok := fields["sessionUser"].(*auth.SessionUser)
-	if !ok || active.UserReferenceId != owner.UserReferenceId {
-		return nil, bookingHTTP(http.StatusForbidden, "bookable owner context is required")
-	}
 	if StringOrEmpty(row["state"]) != "confirmed" {
 		if a.name == "cancel" {
 			return a.bookingResult(row, page)
@@ -1323,9 +1287,10 @@ func (a *bookableAction) manage(fields map[string]interface{}, tx *sqlx.Tx) (map
 		return nil, err
 	}
 	backend := NewCalDAVBackend(a.cruds, owner, nil)
+	backend.requestContext = bookingContext(fields)
 	var calendars *bookingCalendars
 	if a.name == "reschedule" {
-		calendars, err = a.calendars(page, owner, tx)
+		calendars, err = a.calendars(bookingContext(fields), page, owner, tx)
 		if err != nil {
 			return nil, err
 		}
@@ -1372,7 +1337,7 @@ func (a *bookableAction) manage(fields map[string]interface{}, tx *sqlx.Tx) (map
 		if oldStart.Equal(start) {
 			return a.bookingResult(row, page)
 		}
-		bookings, err := a.bookingRows(page, tx)
+		bookings, err := a.bookingRows(bookingContext(fields), page, owner, tx)
 		if err != nil {
 			return nil, err
 		}
@@ -1436,10 +1401,10 @@ func (a *bookableAction) manage(fields map[string]interface{}, tx *sqlx.Tx) (map
 	bookingRefID := bookingRef(row["reference_id"])
 	model := api2go.NewApi2GoModelWithData("booking", nil, 0, nil, row)
 	model.SetAttributes(attrs)
-	if _, err := a.cruds["booking"].UpdateWithTransaction(model, a.request(http.MethodPatch, "/action/bookable/"+a.name, owner), tx); err != nil {
+	if _, err := a.cruds["booking"].UpdateWithTransaction(model, bookingRequest(bookingContext(fields), http.MethodPatch, "/action/bookable/"+a.name, owner), tx); err != nil {
 		return nil, err
 	}
-	verified, err := a.cruds["booking"].FindOneWithTransaction(bookingRefID, a.request(http.MethodGet, "/api/booking/"+bookingRefID.String(), owner), tx)
+	verified, err := a.cruds["booking"].FindOneWithTransaction(bookingRefID, bookingRequest(WithMeteringInternal(bookingContext(fields)), http.MethodGet, "/api/booking/"+bookingRefID.String(), owner), tx)
 	if err != nil {
 		return nil, err
 	}

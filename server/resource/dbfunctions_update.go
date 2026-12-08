@@ -15,6 +15,7 @@ import (
 	"github.com/alexeyco/simpletable"
 	"github.com/artpar/api2go/v2"
 	"github.com/artpar/xlsx/v2"
+	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/auth"
 	"github.com/daptin/daptin/server/fsm"
 	daptinid "github.com/daptin/daptin/server/id"
@@ -819,19 +820,39 @@ func syncDefaultUsergroupRelationsForObject(entityName string, objectRow map[str
 	return nil
 }
 
-func invalidateSchemaManagedActionCaches(actionOnType string, actionName string, actionRow map[string]interface{}) {
-	InvalidateActionCache(actionOnType, actionName)
-	if actionRow == nil {
-		return
+// RecoverStartupActions keeps committed definitions and restores the built-ins
+// needed for API repair when their definitions were not supplied explicitly.
+func RecoverStartupActions(explicitActions map[[2]string]struct{}, tx *sqlx.Tx) (committed, recovered []actionresponse.Action, err error) {
+	committed, err = getActions(tx)
+	if err != nil {
+		return committed, nil, err
 	}
-
-	if objectId, err := ResourceRowInt64(actionRow["id"]); err == nil {
-		InvalidateObjectGroupsCache("action", objectId)
+	present := make(map[[2]string]bool, len(committed))
+	for _, action := range committed {
+		present[[2]string{action.OnType, action.Name}] = true
 	}
-	if referenceId, ok := actionRow["reference_id"]; ok {
-		actionRefId := daptinid.InterfaceToDIR(referenceId)
-		InvalidateObjectPermissionCache("action", actionRefId)
+	repairActions := map[[2]string]bool{
+		{USER_ACCOUNT_TABLE_NAME, "signup"}:  true,
+		{USER_ACCOUNT_TABLE_NAME, "signin"}:  true,
+		{"world", "become_an_administrator"}: true,
+		{"world", "upload_system_schema"}:    true,
+		{"world", "restart_daptin"}:          true,
 	}
+	var missing []actionresponse.Action
+	for _, action := range SystemActions {
+		key := [2]string{action.OnType, action.Name}
+		if _, overridden := explicitActions[key]; repairActions[key] && !present[key] && !overridden {
+			missing = append(missing, action)
+		}
+	}
+	if len(missing) == 0 {
+		return committed, committed, nil
+	}
+	if err := UpdateActionTable(&CmsConfig{Actions: missing}, tx); err != nil {
+		return committed, nil, err
+	}
+	recovered, err = getActions(tx)
+	return committed, recovered, err
 }
 
 func UpdateActionTable(initConfig *CmsConfig, transaction *sqlx.Tx) error {
@@ -916,7 +937,6 @@ func UpdateActionTable(initConfig *CmsConfig, transaction *sqlx.Tx) error {
 			if err != nil {
 				return err
 			}
-			invalidateSchemaManagedActionCaches(action.OnType, action.Name, existingAction)
 		} else {
 			log.Printf("[649] Adding new action [%50v][%50v]", action.OnType, action.Name)
 
@@ -963,7 +983,6 @@ func UpdateActionTable(initConfig *CmsConfig, transaction *sqlx.Tx) error {
 			if err != nil {
 				return err
 			}
-			invalidateSchemaManagedActionCaches(action.OnType, action.Name, createdAction)
 		}
 	}
 	return nil

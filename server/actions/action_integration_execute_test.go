@@ -30,11 +30,11 @@ import (
 
 func TestIntegrationMultipartBodyUsesDaptinFileObject(t *testing.T) {
 	media := &openapi3.MediaType{Schema: &openapi3.SchemaRef{Value: &openapi3.Schema{
-		Type:     "object",
+		Type:     &openapi3.Types{"object"},
 		Required: []string{"attributes", "file"},
 		Properties: map[string]*openapi3.SchemaRef{
-			"attributes": {Value: &openapi3.Schema{Type: "object"}},
-			"file":       {Value: &openapi3.Schema{Type: "string", Format: "binary"}},
+			"attributes": {Value: &openapi3.Schema{Type: &openapi3.Types{"object"}}},
+			"file":       {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}},
 		},
 	}}}
 	want := []byte("binary payload")
@@ -321,11 +321,11 @@ func TestCreateIntegrationRequestBodyHandlesAllOfMerge(t *testing.T) {
 
 func asanaTaskRequestSchema() *openapi3.Schema {
 	return &openapi3.Schema{
-		Type: "object",
+		Type: &openapi3.Types{"object"},
 		Properties: map[string]*openapi3.SchemaRef{
 			"data": {
 				Value: &openapi3.Schema{
-					Type: "object",
+					Type: &openapi3.Types{"object"},
 				},
 			},
 		},
@@ -404,9 +404,9 @@ func TestGraphQLIntegrationExecutionPostsToUpstreamPath(t *testing.T) {
 	operation := linearListIssuesOperation()
 	router := &openapi3.T{
 		Servers: openapi3.Servers{&openapi3.Server{URL: upstream.URL}},
-		Paths: openapi3.Paths{
-			"/issues/list": &openapi3.PathItem{Post: operation},
-		},
+		Paths: openapi3.NewPaths(
+			openapi3.WithPath("/issues/list", &openapi3.PathItem{Post: operation}),
+		),
 	}
 	addIntegrationTestBearerSecurity(router)
 	performer := &integrationActionPerformer{
@@ -607,13 +607,13 @@ func TestRESTIntegrationExecutionStillUsesOperationMethodPathAndQuery(t *testing
 			&openapi3.ParameterRef{Value: &openapi3.Parameter{Name: "task_gid", In: "path", Required: true, Schema: openapi3.NewStringSchema().NewRef()}},
 			&openapi3.ParameterRef{Value: &openapi3.Parameter{Name: "opt_fields", In: "query", Schema: openapi3.NewStringSchema().NewRef()}},
 		},
-		Responses: openapi3.Responses{"200": &openapi3.ResponseRef{Value: &openapi3.Response{Description: stringPointer("OK")}}},
+		Responses: openapi3.NewResponses(openapi3.WithStatus(200, &openapi3.ResponseRef{Value: &openapi3.Response{Description: stringPointer("OK")}})),
 	}
 	router := &openapi3.T{
 		Servers: openapi3.Servers{&openapi3.Server{URL: upstream.URL}},
-		Paths: openapi3.Paths{
-			"/tasks/{task_gid}": &openapi3.PathItem{Get: operation},
-		},
+		Paths: openapi3.NewPaths(
+			openapi3.WithPath("/tasks/{task_gid}", &openapi3.PathItem{Get: operation}),
+		),
 	}
 	addIntegrationTestBearerSecurity(router)
 	performer := &integrationActionPerformer{
@@ -691,11 +691,11 @@ func TestIntegrationOperationSecurityEmptyOverrideAndOptionalAnonymous(t *testin
 				Parameters: openapi3.Parameters{{Value: &openapi3.Parameter{
 					Name: "Authorization", In: "header", Schema: openapi3.NewStringSchema().NewRef(),
 				}}},
-				Responses: openapi3.Responses{"200": {Value: &openapi3.Response{Description: stringPointer("OK")}}},
+				Responses: openapi3.NewResponses(openapi3.WithStatus(200, &openapi3.ResponseRef{Value: &openapi3.Response{Description: stringPointer("OK")}})),
 			}
 			router := &openapi3.T{
 				Servers: openapi3.Servers{{URL: upstream.URL}},
-				Paths:   openapi3.Paths{"/public": {Get: operation}},
+				Paths:   openapi3.NewPaths(openapi3.WithPath("/public", &openapi3.PathItem{Get: operation})),
 			}
 			addIntegrationTestBearerSecurity(router)
 			performer := &integrationActionPerformer{
@@ -753,17 +753,17 @@ func TestIntegrationOperationSecurityRequiresEveryScheme(t *testing.T) {
 	}
 	operation := &openapi3.Operation{
 		OperationID: "compound",
-		Responses:   openapi3.Responses{"200": {Value: &openapi3.Response{Description: stringPointer("OK")}}},
+		Responses:   openapi3.NewResponses(openapi3.WithStatus(200, &openapi3.ResponseRef{Value: &openapi3.Response{Description: stringPointer("OK")}})),
 	}
 	router := &openapi3.T{
 		Servers:  openapi3.Servers{{URL: upstream.URL}},
 		Security: openapi3.SecurityRequirements{{"oauth": {}}, {"first": {}, "second": {}}},
-		Components: openapi3.Components{SecuritySchemes: openapi3.SecuritySchemes{
+		Components: &openapi3.Components{SecuritySchemes: openapi3.SecuritySchemes{
 			"first":  {Value: &openapi3.SecurityScheme{Type: "apiKey", In: "header", Name: "X-First"}},
 			"second": {Value: &openapi3.SecurityScheme{Type: "apiKey", In: "query", Name: "second_key"}},
 			"oauth":  {Value: &openapi3.SecurityScheme{Type: "oauth2"}},
 		}},
-		Paths: openapi3.Paths{"/compound": {Get: operation}},
+		Paths: openapi3.NewPaths(openapi3.WithPath("/compound", &openapi3.PathItem{Get: operation})),
 	}
 	performer := &integrationActionPerformer{
 		cruds: map[string]*resource.DbResource{"credential": {
@@ -962,9 +962,9 @@ func linearListIssuesOperation() *openapi3.Operation {
 				},
 			},
 		}},
-		Responses: openapi3.Responses{
-			"200": &openapi3.ResponseRef{Value: &openapi3.Response{Description: stringPointer("OK")}},
-		},
+		Responses: openapi3.NewResponses(
+			openapi3.WithStatus(200, &openapi3.ResponseRef{Value: &openapi3.Response{Description: stringPointer("OK")}}),
+		),
 	}
 	operation.Extensions = map[string]interface{}{
 		"x-daptin-upstream-path":          "/graphql",
@@ -984,7 +984,7 @@ func websocketSearchOperation() *openapi3.Operation {
 				},
 			},
 		}},
-		Responses: openapi3.Responses{"200": &openapi3.ResponseRef{Value: &openapi3.Response{Description: stringPointer("OK")}}},
+		Responses: openapi3.NewResponses(openapi3.WithStatus(200, &openapi3.ResponseRef{Value: &openapi3.Response{Description: stringPointer("OK")}})),
 	}
 	operation.Extensions = map[string]interface{}{
 		"x-daptin-transport":     "websocket",
@@ -1003,7 +1003,7 @@ func grpcSearchOperation() *openapi3.Operation {
 				},
 			},
 		}},
-		Responses: openapi3.Responses{"200": &openapi3.ResponseRef{Value: &openapi3.Response{Description: stringPointer("OK")}}},
+		Responses: openapi3.NewResponses(openapi3.WithStatus(200, &openapi3.ResponseRef{Value: &openapi3.Response{Description: stringPointer("OK")}})),
 	}
 	operation.Extensions = map[string]interface{}{
 		"x-daptin-transport":    "grpc",
@@ -1016,9 +1016,9 @@ func grpcSearchOperation() *openapi3.Operation {
 func integrationTestPerformer(baseURL string, operation *openapi3.Operation, operationID string, path string, authSpec string, secret string, adminGroupRef daptinid.DaptinReferenceId) *integrationActionPerformer {
 	router := &openapi3.T{
 		Servers: openapi3.Servers{&openapi3.Server{URL: baseURL}},
-		Paths: openapi3.Paths{
-			path: &openapi3.PathItem{Post: operation},
-		},
+		Paths: openapi3.NewPaths(
+			openapi3.WithPath(path, &openapi3.PathItem{Post: operation}),
+		),
 	}
 	addIntegrationTestBearerSecurity(router)
 	return &integrationActionPerformer{
@@ -1046,9 +1046,9 @@ func integrationTestPerformer(baseURL string, operation *openapi3.Operation, ope
 
 func addIntegrationTestBearerSecurity(router *openapi3.T) {
 	router.Security = openapi3.SecurityRequirements{{"bearerAuth": {}}}
-	router.Components.SecuritySchemes = openapi3.SecuritySchemes{
+	router.Components = &openapi3.Components{SecuritySchemes: openapi3.SecuritySchemes{
 		"bearerAuth": {Value: &openapi3.SecurityScheme{Type: "http", Scheme: "bearer"}},
-	}
+	}}
 }
 
 type searchServiceServer struct {

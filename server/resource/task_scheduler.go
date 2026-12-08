@@ -107,7 +107,9 @@ func (ati *ActiveTaskInstance) Run() {
 }
 
 func (ati *ActiveTaskInstance) execute() error {
-	transaction, err := ati.DbResource.Connection().Beginx()
+	ur, _ := url.Parse("/action/" + ati.ActionRequest.Type)
+	req := api2go.Request{PlainRequest: &http.Request{Method: "EXECUTE", URL: ur}}
+	transaction, err := ati.DbResource.BeginResourceMutation(&req)
 	if err != nil {
 		return fmt.Errorf("begin scheduled task transaction: %w", err)
 	}
@@ -117,17 +119,7 @@ func (ati *ActiveTaskInstance) execute() error {
 	if err != nil {
 		return fmt.Errorf("resolve scheduled task user: %w", err)
 	}
-
-	ur, _ := url.Parse("/action/" + ati.ActionRequest.Type)
-	pr1 := http.Request{
-		Method: "EXECUTE",
-		URL:    ur,
-	}
-
-	pr := pr1.WithContext(context.WithValue(context.Background(), "user", sessionUser))
-	req := api2go.Request{
-		PlainRequest: pr,
-	}
+	req.PlainRequest = req.PlainRequest.WithContext(context.WithValue(req.PlainRequest.Context(), "user", sessionUser))
 	res, err := ati.DbResource.Cruds[ati.ActionRequest.Type].HandleActionRequest(ati.ActionRequest, req, transaction)
 
 	if err != nil {

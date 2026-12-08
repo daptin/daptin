@@ -70,14 +70,14 @@ func TestRelationshipQueryPermissionRealE2E(t *testing.T) {
 				})
 			}
 
-			// Genuine relationship PATCH and DELETE routes must still change links.
+			// Genuine relationship POST and DELETE routes must still change links.
 			group := accessGroupsE2ECreateUsergroup(t, fixture.Client, fixture.URL, admin, table+"-group")
 			linkage := map[string]interface{}{"data": []map[string]interface{}{{"type": "usergroup", "id": group}}}
 			relationshipURL := endpoint + "/relationships/usergroup_id?x=/relationships/"
 			// DefaultGroups preserves the users grant on this resource.
 			defaultLinks := accessGroupsE2EDataArray(t, accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodGet,
 				endpoint+"/relationships/usergroup_id", admin, nil, http.StatusOK))
-			for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+			for _, method := range []string{http.MethodPost, http.MethodDelete} {
 				accessGroupsE2ERequestJSON(t, fixture.Client, method, relationshipURL, admin, linkage, http.StatusNoContent)
 				linked := accessGroupsE2EDataArray(t, accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodGet,
 					endpoint+"/relationships/usergroup_id", admin, nil, http.StatusOK))

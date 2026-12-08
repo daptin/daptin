@@ -325,8 +325,11 @@ System topics:
 - Cannot be created or destroyed via WebSocket
 - Permissions come from the table-level permission in the database
 - Events are filtered per-row: users only receive events for records they can read
-- Database create and update events use the record's current read permission;
-  delete events use the permission captured before deletion. Invalid database
+- For each database event, Daptin loads the subscriber's current group
+  memberships and checks table Peek and record Read. Create and update use
+  the current record permission. Delete uses the permission captured before
+  deletion. Membership changes apply to subsequent database events on an
+  open connection. Invalid database
   events are discarded. Database event payloads follow public resource column
   visibility: excluded columns, stored password values, internal numeric IDs,
   and internal authorization metadata are not exposed.

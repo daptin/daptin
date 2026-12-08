@@ -36,6 +36,7 @@ type DbResource struct {
 	db                   sqlx.Ext
 	connection           database.DatabaseConnection
 	tableInfo            *table_info.TableInfo
+	worldReferenceID     daptinid.DaptinReferenceId
 	Cruds                map[string]*DbResource
 	ms                   *MiddlewareSet
 	ActionHandlerMap     map[string]actionresponse.ActionPerformerInterface
@@ -465,24 +466,19 @@ func IsAdminWithTransaction(userReferenceId *auth.SessionUser, transaction *sqlx
 		}
 	}
 
+	// Only cache denials. A cached administrator grant can outlive a
+	// committed membership removal, including on a different server.
 	if OlricCache != nil {
-		//fmt.Println("IsAdminWithTransaction [" + key + "]")
-		value, err := OlricCache.Get(context.Background(), key)
-		if err == nil && value != nil {
-			if val, err := value.Bool(); val && err == nil {
-				return true
-			} else {
+		if value, err := OlricCache.Get(context.Background(), key); err == nil && value != nil {
+			if allowed, err := value.Bool(); err == nil && !allowed {
 				return false
 			}
 		}
 	}
+
 	admins := GetAdminReferenceIdWithTransaction(transaction)
 	_, ok := admins[userUUid]
 	if ok {
-		if OlricCache != nil {
-			OlricCache.Put(context.Background(), key, true, olric.EX(2*time.Minute), olric.NX())
-			//CheckErr(err, "[320] Failed to set admin id value in olric cache")
-		}
 		return true
 	}
 	if OlricCache != nil {
@@ -1287,4 +1283,12 @@ func (dbResource *DbResource) BeginTransaction(ctx context.Context) (*sqlx.Tx, e
 		return nil, errors.New("database requires context-aware transactions")
 	}
 	return starter.BeginTxx(ctx, nil)
+}
+
+// BeginResourceMutation associates database event publication with the
+// commit of the transaction that owns this request.
+func (dbResource *DbResource) BeginResourceMutation(req *api2go.Request) (*sqlx.Tx, error) {
+	ctx := database.WithCommitCallbacks(req.PlainRequest.Context())
+	req.PlainRequest = req.PlainRequest.WithContext(ctx)
+	return dbResource.BeginTransaction(ctx)
 }

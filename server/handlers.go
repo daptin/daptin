@@ -22,7 +22,7 @@ import (
 
 func canExecuteStateMachine(cruds map[string]*resource.DbResource, smd map[string]interface{}, user *auth.SessionUser, transaction *sqlx.Tx) bool {
 	adminGroupID := cruds["usergroup"].AdministratorGroupId
-	tablePermission := cruds["smd"].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", "smd", transaction)
+	tablePermission := cruds["smd"].GetTablePermission("smd", transaction)
 	if !tablePermission.CanExecute(user.UserReferenceId, user.Groups, adminGroupID) {
 		return false
 	}

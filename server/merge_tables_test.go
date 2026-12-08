@@ -8,8 +8,70 @@ import (
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/auth"
 	"github.com/daptin/daptin/server/columns"
+	"github.com/daptin/daptin/server/resource"
 	"github.com/daptin/daptin/server/table_info"
 )
+
+func TestLoadConfigFilesResolvesActionOverrides(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DAPTIN_SCHEMA_FOLDER", dir)
+	for filename, contents := range map[string]string{
+		"schema_10.yaml": `Actions:
+  - Name: reserve
+    OnType: bookable
+    Label: First definition
+    Permission: 0
+    AccessGroups:
+      - {Name: users, Permission: 1}
+      - {Name: administrators, Permission: 2}
+  - Name: reserve
+    OnType: document
+    Label: Separate entity
+  - Name: upload_system_schema
+    OnType: world
+    Label: Preserve builtin authorization
+`,
+		"schema_20.json": `{"Actions":[{"Name":"reserve","OnType":"bookable","Label":"Winning definition","AccessGroups":[{"Name":"users","Permission":4}],"OutFields":[{"Type":"client.notify","Method":"ACTIONRESPONSE"}]}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, filename), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	config, errs := LoadConfigFiles()
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	var bookingCount, documentCount, adminCount int
+	for _, action := range config.Actions {
+		switch {
+		case action.Name == "reserve" && action.OnType == "bookable":
+			bookingCount++
+			if action.Label != "Winning definition" || len(action.InFields) != 0 || len(action.OutFields) != 1 || action.OutFields[0].Type != "client.notify" {
+				t.Fatalf("wrong effective action: %+v", action)
+			}
+			if action.Permission == nil || *action.Permission != 0 {
+				t.Fatalf("earlier explicit zero permission was lost: %+v", action)
+			}
+			if len(action.AccessGroups) != 2 || action.AccessGroups[0].Name != "users" || *action.AccessGroups[0].Permission != 4 ||
+				action.AccessGroups[1].Name != "administrators" || *action.AccessGroups[1].Permission != 2 {
+				t.Fatalf("wrong effective group bindings: %+v", action.AccessGroups)
+			}
+		case action.Name == "reserve" && action.OnType == "document":
+			documentCount++
+		case action.Name == "upload_system_schema" && action.OnType == "world":
+			adminCount++
+			for _, builtin := range resource.SystemActions {
+				if builtin.Name == action.Name && builtin.OnType == action.OnType && (action.Permission != builtin.Permission || len(action.AccessGroups) != len(builtin.AccessGroups)) {
+					t.Fatalf("built-in authorization was lost: %+v", action)
+				}
+			}
+		}
+	}
+	if bookingCount != 1 || documentCount != 1 || adminCount != 1 {
+		t.Fatalf("effective action counts: booking=%d document=%d admin=%d", bookingCount, documentCount, adminCount)
+	}
+}
 
 func TestLoadConfigFilesTracksExplicitTableFields(t *testing.T) {
 	tempDir := t.TempDir()

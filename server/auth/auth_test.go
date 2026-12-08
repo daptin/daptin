@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/mattn/go-sqlite3"
+	"golang.org/x/crypto/bcrypt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -249,7 +250,7 @@ func TestAuthCheckMiddlewareJWTAuthVersionLifecycle(t *testing.T) {
 	groupRef := uuid.New()
 	relationRef := uuid.New()
 	setupStatements := []string{
-		`create table user_account (id integer primary key, email text, name text, reference_id blob, auth_version integer not null default 1)`,
+		`create table user_account (id integer primary key, email text, name text, password text, reference_id blob, auth_version integer not null default 1)`,
 		`create table usergroup (id integer primary key, name text, reference_id blob)`,
 		`create table user_account_user_account_id_has_usergroup_usergroup_id (
 			id integer primary key,
@@ -279,27 +280,24 @@ func TestAuthCheckMiddlewareJWTAuthVersionLifecycle(t *testing.T) {
 	}
 
 	oldJWTMiddleware := jwtMiddleware
-	oldAuthCache := olricCache
 	oldTokenCache := jwtmiddleware.TokenCache
 	defer func() {
 		jwtMiddleware = oldJWTMiddleware
-		olricCache = oldAuthCache
 		jwtmiddleware.TokenCache = oldTokenCache
 	}()
-	olricCache = nil
 	jwtmiddleware.TokenCache = nil
 
 	secret := []byte("jwt-secret")
 	issuer := "issuer"
 	_, olricClient := startTestOlric(t)
 	InitJwtMiddleware(secret, issuer, olricClient)
-	authMiddleware := &AuthMiddleware{db: db, olricDb: olricClient}
+	authMiddleware := NewAuthMiddlewareBuilder(db)
 
-	newRequest := func(authVersion interface{}) *http.Request {
+	newRequest := func(authVersion interface{}, subject string) *http.Request {
 		claims := jwt.MapClaims{
 			"email": "user@example.com",
 			"name":  "Test User",
-			"sub":   userRef.String(),
+			"sub":   subject,
 			"nbf":   time.Now().Add(-time.Minute).Unix(),
 			"exp":   time.Now().Add(time.Hour).Unix(),
 			"iss":   issuer,
@@ -320,17 +318,16 @@ func TestAuthCheckMiddlewareJWTAuthVersionLifecycle(t *testing.T) {
 
 	assertRejected := func(version interface{}) {
 		t.Helper()
-		ok, abort, req := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(version), httptest.NewRecorder(), false)
+		ok, abort, req := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(version, userRef.String()), httptest.NewRecorder(), false)
 		if ok || abort || req == nil || req.Context().Value("user") != nil {
 			t.Fatalf("expected rejection without a session, got ok=%v abort=%v request=%v", ok, abort, req)
 		}
 	}
 	t.Run("missing account is rejected without provisioning", func(t *testing.T) {
-		InvalidateAuthCacheForEmail("user@example.com")
 		if _, err := db.Exec(`delete from user_account where id = 1`); err != nil {
 			t.Fatal(err)
 		}
-		assertRejected(float64(1))
+		assertRejected(float64(2))
 		for table, want := range map[string]int{"user_account": 0, "usergroup": 1, "user_account_user_account_id_has_usergroup_usergroup_id": 1} {
 			var count int
 			if err := db.QueryRow("select count(*) from " + table).Scan(&count); err != nil || count != want {
@@ -343,7 +340,6 @@ func TestAuthCheckMiddlewareJWTAuthVersionLifecycle(t *testing.T) {
 	})
 	t.Run("invalid stored reference is rejected", func(t *testing.T) {
 		for _, reference := range [][]byte{nil, {1}, make([]byte, 16)} {
-			InvalidateAuthCacheForEmail("user@example.com")
 			if _, err := db.Exec(`update user_account set reference_id = ? where id = 1`, reference); err != nil {
 				t.Fatal(err)
 			}
@@ -354,7 +350,6 @@ func TestAuthCheckMiddlewareJWTAuthVersionLifecycle(t *testing.T) {
 		}
 	})
 	t.Run("scan failure is rejected", func(t *testing.T) {
-		InvalidateAuthCacheForEmail("user@example.com")
 		if _, err := db.Exec(`update user_account set auth_version = 'invalid' where id = 1`); err != nil {
 			t.Fatal(err)
 		}
@@ -365,7 +360,7 @@ func TestAuthCheckMiddlewareJWTAuthVersionLifecycle(t *testing.T) {
 	})
 
 	t.Run("matching token continues and attaches session user", func(t *testing.T) {
-		ok, abort, req := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(float64(2)), httptest.NewRecorder(), false)
+		ok, abort, req := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(float64(2), userRef.String()), httptest.NewRecorder(), false)
 		if !ok || abort {
 			t.Fatalf("expected matching token to continue, got ok=%v abort=%v", ok, abort)
 		}
@@ -381,46 +376,83 @@ func TestAuthCheckMiddlewareJWTAuthVersionLifecycle(t *testing.T) {
 		}
 	})
 
-	if err := db.Close(); err != nil {
-		t.Fatalf("close sqlite before cache-hit checks: %v", err)
-	}
-
-	t.Run("matching cached token continues without database lookup", func(t *testing.T) {
-		ok, abort, req := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(float64(2)), httptest.NewRecorder(), false)
+	t.Run("session uses the current group memberships", func(t *testing.T) {
+		if _, err := db.Exec(`delete from user_account_user_account_id_has_usergroup_usergroup_id where id = 1`); err != nil {
+			t.Fatal(err)
+		}
+		ok, abort, req := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(float64(2), userRef.String()), httptest.NewRecorder(), false)
 		if !ok || abort {
-			t.Fatalf("expected cached matching token to continue, got ok=%v abort=%v", ok, abort)
+			t.Fatalf("expected matching token to continue, got ok=%v abort=%v", ok, abort)
 		}
-		sessionUser, ok := req.Context().Value("user").(*SessionUser)
-		if !ok || sessionUser == nil {
-			t.Fatal("expected cached session user in request context")
-		}
-		if sessionUser.AuthVersion != 2 {
-			t.Fatalf("expected cached session auth version 2, got %d", sessionUser.AuthVersion)
+		user, ok := req.Context().Value("user").(*SessionUser)
+		if !ok || user.AuthVersion != 2 || len(user.Groups) != 0 {
+			t.Fatalf("expected valid identity with no memberships, got %+v", user)
 		}
 	})
 
 	t.Run("stale token is unauthorized", func(t *testing.T) {
-		ok, abort, _ := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(float64(1)), httptest.NewRecorder(), false)
+		ok, abort, _ := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(float64(1), userRef.String()), httptest.NewRecorder(), false)
 		if ok || abort {
 			t.Fatalf("expected stale token to stop without abort, got ok=%v abort=%v", ok, abort)
 		}
 	})
 
 	t.Run("legacy token without auth_version is unauthorized", func(t *testing.T) {
-		ok, abort, _ := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(nil), httptest.NewRecorder(), false)
+		ok, abort, _ := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(nil, userRef.String()), httptest.NewRecorder(), false)
 		if ok || abort {
 			t.Fatalf("expected legacy token to stop without abort, got ok=%v abort=%v", ok, abort)
 		}
 	})
-	t.Run("empty cached identity is rejected", func(t *testing.T) {
-		if err := olricCache.Put(context.Background(), "user@example.com", SessionUser{AuthVersion: 1}); err != nil {
+	t.Run("the token requires a valid persisted subject", func(t *testing.T) {
+		for _, subject := range []string{"", "invalid", uuid.Nil.String(), uuid.NewString()} {
+			ok, abort, req := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(float64(2), subject), httptest.NewRecorder(), false)
+			if ok || abort || req.Context().Value("user") != nil {
+				t.Fatalf("accepted invalid session subject %q", subject)
+			}
+		}
+	})
+
+	t.Run("email edits preserve the original account identity", func(t *testing.T) {
+		if _, err := db.Exec(`update user_account set email = 'updated@example.com' where id = 1`); err != nil {
 			t.Fatal(err)
 		}
-		assertRejected(float64(1))
-		InvalidateAuthCacheForEmail("user@example.com")
+		ok, abort, req := authMiddleware.AuthCheckMiddlewareWithHttp(newRequest(float64(2), userRef.String()), httptest.NewRecorder(), false)
+		user, _ := req.Context().Value("user").(*SessionUser)
+		if !ok || abort || user == nil || user.UserReferenceId != daptinid.DaptinReferenceId(userRef) {
+			t.Fatalf("expected the original account after email edit, got %+v", user)
+		}
 	})
-	t.Run("unavailable account lookup is rejected", func(t *testing.T) {
+
+	t.Run("credential version changes are visible immediately", func(t *testing.T) {
+		if _, err := db.Exec(`update user_account set auth_version = 3 where id = 1`); err != nil {
+			t.Fatal(err)
+		}
 		assertRejected(float64(2))
+	})
+
+	t.Run("basic credentials load their verified account", func(t *testing.T) {
+		hash, err := bcrypt.GenerateFromPassword([]byte("test-password"), bcrypt.MinCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`update user_account set password = ? where id = 1`, string(hash)); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/caldav/", nil)
+		req.SetBasicAuth("updated@example.com", "test-password")
+		ok, abort, authenticated := authMiddleware.AuthCheckMiddlewareWithHttp(req, httptest.NewRecorder(), true)
+		user, _ := authenticated.Context().Value("user").(*SessionUser)
+		if !ok || abort || user == nil || user.UserReferenceId != daptinid.DaptinReferenceId(userRef) || user.AuthVersion != 3 {
+			t.Fatalf("expected the verified account, got %+v", user)
+		}
+	})
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("unavailable account lookup is rejected", func(t *testing.T) {
+		assertRejected(float64(3))
 	})
 }
 
@@ -472,66 +504,4 @@ func TestSessionUserBinaryLegacyCacheDefaultsAuthVersion(t *testing.T) {
 	if decoded.AuthVersion != 1 {
 		t.Fatalf("expected legacy cache auth version default 1, got %d", decoded.AuthVersion)
 	}
-}
-
-func TestInvalidateAuthCacheForEmail_NilCache(t *testing.T) {
-	// Ensure olricCache is nil — should not panic
-	oldCache := olricCache
-	olricCache = nil
-	defer func() { olricCache = oldCache }()
-
-	InvalidateAuthCacheForEmail("test@example.com")
-}
-
-func TestInvalidateAuthCacheForEmail_RemovesEntry(t *testing.T) {
-	_, client := startTestOlric(t)
-	dm, err := client.NewDMap("auth-cache-test")
-	if err != nil {
-		t.Fatalf("failed to create DMap: %v", err)
-	}
-
-	// Set the package-level cache to our test DMap
-	oldCache := olricCache
-	olricCache = dm
-	defer func() { olricCache = oldCache }()
-
-	// Put a session user into cache
-	session := SessionUser{UserId: 42}
-	err = olricCache.Put(context.Background(), "user@test.com", session)
-	if err != nil {
-		t.Fatalf("failed to put session in cache: %v", err)
-	}
-
-	// Verify it's cached
-	val, err := olricCache.Get(context.Background(), "user@test.com")
-	if err != nil {
-		t.Fatalf("expected cached value, got error: %v", err)
-	}
-	if val == nil {
-		t.Fatal("expected non-nil cached value")
-	}
-
-	// Invalidate
-	InvalidateAuthCacheForEmail("user@test.com")
-
-	// Verify it's gone
-	_, err = olricCache.Get(context.Background(), "user@test.com")
-	if err == nil {
-		t.Error("expected cache miss after invalidation, but got a hit")
-	}
-}
-
-func TestInvalidateAuthCacheForEmail_NonExistentKey(t *testing.T) {
-	_, client := startTestOlric(t)
-	dm, err := client.NewDMap("auth-cache-test-2")
-	if err != nil {
-		t.Fatalf("failed to create DMap: %v", err)
-	}
-
-	oldCache := olricCache
-	olricCache = dm
-	defer func() { olricCache = oldCache }()
-
-	// Should not panic or error when key doesn't exist
-	InvalidateAuthCacheForEmail("nonexistent@test.com")
 }

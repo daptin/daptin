@@ -201,7 +201,7 @@ func (b *DaptinDAVBackend) attachmentEvent(requestPath string, tx *sqlx.Tx, edit
 	if edit {
 		crud := b.cruds[calendarObjectTable]
 		user, groups, admin := b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId
-		table := crud.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+		table := crud.GetTablePermission(calendarObjectTable, tx)
 		row := GetObjectPermissionByReferenceIdWithTransaction(calendarObjectTable, daptinid.InterfaceToDIR(event["reference_id"]), tx)
 		if !b.calendarEditAllowed(collection, tx, false) || !table.CanUpdate(user, groups, admin) || !row.CanUpdate(user, groups, admin) {
 			return nil, nil, nil, errors.New("calendar event edit access denied")

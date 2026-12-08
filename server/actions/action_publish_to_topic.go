@@ -65,7 +65,7 @@ func (d *publishToTopicActionPerformer) DoAction(request actionresponse.Outcome,
 	_, isSystemTopic := d.cruds[topicName]
 
 	if isSystemTopic {
-		tablePerm := d.cruds["world"].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", topicName, transaction)
+		tablePerm := d.cruds["world"].GetTablePermission(topicName, transaction)
 		if !tablePerm.CanCreate(userDIR, userGroups, adminGroupId) {
 			return nil, nil, []error{errors.New("permission denied: " + topicName)}
 		}

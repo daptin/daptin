@@ -47,7 +47,7 @@ Add each required source calendar with `POST /action/bookable/set_calendar` as t
 {"bookable_ref":"BOOKABLE_REFERENCE_ID","calendar_ref":"COLLECTION_REFERENCE_ID","enabled":true}
 ```
 
-Use `enabled:false` to remove a source calendar. Include the destination collection if its existing events should block slots. The action changes the ordinary `bookable` to `collection` relationship; the owner can only add collections they may peek or read and refer to. An offer without a required calendar cannot serve slots. Set `published` to false to stop new public reservations. Existing guests can still check or cancel their bookings.
+Use `enabled:false` to remove a source calendar. The booking page owner can remove the relationship even after losing access to the calendar. Include the destination collection if its existing events should block slots. Adding a calendar requires permission to peek or read it and to refer to it. An offer without a required calendar cannot serve slots. Set `published` to false to stop new public reservations. Existing guests can still check or cancel their bookings.
 
 ## Public actions
 
@@ -73,6 +73,37 @@ Content-Type: application/json
 
 The action locks the offer and all required collections, checks availability again, and writes one booking and its calendar event in the same database transaction. A taken slot returns HTTP 409. Repeating the same attempt key and details returns the same booking reference and guest token, including after a server restart or after the offer is unpublished. Reusing the key with different details returns HTTP 409. Two guests racing for the final place cannot both confirm.
 
+### Recovering an uncertain reservation
+
+Keep the original request body, including its UUIDv4 attempt key, if a reserve
+request times out. An availability conflict on retry leaves the original
+attempt unresolved. Send that same body to `POST /action/bookable/lookup_attempt`
+to read its outcome, or to `POST /action/bookable/fence_attempt` to close it
+before choosing another time.
+
+| `Attributes.attempt_state` | Meaning |
+| --- | --- |
+| `unknown` | Lookup found no outcome. The request can still commit. |
+| `committed` | The original booking exists. The response includes its booking reference, current booking state, and private guest token. |
+| `rejected` | The attempt is permanently closed. A delayed reserve using its key cannot create a booking. |
+
+In GraphQL, select the action's `Payload` field to receive these values as JSON.
+
+Lookup is read-only. Fence returns the committed receipt if reserve won the
+race. Otherwise it records a rejection before replying and creates no booking,
+calendar event, or invitation. If the fence itself times out, retry it with the
+same body before booking another time. A payload mismatch on a published offer
+returns HTTP 409 without a receipt. After unpublishing, the original matching
+payload can still retrieve its committed or rejected outcome. Unknown guest
+attempts against an unpublished offer return HTTP 404.
+
+Daptin keeps up to 4,096 compact rejection records per bookable. These records
+have no time-to-live because a UUIDv4 key has no expiration. A new fence at the
+limit returns HTTP 429 and the attempt remains unresolved. The existing
+`booking` record holds the receipt for a committed attempt.
+
+### Managing confirmed bookings
+
 Changing `date_overrides` does not move or cancel confirmed bookings. Confirmed bookings continue to count toward capacity and daily or weekly limits, and their calendar events still block overlapping slots when that calendar is required. A closed date offers no new starts, including starts outside the old weekly hours. Reservation and rescheduling recheck the current policy; an existing booking remains available through status and cancellation.
 
 Successful reserve, status, cancel, and reschedule responses include the canonical `bookable_ref` and the offer's `time_zone`, along with the booking reference, state, start, end, and guest token. Use `booking_ref` and `token` with `POST /action/bookable/status`, `/cancel`, or `/reschedule`; reschedule also takes a new `start`. A guest can use the returned `bookable_ref` to request slots for the offer's local date. The offer owner may use the management actions while signed in without the guest token. The token grants access to that booking only. Status also reports whether the event's collection currently has a mail account and counts of the existing calendar-mail delivery states. Keep the token private.
@@ -86,3 +117,40 @@ CalDAV `GET` reflect the same result.
 The destination collection's optional `scheduling_mail_account` relationship controls invitations and cancellations through the existing CalDAV scheduling path. Booking works without a connected mail account; then no email invitation is queued. A mail account remains an independent resource and has no booking-specific field.
 
 DAV clients may read booking events according to their normal grants. They cannot directly change, move, copy, overwrite, or delete a booking-linked event; cancellation and rescheduling use the booking actions. Direct JSON:API writes to resources are ordinary resource operations and do not invoke the booking protocol.
+
+## Compose a booking workflow
+
+Use a registered booking performer as an `EXECUTE` outcome in a [[Custom-Actions|custom action]]. Attach the action to the resource that owns your workflow. Give callers Execute on the action and its resource. Each performer checks the booking rules for the operation it runs.
+
+| Performer | Inputs | Result and access |
+| --- | --- | --- |
+| `bookable.slots` | `bookable_ref`, local `date` | Available starts and form questions for a published offer. |
+| `bookable.reserve` | `bookable_ref`, `start`, `guest_name`, `guest_email`, UUIDv4 `attempt_key`, optional `answers` | Booking receipt with a private token. The outcome reference also exposes `created`, true only when this call writes a new booking. |
+| `bookable.lookup_attempt`, `bookable.fence_attempt` | The original reservation inputs | `attempt_state` and the receipt if the reservation committed. A fence can close an unresolved attempt. |
+| `bookable.status`, `bookable.cancel`, `bookable.reschedule` | `booking_ref` and guest `token`. Reschedule also takes `start`. | Booking receipt. The signed-in offer owner can omit the token. Status also reports delivery. |
+| `bookable.set_calendar` | `bookable_ref`, `calendar_ref`, boolean `enabled` | Updated linkage state. The offer owner must have the permissions described under [Configure an offer](#configure-an-offer). |
+
+For example, define the inputs on your action and create a record in your application's `appointment_log` resource when the reservation is first made.
+
+```yaml
+OutFields:
+  - Type: bookable.reserve
+    Method: EXECUTE
+    Reference: reservation
+    Attributes:
+      bookable_ref: ~bookable_ref
+      start: ~start
+      guest_name: ~guest_name
+      guest_email: ~guest_email
+      attempt_key: ~attempt_key
+  - Type: appointment_log
+    Method: POST
+    Condition: "~reservation.created"
+    SkipInResponse: true
+    Attributes:
+      booking_reference: ~reservation.booking_ref
+```
+
+The performer uses the offer owner's persisted calendar permissions for booking work. The log outcome uses your action's active account. If a required database outcome fails, Daptin rolls back the reservation and the log together. Replaying a successful attempt returns the same receipt and skips this log outcome. If the log must also be created for a booking previously made through another action, use the booking reference as the log's deduplication key.
+
+The reservation outcome returns a private guest token. Set `SkipInResponse: true` on that outcome when your workflow should withhold it. Later outcomes can still use `~reservation.booking_ref`. Once defined, the same action can be called over HTTP or GraphQL, or configured as a scheduled task or a data-exchange target.

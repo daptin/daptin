@@ -54,7 +54,7 @@ Every table and every record has permissions controlling:
 | **Update** | Change writable fields of existing records, including `permission` |
 | **Delete** | Remove records |
 | **Execute** | Run actions |
-| **Refer** | Use in relationships |
+| **Refer** | Use a record as a relationship target. On a parent table, Refer with Peek also allows relationship-route mutations, subject to the record checks. |
 
 ### Update Access Includes Permission Changes
 
@@ -327,12 +327,8 @@ account from a group; clearing permission checkboxes is not membership removal.
 Create and remove memberships and sharing links through the parent relationship
 endpoints in [[Relationships#relationship-endpoints]]. Keep membership changes
 separate from permission edits on the shared resource or its group grant.
-
-Clients must not read or PATCH generated join-table URLs: those REST routes
-are absent, including for administrators. Older dashboard and CLI versions that
-save relation permissions by PATCHing join rows require migration to
-relationship-scoped operations. For schema-managed grants, use explicit
-`DefaultGroups` and `AccessGroups` permissions as described below.
+For schema-managed grants, use explicit `DefaultGroups` and `AccessGroups`
+permissions as described below.
 
 A resource row's `permission` and a resource–group relationship's `permission`
 are separate grants. Setting the resource row's permission to `0` does not

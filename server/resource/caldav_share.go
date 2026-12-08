@@ -68,7 +68,7 @@ func (a *calendarEventCapabilitiesAction) DoAction(_ actionresponse.Outcome, fie
 	}
 	admin := collectionCRUD.AdministratorGroupId
 	user, groups := active.UserReferenceId, active.Groups
-	collectionTable := collectionCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarCollectionTable, tx)
+	collectionTable := collectionCRUD.GetTablePermission(calendarCollectionTable, tx)
 	collection := GetObjectPermissionByReferenceIdWithTransaction(calendarCollectionTable, collectionRef, tx)
 	if !collectionTable.CanPeek(user, groups, admin) || !collection.CanRead(user, groups, admin) {
 		return nil, nil, []error{api2go.NewHTTPError(errors.New("calendar access denied"), "calendar access denied", http.StatusForbidden)}
@@ -81,7 +81,7 @@ func (a *calendarEventCapabilitiesAction) DoAction(_ actionresponse.Outcome, fie
 	if len(events) != 1 {
 		return nil, nil, []error{api2go.NewHTTPError(errors.New("event not in calendar"), "event not in calendar", http.StatusNotFound)}
 	}
-	eventTable := eventCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+	eventTable := eventCRUD.GetTablePermission(calendarObjectTable, tx)
 	event := GetObjectPermissionByReferenceIdWithTransaction(calendarObjectTable, eventRef, tx)
 	if !eventTable.CanPeek(user, groups, admin) || !event.CanRead(user, groups, admin) {
 		return nil, nil, []error{api2go.NewHTTPError(errors.New("event detail access denied"), "event detail access denied", http.StatusForbidden)}
@@ -114,9 +114,9 @@ func (a *calendarShareCapabilitiesAction) DoAction(_ actionresponse.Outcome, fie
 	collectionCRUD := a.share.cruds[calendarCollectionTable]
 	eventCRUD := a.share.cruds[calendarObjectTable]
 	admin := collectionCRUD.AdministratorGroupId
-	collectionTable := collectionCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarCollectionTable, tx)
+	collectionTable := collectionCRUD.GetTablePermission(calendarCollectionTable, tx)
 	collection := GetObjectPermissionByReferenceIdWithTransaction(calendarCollectionTable, collectionRef, tx)
-	eventTable := eventCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", calendarObjectTable, tx)
+	eventTable := eventCRUD.GetTablePermission(calendarObjectTable, tx)
 	canRead, canFreeBusy := calendarDiscoveryAccess(active.UserReferenceId, active.Groups, collectionTable, collection,
 		eventTable, admin, eventCRUD.AdministratorGroupId)
 	canDiscover := canRead || canFreeBusy

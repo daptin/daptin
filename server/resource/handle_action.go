@@ -140,7 +140,7 @@ func CreatePostActionHandler(initConfig *CmsConfig,
 			actionCrudResource = cruds["world"]
 		}
 
-		transaction, err := cruds["world"].Connection().Beginx()
+		transaction, err := cruds["world"].BeginResourceMutation(&req)
 		if err != nil {
 			CheckErr(err, "Failed to begin transaction [121]")
 			ginContext.JSON(http.StatusServiceUnavailable, gin.H{
@@ -329,7 +329,7 @@ func (dbResource *DbResource) HandleActionRequest(actionRequest actionresponse.A
 		}
 	}
 
-	typePermission := dbResource.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", actionRequest.Type, transaction)
+	typePermission := dbResource.GetTablePermission(actionRequest.Type, transaction)
 	actionPermission := dbResource.GetObjectPermissionByReferenceId("action", action.ReferenceId, transaction)
 	if !isAdmin && (!typePermission.CanExecute(sessionUser.UserReferenceId, sessionUser.Groups, dbResource.AdministratorGroupId) ||
 		!actionPermission.CanExecute(sessionUser.UserReferenceId, sessionUser.Groups, dbResource.AdministratorGroupId)) {

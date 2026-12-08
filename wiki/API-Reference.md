@@ -161,6 +161,11 @@ DELETE /api/{entity}/{reference_id}
 
 ## Query Syntax
 
+Private columns are unavailable for filtering, fuzzy search, and sorting. This
+includes fields marked `ExcludeFromApi`, credential fields, and the internal
+numeric `id`. Use `reference_id` for public record lookups and a public column
+for schema `DefaultOrder`.
+
 Filter resources using JSON query parameter:
 
 ```

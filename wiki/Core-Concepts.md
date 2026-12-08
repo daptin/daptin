@@ -155,13 +155,12 @@ Relations:
 | Type | Description | Creates |
 |------|-------------|---------|
 | `belongs_to` | Many-to-one | FK column on subject |
-| `has_one` | One-to-one | FK column on subject |
-| `has_many` | One-to-many | FK column on object |
-| `has_many_and_belongs_to_many` | Many-to-many | Join table |
+| `has_one` | Optional to-one reference | Nullable FK column on subject |
+| `has_many` | Join-backed collection | Join table |
+| `has_many_and_belongs_to_many` | Join-backed collection | Join table |
 
-**Note**: Relationships automatically add `{relation}_id` columns referencing the target's `reference_id`.
-
-See: [[Relationships|Relationships]]
+Use public `reference_id` values in API requests. See
+[[Relationships|Relationships]] for schema names, link operations, and permissions.
 
 ---
 

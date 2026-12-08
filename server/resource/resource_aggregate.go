@@ -3,6 +3,7 @@ package resource
 import (
 	"fmt"
 	"github.com/artpar/api2go/v2"
+	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/doug-martin/goqu/v9/exp"
 	"github.com/google/uuid"
@@ -281,9 +282,20 @@ func splitFuncArgs(argsStr string) []string {
 	return append(args, strings.TrimSpace(argsStr[start:]))
 }
 
+func isPrivateAPIColumn(col *api2go.ColumnInfo) bool {
+	if col.ExcludeFromApi {
+		return true
+	}
+	switch strings.ToLower(col.ColumnType) {
+	case "password", "bcrypt", "md5", "md5-bcrypt", "encrypted", "hidden":
+		return true
+	}
+	return false
+}
+
 // aggregateColumnAllowed follows the public column metadata for aggregate inputs.
 func aggregateColumnAllowed(col *api2go.ColumnInfo) bool {
-	if col.ExcludeFromApi {
+	if isPrivateAPIColumn(col) {
 		return false
 	}
 	columnType := strings.ToLower(col.ColumnType)
@@ -291,8 +303,7 @@ func aggregateColumnAllowed(col *api2go.ColumnInfo) bool {
 		return false
 	}
 	switch columnType {
-	case "password", "bcrypt", "md5", "md5-bcrypt", "encrypted", "hidden",
-		"content", "html", "markdown", "json", "gzip", "file", "image", "video":
+	case "content", "html", "markdown", "json", "gzip", "file", "image", "video":
 		return false
 	}
 	return true
@@ -634,6 +645,18 @@ func (dbResource *DbResource) parseHavingExpression(raw string, tables []string)
 		return nil, err
 	}
 	return builder(built[0]), nil
+}
+
+// CanAggregate checks the world row for a table whose rows will be used by an aggregate query.
+func (dbResource *DbResource) CanAggregate(user *auth.SessionUser, transaction *sqlx.Tx) bool {
+	if user == nil {
+		return false
+	}
+	perm := dbResource.GetTablePermission(dbResource.TableInfo().TableName, transaction)
+	adminGroup := dbResource.AdministratorGroupId
+	return perm.CanExecute(user.UserReferenceId, user.Groups, adminGroup) &&
+		perm.CanPeek(user.UserReferenceId, user.Groups, adminGroup) &&
+		perm.CanRead(user.UserReferenceId, user.Groups, adminGroup)
 }
 
 func (dbResource *DbResource) DataStats(req AggregationRequest, transaction *sqlx.Tx) (*AggregateData, error) {

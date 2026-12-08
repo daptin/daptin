@@ -360,7 +360,8 @@ Store a value (for frontend localStorage).
 
 ## Performers (EXECUTE)
 
-Registered handlers that perform operations.
+Registered handlers that perform operations. For implementation, registration,
+and tests, see [[Contributing-Action-Performers]].
 
 ### $network.request
 
@@ -595,6 +596,9 @@ credential reference does not make the call privileged. See
 credential examples.
 
 ---
+
+For an example that uses a built-in performer inside an app-defined action, see
+[[Booking#compose-a-booking-workflow|Compose a booking workflow]].
 
 ## Conditional Execution
 

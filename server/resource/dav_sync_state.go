@@ -45,8 +45,8 @@ type davSyncPending struct {
 func (b *DaptinDAVBackend) davSyncAccess(collectionTable, objectTable string, collectionRef daptinid.DaptinReferenceId, tx *sqlx.Tx) (string, error) {
 	accountGroups := GetObjectGroupsByObjectIdWithTransaction(USER_ACCOUNT_TABLE_NAME, b.sessionUser.UserId, tx)
 	collectionGrant := GetObjectPermissionByReferenceIdWithTransaction(collectionTable, collectionRef, tx)
-	collectionTableGrant := b.cruds[collectionTable].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", collectionTable, tx)
-	objectTableGrant := b.cruds[objectTable].GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", objectTable, tx)
+	collectionTableGrant := b.cruds[collectionTable].GetTablePermission(collectionTable, tx)
+	objectTableGrant := b.cruds[objectTable].GetTablePermission(objectTable, tx)
 	hash := sha256.New()
 	writeGroups := func(groups auth.GroupPermissionList) {
 		values := make([]string, 0, len(groups))
@@ -208,7 +208,7 @@ func (b *DaptinDAVBackend) davSyncPage(table, collectionTable, collectionColumn,
 		visible = selected
 	}
 	objectCRUD := b.cruds[table]
-	tableGrant := objectCRUD.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", table, tx)
+	tableGrant := objectCRUD.GetTablePermission(table, tx)
 	canReadTable := tableGrant.CanRead(b.sessionUser.UserReferenceId, b.sessionUser.Groups, objectCRUD.AdministratorGroupId)
 	filtered := paths[:0]
 	for _, change := range page {

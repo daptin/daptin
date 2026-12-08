@@ -106,7 +106,7 @@ func AssetUploadHandler(cruds map[string]*resource.DbResource) func(c *gin.Conte
 		}
 
 		canUpdate := func(tx *sqlx.Tx) bool {
-			tablePermission := dbResource.GetObjectPermissionByWhereClauseWithTransaction("world", "table_name", typeName, tx)
+			tablePermission := dbResource.GetTablePermission(typeName, tx)
 			rowPermission := dbResource.GetRowPermissionWithTransaction(originalRowReference, tx)
 			return tablePermission.CanUpdate(sessionUser.UserReferenceId, sessionUser.Groups, dbResource.AdministratorGroupId) &&
 				rowPermission.CanUpdate(sessionUser.UserReferenceId, sessionUser.Groups, dbResource.AdministratorGroupId)

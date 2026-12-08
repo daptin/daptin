@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-var renameColumnIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var schemaActionIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type renameWorldColumnPerformer struct {
 	cmsConfig *resource.CmsConfig
@@ -32,7 +32,7 @@ func (d *renameWorldColumnPerformer) DoAction(request actionresponse.Outcome, in
 
 	columnToNew = strings.ReplaceAll(columnToNew, " ", "_")
 	for _, name := range []string{worldName, columnToRename, columnToNew} {
-		if !renameColumnIdentifier.MatchString(name) {
+		if !schemaActionIdentifier.MatchString(name) {
 			return nil, nil, []error{errors.New("invalid column rename identifier")}
 		}
 	}
@@ -67,7 +67,7 @@ func (d *renameWorldColumnPerformer) DoAction(request actionresponse.Outcome, in
 	if err := json.Unmarshal([]byte(schemaString), &tableSchema); err != nil {
 		return nil, nil, []error{err}
 	}
-	if !renameColumnIdentifier.MatchString(tableSchema.TableName) {
+	if !schemaActionIdentifier.MatchString(tableSchema.TableName) {
 		return nil, nil, []error{errors.New("invalid table identifier")}
 	}
 

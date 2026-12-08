@@ -156,29 +156,18 @@ In the dashboard, open the account and use **Groups → Add Group**. This create
 membership. To configure what that group may do to another resource, edit the
 other resource's **Groups** tab; see [[Permissions#share-with-a-group]].
 
-For API link creation, PATCH the account's relationship using the account and
-group public reference IDs. Replace `USER_ID` and `GROUP_ID` below:
+To add a membership through the API, POST to the account's linkage URL
+with the group's public reference ID.
 
 ```bash
-curl -X PATCH http://localhost:6336/api/user_account/USER_ID \
+curl -X POST http://localhost:6336/api/user_account/USER_ID/relationships/usergroup_id \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H 'Content-Type: application/vnd.api+json' \
-  -d '{
-    "data": {
-      "type": "user_account",
-      "id": "USER_ID",
-      "relationships": {
-        "usergroup_id": {
-          "data": [{"type": "usergroup", "id": "GROUP_ID"}]
-        }
-      }
-    }
-  }'
+  -d '{"data":[{"type":"usergroup","id":"GROUP_ID"}]}'
 ```
 
-This adds the link; it does not choose an explicit relation permission. Do not
-add nested `attributes.permission` and assume it performs the same save as the
-dashboard's permission controls. See [[Permissions#api-boundaries-and-verification]].
+The new link uses the configured default grant. For grant configuration, see
+[[Permissions#api-boundaries-and-verification]].
 
 ### Verify Group Membership
 
@@ -204,9 +193,12 @@ a relation ID as a group ID. See [[Relationships#understanding-ids-in-relationsh
 ### Remove User from Group
 
 Open the account's **Groups** tab and click **Remove** on the intended group.
-Refresh and verify the membership is absent. Clearing the relation's permission
-bits does not remove membership. Removing one membership does not revoke grants
-from other groups, ownership, guest access, or administrator membership.
+Through the API, send `DELETE` to the same linkage URL with the same
+`{"data":[{"type":"usergroup","id":"GROUP_ID"}]}` body. Verify the membership is
+absent with the linkage GET. Then verify effective access with the affected
+user's token. Subsequent authenticated requests load the current persisted
+membership. Other grants may still allow access through ownership, guest
+permissions, or membership in another group.
 
 ---
 

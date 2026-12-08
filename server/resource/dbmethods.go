@@ -51,20 +51,9 @@ func (dbResource *DbResource) IntegrationRuntimeState(referenceId daptinid.Dapti
 // Check Action instance for usage
 func (dbResource *DbResource) GetActionByName(typeName string, actionName string, transaction *sqlx.Tx) (actionresponse.Action, error) {
 	var actionRow ActionRow
-	var action actionresponse.Action
 
-	cacheKey := fmt.Sprintf("action-%v-%v", typeName, actionName)
-	if OlricCache != nil {
-		value, err := OlricCache.Get(context.Background(), cacheKey)
-		if err == nil && value != nil {
-
-			var cachedActionRow ActionRow
-			err = value.Scan(&cachedActionRow)
-			action, err = ActionFromActionRow(cachedActionRow)
-			return action, err
-		}
-	}
-
+	// Startup can replace a definition while Olric is handing off partitions.
+	// Read the committed definition through the action's SQL transaction.
 	sql, args, err := statementbuilder.Squirrel.Select(
 		goqu.I("a.action_name").As("name"),
 		goqu.I("w.table_name").As("ontype"),
@@ -81,37 +70,13 @@ func (dbResource *DbResource) GetActionByName(typeName string, actionName string
 		).Where(goqu.Ex{"w.table_name": typeName}).Where(goqu.Ex{"a.action_name": actionName}).Limit(1).ToSQL()
 
 	if err != nil {
-		return action, err
+		return actionresponse.Action{}, err
 	}
 
-	stmt, err := transaction.Preparex(sql)
-	if err != nil {
-		log.Errorf("[72] failed to prepare statment: %v", err)
-		return action, err
+	if err := transaction.QueryRowx(sql, args...).StructScan(&actionRow); err != nil {
+		return actionresponse.Action{}, err
 	}
-
-	errScan := stmt.QueryRowx(args...).StructScan(&actionRow)
-	err = stmt.Close()
-	if err != nil {
-		log.Errorf("failed to close prepared statement: %v", err)
-	}
-	if errScan != nil {
-		log.Errorf("sql: %v", sql)
-		log.Errorf("Failed to scan action 66: %v", errScan)
-		return action, errScan
-	}
-
-	action, err = ActionFromActionRow(actionRow)
-	if err != nil {
-		return action, err
-	}
-
-	if OlricCache != nil {
-		err = OlricCache.Put(context.Background(), cacheKey, actionRow, olric.EX(1*time.Minute), olric.NX())
-		CheckInfo(err, "Failed to set action in olric cache")
-	}
-
-	return action, nil
+	return ActionFromActionRow(actionRow)
 }
 
 func ActionFromActionRow(actionRow ActionRow) (actionresponse.Action, error) {
@@ -130,6 +95,10 @@ func ActionFromActionRow(actionRow ActionRow) (actionresponse.Action, error) {
 // GetActionsByType Gets the list of all actions defined on type `typeName`
 // Returns list of `Action`
 func (dbResource *DbResource) GetActionsByType(typeName string, transaction *sqlx.Tx) ([]actionresponse.Action, error) {
+	return getActions(transaction, goqu.Ex{"w.table_name": typeName})
+}
+
+func getActions(transaction *sqlx.Tx, filters ...goqu.Expression) ([]actionresponse.Action, error) {
 	action := make([]actionresponse.Action, 0)
 
 	sql, args, err := statementbuilder.Squirrel.Select(
@@ -141,9 +110,7 @@ func (dbResource *DbResource) GetActionsByType(typeName string, transaction *sql
 		goqu.I("a.reference_id").As("referenceid"),
 	).Prepared(true).From(goqu.T("action").As("a")).Join(goqu.T("world").As("w"), goqu.On(goqu.Ex{
 		"w.id": goqu.I("a.world_id"),
-	})).Where(goqu.Ex{
-		"w.table_name": typeName,
-	}).ToSQL()
+	})).Where(filters...).ToSQL()
 	if err != nil {
 		return nil, err
 	}
@@ -209,10 +176,12 @@ func (dbResource *DbResource) GetObjectPermissionByReferenceId(objectType string
 // Return a PermissionInstance
 // Return a NoPermissionToAnyone if no such object exist
 // The caller supplies an active transaction, including when Olric is enabled.
+// Use GetRowPermissionWithTransaction when the row may be a usergroup.
 func GetObjectPermissionByReferenceIdWithTransaction(objectType string, referenceId daptinid.DaptinReferenceId, transaction *sqlx.Tx) permission.PermissionInstance {
 
 	cacheKey := fmt.Sprintf("object-permission-%v-%v", objectType, referenceId)
-	useCache := OlricCache != nil
+	// Use the same durable authority as the action definition for its grants.
+	useCache := OlricCache != nil && objectType != "action"
 
 	if useCache {
 
@@ -233,16 +202,18 @@ func GetObjectPermissionByReferenceIdWithTransaction(objectType string, referenc
 		return perm
 	}
 
-	if objectType == "usergroup" {
-		selectQuery, queryParameters, err = statementbuilder.Squirrel.
-			Select("permission", "id").Prepared(true).
-			From(objectType).Where(goqu.Ex{"reference_id": referenceId[:]}).ToSQL()
-	} else {
-		selectQuery, queryParameters, err = statementbuilder.Squirrel.
-			Select(USER_ACCOUNT_ID_COLUMN, "permission", "id").Prepared(true).
-			From(objectType).Where(goqu.Ex{"reference_id": referenceId[:]}).ToSQL()
-
+	objectResource := CRUD_MAP[objectType]
+	columns := []interface{}{"permission", "id"}
+	hasOwner := objectType != "usergroup"
+	if objectResource != nil {
+		hasOwner = hasOwner && objectResource.model.HasColumn(USER_ACCOUNT_ID_COLUMN)
 	}
+	if hasOwner {
+		columns = append(columns, USER_ACCOUNT_ID_COLUMN)
+	}
+	selectQuery, queryParameters, err = statementbuilder.Squirrel.
+		Select(columns...).Prepared(true).
+		From(objectType).Where(goqu.Ex{"reference_id": referenceId[:]}).ToSQL()
 
 	if err != nil {
 		log.Errorf("Failed to create sql: %v", err)
@@ -278,9 +249,16 @@ func GetObjectPermissionByReferenceIdWithTransaction(objectType string, referenc
 	if !ok {
 		return perm
 	}
-	perm.UserGroupId = GetObjectGroupsByObjectIdWithTransaction(objectType, i, transaction)
+	if objectResource == nil || !objectResource.tableInfo.IsJoinTable ||
+		CRUD_MAP[fmt.Sprintf("%s_%s_id_has_usergroup_usergroup_id", objectType, objectType)] != nil {
+		perm.UserGroupId = GetObjectGroupsByObjectIdWithTransaction(objectType, i, transaction)
+	}
 
 	perm.Permission = auth.AuthPermission(resultObject["permission"].(int64))
+	if objectResource != nil && objectResource.tableInfo.IsJoinTable && perm.UserId == daptinid.NullReferenceId {
+		// Owner privileges cannot match an anonymous session on an ownerless row.
+		perm.Permission &^= auth.UserCRUD | auth.UserExecute
+	}
 	if err != nil {
 		log.Errorf("Failed to scan permission 2: %v", err)
 	}
@@ -436,18 +414,6 @@ func InvalidateObjectPermissionCache(objectType string, referenceId daptinid.Dap
 	}
 }
 
-// InvalidateActionCache removes the cached action schema row.
-func InvalidateActionCache(typeName string, actionName string) {
-	if OlricCache == nil {
-		return
-	}
-	cacheKey := fmt.Sprintf("action-%v-%v", typeName, actionName)
-	_, err := OlricCache.Delete(context.Background(), cacheKey)
-	if err != nil {
-		log.Warnf("failed to invalidate action cache for %s: %v", cacheKey, err)
-	}
-}
-
 // InvalidateObjectGroupsCache removes the cached group permissions for a specific object.
 func InvalidateObjectGroupsCache(objectType string, objectId int64) {
 	if OlricCache == nil {
@@ -487,30 +453,6 @@ func InvalidateAdminCacheForUser(userReferenceId daptinid.DaptinReferenceId) {
 	if err != nil {
 		log.Warnf("failed to invalidate admin cache for user: %v", err)
 	}
-}
-
-// GetObjectPermissionByWhereClause Gets permission of an Object by typeName and string referenceId with a simple where clause colName = colValue
-// Use carefully
-// Loads the owner, usergroup and guest permission of the action from the database
-// Return a PermissionInstance
-// Return a NoPermissionToAnyone if no such object exist
-func (dbResource *DbResource) GetObjectPermissionByWhereClause(objectType string, colName string, colValue string, transaction *sqlx.Tx) permission.PermissionInstance {
-	return dbResource.GetObjectPermissionByWhereClauseWithTransaction(objectType, colName, colValue, transaction)
-}
-
-func (dbResource *DbResource) GetObjectPermissionByWhereClauseWithTransaction(objectType string, colName string, colValue string, transaction *sqlx.Tx) permission.PermissionInstance {
-	query, args, err := statementbuilder.Squirrel.Select("reference_id").From(objectType).Prepared(true).
-		Where(goqu.Ex{colName: colValue}).ToSQL()
-	if err != nil {
-		log.WithError(err).Error("build permission reference lookup")
-		return permission.PermissionInstance{}
-	}
-	var referenceID daptinid.DaptinReferenceId
-	if err := transaction.QueryRowx(query, args...).Scan(&referenceID); err != nil {
-		log.WithError(err).Error("resolve permission reference")
-		return permission.PermissionInstance{}
-	}
-	return GetObjectPermissionByReferenceIdWithTransaction(objectType, referenceID, transaction)
 }
 
 //// GetObjectUserGroupsByWhere Get list of group permissions for objects of typeName where colName=colValue
@@ -759,7 +701,7 @@ func (dbResource *DbResource) GetObjectGroupsByObjectId(objType string, objectId
 func GetObjectGroupsByObjectIdWithTransaction(objectType string, objectId int64, transaction *sqlx.Tx) auth.GroupPermissionList {
 
 	cacheKey := fmt.Sprintf("object-groups-%v-%v", objectType, objectId)
-	useCache := OlricCache != nil
+	useCache := OlricCache != nil && objectType != "action"
 
 	if useCache {
 
@@ -892,22 +834,6 @@ func (dbResource *DbResource) GetUserAccountRowByEmailWithTransaction(email stri
 
 }
 
-func (dbResource *DbResource) GetUserPassword(email string, transaction *sqlx.Tx) (string, error) {
-	passwordHash := ""
-
-	existingUsers, _, err := dbResource.Cruds[USER_ACCOUNT_TABLE_NAME].GetRowsByWhereClause("user_account", nil, transaction, goqu.Ex{"email": email})
-	if err != nil {
-		return passwordHash, err
-	}
-	if len(existingUsers) < 1 {
-		return passwordHash, errors.New("user not found")
-	}
-
-	passwordHash = existingUsers[0]["password"].(string)
-
-	return passwordHash, err
-}
-
 // UserGroupNameToId Converts group name to the internal integer id
 func (dbResource *DbResource) UserGroupNameToId(groupName string) (uint64, error) {
 
@@ -1013,12 +939,6 @@ func (dbResource *DbResource) BecomeAdmin(userId int64, transaction *sqlx.Tx) bo
 	CheckErr(err, "Failed to add user to administrator usergroup: %v == %v", query, args)
 	if err != nil {
 		return false
-	}
-
-	// Invalidate auth cache so the user's new admin group is picked up immediately
-	email := dbResource.GetUserEmailByIdWithTransaction(userId, transaction)
-	if email != "" {
-		auth.InvalidateAuthCacheForEmail(email)
 	}
 
 	// Update permission on world rows (top-level column)
@@ -1325,14 +1245,25 @@ func (dbResource *DbResource) GetRowPermissionWithTransaction(row map[string]int
 	if referenceID == daptinid.NullReferenceId {
 		referenceID = daptinid.InterfaceToDIR(row["id"])
 	}
-	// Related usergroup results carry the join reference as reference_id.
-	// Their permissions belong to the actual usergroup record.
+	return getRowPermissionByReference(rowType, referenceID, row, transaction)
+}
+
+func getRowPermissionByReference(rowType string, referenceID daptinid.DaptinReferenceId, row map[string]interface{}, tx *sqlx.Tx) permission.PermissionInstance {
 	if rowType == "usergroup" {
+		// A related group carries the join ID in reference_id.
 		if group := daptinid.InterfaceToDIR(row["relation_reference_id"]); group != daptinid.NullReferenceId {
 			referenceID = group
 		}
+		return getUsergroupPermission(referenceID, tx)
 	}
-	return GetObjectPermissionByReferenceIdWithTransaction(rowType, referenceID, transaction)
+	return GetObjectPermissionByReferenceIdWithTransaction(rowType, referenceID, tx)
+}
+
+func getUsergroupPermission(referenceID daptinid.DaptinReferenceId, tx *sqlx.Tx) permission.PermissionInstance {
+	perm := GetObjectPermissionByReferenceIdWithTransaction("usergroup", referenceID, tx)
+	// A built-in group has membership grants and no owner.
+	perm.Permission &^= auth.UserCRUD | auth.UserExecute
+	return perm
 }
 
 func (dbResource *DbResource) GetRowsByWhereClause(typeName string, includedRelations map[string]bool, transaction *sqlx.Tx, where ...goqu.Ex) (
@@ -2402,7 +2333,7 @@ func (dbResource *DbResource) GetReferenceIdToObjectWithTransaction(typeName str
 
 	//log.Printf("Have to return first of %d results", len(results))
 	if len(results) == 0 {
-		return nil, fmt.Errorf("no such object 1161 [%v][%v]", typeName, referenceId)
+		return nil, fmt.Errorf("no such object [%v][%v]: %w", typeName, referenceId, sql.ErrNoRows)
 	}
 	//if OlricCache != nil {
 	//	marshalledResult, err := json.Marshal(results[0])

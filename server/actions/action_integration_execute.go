@@ -8,6 +8,7 @@ import (
 	stdjson "encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"mime"
 	"mime/multipart"
@@ -33,7 +34,6 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/ghodss/yaml"
 	gorillawebsocket "github.com/gorilla/websocket"
-	"github.com/imroc/req"
 	"github.com/jmoiron/sqlx"
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/grpc"
@@ -122,7 +122,7 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 	}
 
 	operation, ok := d.commandMap[request.Method]
-	method := d.methodMap[request.Method]
+	method := strings.ToUpper(d.methodMap[request.Method])
 	path, ok := d.pathMap[request.Method]
 	pathItem := d.router.Paths.Find(path)
 
@@ -135,8 +135,13 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 		return nil, nil, []error{err}
 	}
 
-	r := req.New()
-	r.SetTimeout(transportConfig.Timeout)
+	if transportConfig.Transport == integrationTransportREST {
+		switch method {
+		case http.MethodPost, http.MethodGet, http.MethodDelete, http.MethodPatch, http.MethodPut, http.MethodOptions:
+		default:
+			return nil, nil, []error{fmt.Errorf("unsupported integration HTTP method %q", method)}
+		}
+	}
 
 	basePath, err := selectedIntegrationServerBaseURL(d.router, pathItem, operation)
 	if err != nil {
@@ -146,9 +151,9 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 	if transportConfig.UpstreamPath != "" {
 		requestPath = transportConfig.UpstreamPath
 	}
-	url := integrationOperationURL(basePath, requestPath)
+	requestURL := integrationOperationURL(basePath, requestPath)
 
-	matches, err := GetParametersNames(url)
+	matches, err := GetParametersNames(requestURL)
 
 	if err != nil {
 		return nil, nil, []error{err}
@@ -161,17 +166,18 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 			return nil, nil, []error{api2go.NewHTTPError(nil, fmt.Sprintf("missing integration parameter: %s", matc), http.StatusBadRequest)}
 		}
 
-		url = strings.Replace(url, "{"+matc+"}", value, -1)
+		requestURL = strings.Replace(requestURL, "{"+matc+"}", value, -1)
 	}
 
-	urlValue, err := resource.EvaluateString(url, inFieldMap)
-	resource.CheckErr(err, "Error while evaluating action url [%s]", url)
-	url = urlValue.(string)
+	urlValue, err := resource.EvaluateString(requestURL, inFieldMap)
+	resource.CheckErr(err, "Error while evaluating action url [%s]", requestURL)
+	requestURL = urlValue.(string)
 
-	var resp *req.Resp
-	arguments := make([]interface{}, 0)
-	protectedHeaders := make(map[string]bool)
-	protectedQueryParams := make(map[string]bool)
+	headers := make(http.Header)
+	query := make(url.Values)
+	var body []byte
+	var contentType string
+	var formValues map[string]interface{}
 
 	if transportConfig.Transport == integrationTransportREST && operation.RequestBody != nil {
 
@@ -189,47 +195,57 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 				if err != nil {
 					return nil, nil, []error{api2go.NewHTTPError(nil, "invalid integration request body", http.StatusBadRequest)}
 				} else if requestBody != nil {
-					arguments = append(arguments, req.BodyJSON(requestBody))
+					contentType = "application/json; charset=UTF-8"
+					switch value := requestBody.(type) {
+					case string:
+						body = []byte(value)
+					case []byte:
+						body = value
+					case *bytes.Buffer:
+						body = value.Bytes()
+					default:
+						body, err = stdjson.Marshal(value)
+						if err != nil {
+							return nil, nil, []error{api2go.NewHTTPError(nil, "invalid integration request body", http.StatusBadRequest)}
+						}
+					}
 				}
 
 			case "application/x-www-form-urlencoded":
 				requestBody, err := CreateIntegrationRequestBodyFromSchemaRef(ModeRequest, mediaType, spec.Schema, inFieldMap)
 				if err != nil {
 					return nil, nil, []error{api2go.NewHTTPError(nil, "invalid integration request body", http.StatusBadRequest)}
-				} else {
-					m := strings.ToLower(method)
-
-					if requestBody != nil {
-
-						if m == "get" {
-							arguments = append(arguments, req.Param(requestBody.(map[string]interface{})))
-						} else {
-							arguments = append(arguments, req.Param(requestBody.(map[string]interface{})))
-
-						}
+				} else if requestBody != nil {
+					formValues, _ = requestBody.(map[string]interface{})
+					if formValues == nil {
+						return nil, nil, []error{api2go.NewHTTPError(nil, "invalid integration form body", http.StatusBadRequest)}
 					}
 				}
 			case "multipart/form-data":
 				if requestContent.Get("application/json") != nil || requestContent.Get("application/x-www-form-urlencoded") != nil {
 					continue
 				}
-				body, contentType, err := createIntegrationMultipartBody(spec, inFieldMap)
+				body, contentType, err = createIntegrationMultipartBody(spec, inFieldMap)
 				if err != nil {
 					return nil, nil, []error{api2go.NewHTTPError(nil, "invalid integration request body", http.StatusBadRequest)}
 				}
-				arguments = append(arguments, req.Header{"Content-Type": contentType}, body)
 
 			}
 		}
-		//hasRequestBody = true
 	}
 
 	transportAuth, err := d.resolveIntegrationTransportAuth(operation, inFieldMap, transaction)
 	if err != nil {
 		return nil, nil, []error{err}
 	}
-	protectedHeaders = transportAuth.ProtectedHeaders
-	protectedQueryParams = transportAuth.ProtectedQueryParams
+	protectedHeaders := transportAuth.ProtectedHeaders
+	protectedQueryParams := transportAuth.ProtectedQueryParams
+
+	if method == http.MethodGet {
+		for key, value := range formValues {
+			query.Add(key, fmt.Sprint(value))
+		}
+	}
 
 	parameters := operation.Parameters
 	for _, param := range parameters {
@@ -245,7 +261,6 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 			if isIntegrationRuntimeParameter(d.router, param.Value, protectedHeaders, protectedQueryParams) {
 				continue
 			}
-			parameterValues := make(map[string]string)
 			value, err := CreateRequestBody(ModeRequest, "application/json", param.Value.Name, param.Value.Schema.Value, inFieldMap)
 			if err != nil {
 				return nil, nil, []error{api2go.NewHTTPError(nil, "invalid integration request parameter", http.StatusBadRequest)}
@@ -253,8 +268,7 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 			if value == nil {
 				continue
 			}
-			parameterValues[param.Value.Name] = value.(string)
-			arguments = append(arguments, req.Header(parameterValues))
+			headers.Add(param.Value.Name, value.(string))
 
 		}
 
@@ -262,7 +276,6 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 			if isIntegrationRuntimeParameter(d.router, param.Value, protectedHeaders, protectedQueryParams) {
 				continue
 			}
-			parameterValues := make(map[string]interface{})
 			value, err := CreateRequestBody(ModeRequest, "application/x-www-form-urlencoded", param.Value.Name, param.Value.Schema.Value, inFieldMap)
 			if err != nil {
 				return nil, nil, []error{api2go.NewHTTPError(nil, "invalid integration request parameter", http.StatusBadRequest)}
@@ -270,19 +283,42 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 			if value == nil {
 				continue
 			}
-			parameterValues[param.Value.Name] = value
-			arguments = append(arguments, req.QueryParam(parameterValues))
+			query.Add(param.Value.Name, fmt.Sprint(value))
 		}
 
 	}
 
-	arguments = append(arguments, integrationTransportAuthArguments(transportAuth)...)
+	for key, value := range transportAuth.Headers {
+		headers.Set(key, value)
+	}
+	for key, value := range transportAuth.QueryParams {
+		query.Add(key, fmt.Sprint(value))
+	}
+	if len(formValues) > 0 && method != http.MethodGet {
+		if body != nil {
+			for key, value := range formValues {
+				query.Add(key, fmt.Sprint(value))
+			}
+		} else {
+			form := make(url.Values, len(formValues))
+			for key, value := range formValues {
+				form.Set(key, fmt.Sprint(value))
+			}
+			contentType = "application/x-www-form-urlencoded; charset=UTF-8"
+			body = []byte(form.Encode())
+		}
+	}
 
-	var graphqlBody map[string]interface{}
 	if transportConfig.Transport == integrationTransportGraphQL {
-		graphqlBody, err = createGraphQLIntegrationRequestBody(d.router, operation, transportConfig, inFieldMap, protectedHeaders, protectedQueryParams)
+		graphqlBody, err := createGraphQLIntegrationRequestBody(d.router, operation, transportConfig, inFieldMap, protectedHeaders, protectedQueryParams)
 		if err != nil {
 			return nil, nil, []error{err}
+		}
+		method = http.MethodPost
+		contentType = "application/json; charset=UTF-8"
+		body, err = stdjson.Marshal(graphqlBody)
+		if err != nil {
+			return nil, nil, []error{api2go.NewHTTPError(nil, "invalid integration request body", http.StatusBadRequest)}
 		}
 	}
 
@@ -307,7 +343,6 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 	if err := resource.EnsureActionReservationDeadline(httpRequest, deadline, transaction); err != nil {
 		return nil, nil, []error{err}
 	}
-	arguments = append(arguments, workContext)
 
 	if transaction != nil {
 		err = transaction.Commit()
@@ -320,12 +355,8 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 	}
 
 	switch transportConfig.Transport {
-	case integrationTransportGraphQL:
-		arguments = append(arguments, req.BodyJSON(graphqlBody))
-		resp, err = r.Post(url, arguments...)
-		method = "post"
 	case integrationTransportWebSocket:
-		res, statusCode, err := executeWebSocketIntegrationTransport(workContext, url, operation, transportConfig, inFieldMap, transportAuth)
+		res, statusCode, err := executeWebSocketIntegrationTransport(workContext, requestURL, operation, transportConfig, inFieldMap, transportAuth)
 		if transaction != nil && d.cruds["world"] != nil {
 			newTransaction, beginErr := d.cruds["world"].Connection().Beginx()
 			if beginErr != nil {
@@ -360,36 +391,42 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 			resource.NewActionResponse(responseType, res),
 			resource.NewActionResponse(d.integration.Name+"."+request.Method+".statusCode", statusCode),
 		}, nil
-	case integrationTransportREST:
-		switch strings.ToLower(method) {
-		case "post":
-			resp, err = r.Post(url, arguments...)
-
-		case "get":
-			resp, err = r.Get(url, arguments...)
-		case "delete":
-			resp, err = r.Delete(url, arguments...)
-		case "patch":
-			resp, err = r.Patch(url, arguments...)
-		case "put":
-			resp, err = r.Put(url, arguments...)
-		case "options":
-			resp, err = r.Options(url, arguments...)
-
-		}
 	}
 
+	upstreamRequest, err := http.NewRequestWithContext(workContext, method, requestURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, []error{integrationHTTPUpstreamError(err, "integration upstream unavailable")}
+	}
+	if encodedQuery := query.Encode(); encodedQuery != "" {
+		if upstreamRequest.URL.RawQuery != "" {
+			upstreamRequest.URL.RawQuery += "&"
+		}
+		upstreamRequest.URL.RawQuery += encodedQuery
+	}
+	if contentType != "" && headers.Get("Content-Type") == "" {
+		headers.Set("Content-Type", contentType)
+	}
+	upstreamRequest.Header = headers
+	if host := headers.Get("Host"); host != "" {
+		upstreamRequest.Host = host
+	}
+
+	resp, err := http.DefaultClient.Do(upstreamRequest)
 	if err != nil {
 		return nil, nil, []error{integrationHTTPUpstreamError(err, "integration upstream unavailable")}
 	}
 
 	var res map[string]interface{}
-	err = resp.ToJSON(&res)
+	body, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err == nil {
+		err = stdjson.Unmarshal(body, &res)
+	}
 	if err != nil {
 		return nil, nil, []error{integrationHTTPUpstreamError(err, "invalid integration upstream response")}
 	}
 
-	status := resp.Response().StatusCode
+	status := resp.StatusCode
 	if status >= http.StatusBadRequest {
 		failure := api2go.NewHTTPError(nil, "integration provider rejected request", status)
 		failure.Errors = []api2go.Error{{Title: "integration provider rejected request", Meta: map[string]interface{}{
@@ -409,10 +446,10 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 	}
 
 	responseType := d.integration.Name + "." + request.Method + ".response"
-	responder := resource.NewResponse(nil, integrationResponseModel(responseType, res), resp.Response().StatusCode, nil)
+	responder := resource.NewResponse(nil, integrationResponseModel(responseType, res), status, nil)
 	return responder, []actionresponse.ActionResponse{
 		resource.NewActionResponse(responseType, res),
-		resource.NewActionResponse(d.integration.Name+"."+request.Method+".statusCode", resp.Response().StatusCode),
+		resource.NewActionResponse(d.integration.Name+"."+request.Method+".statusCode", status),
 	}, nil
 }
 
@@ -663,7 +700,7 @@ func selectedIntegrationServerBaseURL(router *openapi3.T, pathItem *openapi3.Pat
 }
 
 func createIntegrationMultipartBody(media *openapi3.MediaType, values map[string]interface{}) ([]byte, string, error) {
-	if media == nil || media.Schema == nil || media.Schema.Value == nil || media.Schema.Value.Type != "object" {
+	if media == nil || media.Schema == nil || media.Schema.Value == nil || !media.Schema.Value.Type.Is("object") {
 		return nil, "", errors.New("multipart request body must have an object schema")
 	}
 	schema := media.Schema.Value
@@ -672,7 +709,7 @@ func createIntegrationMultipartBody(media *openapi3.MediaType, values map[string
 		if property == nil || property.Value == nil {
 			return nil, "", fmt.Errorf("multipart field %s has no schema", name)
 		}
-		if property.Value.Type == "string" && property.Value.Format == "binary" {
+		if property.Value.Type.Is("string") && property.Value.Format == "binary" {
 			files = append(files, name)
 		} else {
 			fields = append(fields, name)
@@ -724,7 +761,7 @@ func createIntegrationMultipartBody(media *openapi3.MediaType, values map[string
 			if contentType == "" {
 				contentType = "application/octet-stream"
 			}
-		} else if schema.Properties[name].Value.Type == "object" || schema.Properties[name].Value.Type == "array" {
+		} else if schema.Properties[name].Value.Type.Is("object") || schema.Properties[name].Value.Type.Is("array") {
 			var err error
 			contents, err = stdjson.Marshal(value)
 			if err != nil {
@@ -887,7 +924,7 @@ func isIntegrationRuntimeParameter(
 			return true
 		}
 	}
-	if router == nil || router.Components.SecuritySchemes == nil {
+	if router == nil || router.Components == nil {
 		return false
 	}
 	for _, securityRef := range router.Components.SecuritySchemes {
@@ -937,7 +974,7 @@ func (d *integrationActionPerformer) resolveIntegrationTransportAuth(
 	authType := strings.ToLower(d.integration.AuthenticationType)
 	requirements := resource.EffectiveIntegrationSecurityRequirements(d.router, operation)
 	var credential *dbresourceinterface.Credential
-	var oauthHeader req.Header
+	var oauthHeader map[string]string
 	var selectorPresent bool
 
 	switch authType {
@@ -986,12 +1023,16 @@ func (d *integrationActionPerformer) resolveIntegrationTransportAuth(
 		}
 	}
 
+	var schemes openapi3.SecuritySchemes
+	if d.router.Components != nil {
+		schemes = d.router.Components.SecuritySchemes
+	}
 	var lastErr error
 	for _, requirement := range requirements {
 		if len(requirement) == 0 {
 			continue
 		}
-		supported, requirementErr := resource.IntegrationSecurityRequirementSupported(authType, requirement, d.router.Components.SecuritySchemes)
+		supported, requirementErr := resource.IntegrationSecurityRequirementSupported(authType, requirement, schemes)
 		if requirementErr != nil {
 			return empty, requirementErr
 		}
@@ -1007,7 +1048,7 @@ func (d *integrationActionPerformer) resolveIntegrationTransportAuth(
 		sort.Strings(schemeNames)
 		complete := true
 		for _, schemeName := range schemeNames {
-			scheme := d.router.Components.SecuritySchemes[schemeName].Value
+			scheme := schemes[schemeName].Value
 			var part integrationTransportAuth
 			switch authType {
 			case "oauth2":
@@ -1100,17 +1141,6 @@ func mergeIntegrationCookieHeaders(first string, second string) (string, error) 
 		}
 	}
 	return strings.Join(ordered, "; "), nil
-}
-
-func integrationTransportAuthArguments(auth integrationTransportAuth) []interface{} {
-	arguments := make([]interface{}, 0, 2)
-	if len(auth.Headers) > 0 {
-		arguments = append(arguments, req.Header(auth.Headers))
-	}
-	if len(auth.QueryParams) > 0 {
-		arguments = append(arguments, req.QueryParam(auth.QueryParams))
-	}
-	return arguments
 }
 
 func executeWebSocketIntegrationTransport(
@@ -1406,7 +1436,7 @@ func (d *integrationActionPerformer) oauth2AuthorizationHeader(
 	inFieldMap map[string]interface{},
 	authKeys map[string]interface{},
 	transaction *sqlx.Tx,
-) (req.Header, error) {
+) (map[string]string, error) {
 	oauthTokenId := daptinid.InterfaceToDIR(inFieldMap["oauth_token_id"])
 	if oauthTokenId == daptinid.NullReferenceId {
 		return nil, errors.New("oauth_token_id is required for oauth2 integration execution")
@@ -1422,13 +1452,13 @@ func (d *integrationActionPerformer) oauth2AuthorizationHeader(
 	return d.oauth2HeaderForTokenReference(oauthTokenId, transaction)
 }
 
-func (d *integrationActionPerformer) oauth2HeaderForTokenReference(oauthTokenId daptinid.DaptinReferenceId, transaction *sqlx.Tx) (req.Header, error) {
+func (d *integrationActionPerformer) oauth2HeaderForTokenReference(oauthTokenId daptinid.DaptinReferenceId, transaction *sqlx.Tx) (map[string]string, error) {
 	oauthToken, _, err := d.cruds["oauth_token"].GetTokenByTokenReferenceId(oauthTokenId, transaction)
 	if err != nil {
 		return nil, err
 	}
 
-	return req.Header{
+	return map[string]string{
 		"Authorization": "Bearer " + oauthToken.AccessToken,
 	}, nil
 }
@@ -1622,7 +1652,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 	}
 
 	switch {
-	case schema.Type == "boolean":
+	case schema.Type.Is("boolean"):
 		value, ok := values[name]
 
 		if !ok {
@@ -1643,7 +1673,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 		}
 
 		return false, nil
-	case schema.Type == "number", schema.Type == "integer":
+	case schema.Type.Is("number"), schema.Type.Is("integer"):
 
 		value := values[name]
 		intValue := int64(0)
@@ -1665,12 +1695,12 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 			}
 		}
 
-		if schema.Type == "integer" {
+		if schema.Type.Is("integer") {
 			return int(value.(float64)), nil
 		}
 
 		return value, nil
-	case schema.Type == "string":
+	case schema.Type.Is("string"):
 		str := values[name]
 		if str == nil {
 			return nil, nil
@@ -1678,7 +1708,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 
 		example := str.(string)
 		return example, nil
-	case schema.Type == "array", schema.Items != nil:
+	case schema.Type.Is("array"), schema.Items != nil:
 
 		val := values[name]
 
@@ -1728,7 +1758,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 		}
 
 		return items, nil
-	case schema.Type == "object":
+	case schema.Type.Is("object"):
 		if len(schema.Properties) == 0 {
 			if name == "" {
 				value := values["body"]
@@ -1768,7 +1798,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 			isEmpty = false
 			if mediaType == "application/x-www-form-urlencoded" {
 
-				if v.Value.Type == "array" {
+				if v.Value.Type.Is("array") {
 
 					for _, val := range ex.([]interface{}) {
 
@@ -1782,7 +1812,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 							newObjectInstance[fmt.Sprintf("%s[]", suffix+k)] = val
 						}
 					}
-				} else if v.Value.Type == "object" {
+				} else if v.Value.Type.Is("object") {
 					if suffix == "" {
 						for k1, v := range ex.(map[string]interface{}) {
 							newObjectInstance[fmt.Sprintf("%s[%s]", k, k1)] = v
@@ -1799,8 +1829,8 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 
 		}
 
-		if schema.AdditionalProperties != nil && schema.AdditionalProperties.Value != nil {
-			addl := schema.AdditionalProperties.Value
+		if schema.AdditionalProperties.Schema != nil && schema.AdditionalProperties.Schema.Value != nil {
+			addl := schema.AdditionalProperties.Schema.Value
 
 			if !excludeFromMode(mode, addl) {
 				ex, err := CreateRequestBody(mode, mediaType, suffix+name, addl, values)
@@ -1813,7 +1843,7 @@ func CreateRequestBody(mode Mode, mediaType string, name string, schema *openapi
 				}
 			}
 		}
-		if schema.AdditionalPropertiesAllowed != nil && *schema.AdditionalPropertiesAllowed {
+		if schema.AdditionalProperties.Has != nil && *schema.AdditionalProperties.Has {
 			valMap, ok := values[name].(map[string]interface{})
 			if ok {
 				for key, val := range valMap {
@@ -2020,7 +2050,7 @@ func NewIntegrationActionPerformer(integration resource.Integration, initConfig 
 	pathMap := make(map[string]string)
 	methodMap := make(map[string]string)
 	count := 0
-	for path, pathItem := range router.Paths {
+	for path, pathItem := range router.Paths.Map() {
 		if pathItem == nil {
 			log.Warnf("Skipping nil path item in integration spec [%s] path=[%s]", integration.Name, path)
 			continue

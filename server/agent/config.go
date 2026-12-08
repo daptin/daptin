@@ -160,7 +160,7 @@ func (c *Config) validate() error {
 		names[b.Name] = true
 		if schema, err := argumentSchema(b.Parameters); err != nil {
 			return fmt.Errorf("tool %s: %w", b.Name, err)
-		} else if schema.Type != "object" {
+		} else if !schema.Type.Is("object") {
 			return errors.New("tool parameters must describe an object")
 		}
 	}

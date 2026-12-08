@@ -1,6 +1,8 @@
 package server
 
 import (
+	"database/sql"
+	stdjson "encoding/json"
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/auth"
@@ -236,6 +238,21 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 		Fields: graphql.Fields{
 			"ResponseType": &graphql.Field{
 				Type: graphql.String,
+			},
+			"Payload": {
+				Type:        resource.ColumnManager.GetGraphqlType("json"),
+				Description: "The action's response attributes as JSON.",
+				Resolve: func(p graphql.ResolveParams) (interface{}, error) {
+					response := p.Source.(actionresponse.ActionResponse)
+					if response.Attributes == nil {
+						return nil, nil
+					}
+					payload, err := stdjson.Marshal(response.Attributes)
+					if err != nil {
+						return nil, err
+					}
+					return stdjson.RawMessage(payload), nil
+				},
 			},
 			"Attributes": &graphql.Field{
 				Type: graphql.NewObject(graphql.ObjectConfig{
@@ -644,9 +661,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					}
 
 					defer transaction.Commit()
-					perm := resources[table.TableName].GetObjectPermissionByWhereClause("world", "table_name", table.TableName, transaction)
-					if sessionUser == nil || !perm.CanExecute(sessionUser.UserReferenceId, sessionUser.Groups, resources[table.TableName].AdministratorGroupId) ||
-						!perm.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, resources[table.TableName].AdministratorGroupId) {
+					if !resources[table.TableName].CanAggregate(sessionUser, transaction) {
 						return nil, errors.New("unauthorized")
 					}
 
@@ -706,9 +721,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 						return nil, errors.New("invalid aggregation query")
 					}
 					for _, joinTable := range joinTables {
-						joinPermission := resources[joinTable].GetObjectPermissionByWhereClause("world", "table_name", joinTable, transaction)
-						if !joinPermission.CanExecute(sessionUser.UserReferenceId, sessionUser.Groups, resources[table.TableName].AdministratorGroupId) ||
-							!joinPermission.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, resources[table.TableName].AdministratorGroupId) {
+						if !resources[joinTable].CanAggregate(sessionUser, transaction) {
 							return nil, errors.New("unauthorized")
 						}
 					}
@@ -780,7 +793,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					req := api2go.Request{
 						PlainRequest: pr,
 					}
-					transaction, err := resources[table.TableName].Connection().Beginx()
+					transaction, err := resources[table.TableName].BeginResourceMutation(&req)
 					if err != nil {
 						return nil, err
 					}
@@ -832,7 +845,20 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 						sessionUser = sessionUserInterface.(*auth.SessionUser)
 					}
 
-					transaction, err := resources[table.TableName].Connection().Beginx()
+					ur, _ := url.Parse("/api/" + table.TableName)
+
+					pr := &http.Request{
+						Method: "PATCH",
+						URL:    ur,
+					}
+
+					pr = pr.WithContext(params.Context)
+
+					req := api2go.Request{
+						PlainRequest: pr,
+					}
+
+					transaction, err := resources[table.TableName].BeginResourceMutation(&req)
 					if err != nil {
 						return nil, err
 					}
@@ -877,19 +903,6 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					delete(args, "reference_id")
 
 					obj.SetAttributes(args)
-					ur, _ := url.Parse("/api/" + table.TableName)
-
-					pr := &http.Request{
-						Method: "PATCH",
-						URL:    ur,
-					}
-
-					pr = pr.WithContext(params.Context)
-
-					req := api2go.Request{
-						PlainRequest: pr,
-					}
-
 					created, err := resources[table.TableName].UpdateWithTransaction(obj, req, transaction)
 
 					if err != nil {
@@ -925,7 +938,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 						PlainRequest: pr,
 					}
 
-					transaction, err := resources[table.TableName].Connection().Beginx()
+					transaction, err := resources[table.TableName].BeginResourceMutation(&req)
 					if err != nil {
 						return nil, err
 					}
@@ -994,18 +1007,21 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 						Attributes: attributes,
 					}
 
-					transaction, err := resources[action.OnType].Connection().Beginx()
+					transaction, err := resources[action.OnType].BeginResourceMutation(&req)
 					if err != nil {
 						return nil, err
 					}
-					defer transaction.Commit()
+					defer transaction.Rollback()
 
 					response, err := resources[action.OnType].HandleActionRequest(actionRequest, req, transaction)
 					if err != nil {
-						transaction.Rollback()
+						return response, err
+					}
+					if err := transaction.Commit(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+						return nil, fmt.Errorf("commit action transaction: %w", err)
 					}
 
-					return response, err
+					return response, nil
 				},
 			}
 		}(a)

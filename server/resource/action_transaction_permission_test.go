@@ -97,9 +97,8 @@ func TestPermissionLookupsShareCacheAndInvalidation(t *testing.T) {
 		"__type": "user_account", "reference_id": userRef,
 		"permission": int64(auth.DEFAULT_PERMISSION),
 	}, tx)
-	fromWhere := crud.GetObjectPermissionByWhereClauseWithTransaction("user_account", "id", "1", tx)
 	fromMethod := crud.GetObjectPermissionByReferenceId("user_account", userRef, tx)
-	for _, value := range []permission.PermissionInstance{fromRow, fromWhere, fromMethod} {
+	for _, value := range []permission.PermissionInstance{fromRow, fromMethod} {
 		if value.Permission != perm.Permission || value.UserId != perm.UserId {
 			t.Fatalf("permission paths diverged: %#v vs %#v", value, perm)
 		}
@@ -107,22 +106,28 @@ func TestPermissionLookupsShareCacheAndInvalidation(t *testing.T) {
 	if _, err := dm.Get(context.Background(), "row-permission-user_account-"+userRef.String()); err == nil {
 		t.Fatal("row lookup wrote a second permission entry")
 	}
-	if _, err := dm.Get(context.Background(), "object-permission-user_account_id_1"); err == nil {
-		t.Fatal("where lookup wrote a second permission entry")
-	}
 
 	groupRef := makeRefId()
-	if _, err := tx.Exec(`insert into usergroup (id, reference_id, permission) values (?, ?, ?)`, 1, groupRef[:], int64(auth.GroupRead)); err != nil {
+	effective := auth.GuestPeek | auth.GroupRead
+	persisted := effective | auth.UserCRUD | auth.UserExecute
+	if _, err := tx.Exec(`insert into usergroup (id, reference_id, permission) values (?, ?, ?)`, 1, groupRef[:], int64(persisted)); err != nil {
 		t.Fatal(err)
 	}
 	group := crud.GetRowPermissionWithTransaction(map[string]interface{}{
 		"__type": "usergroup", "reference_id": makeRefId(),
 		"relation_reference_id": groupRef, "permission": int64(auth.DEFAULT_PERMISSION),
 	}, tx)
-	if group.Permission != auth.GroupRead || len(group.UserGroupId) != 1 || group.UserGroupId[0].GroupReferenceId != groupRef {
+	if group.Permission != effective || len(group.UserGroupId) != 1 || group.UserGroupId[0].GroupReferenceId != groupRef {
 		t.Fatalf("related group used join permissions instead of group permissions: %#v", group)
 	}
-
+	var stored auth.AuthPermission
+	if err := tx.Get(&stored, "SELECT permission FROM usergroup WHERE id = 1"); err != nil || stored != persisted {
+		t.Fatalf("loading group permissions changed the persisted mask: %d, %v", stored, err)
+	}
+	// With no transaction, this lookup must use the warmed cache.
+	if cached := getRowPermissionByReference("usergroup", groupRef, nil, nil); cached.Permission != effective {
+		t.Fatalf("effective group permission from cache = %d, want %d", cached.Permission, effective)
+	}
 }
 
 func TestUpdateWithoutFiltersReturnsErrorWhenVersionMatchesNoRows(t *testing.T) {

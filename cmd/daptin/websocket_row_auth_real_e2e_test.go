@@ -119,7 +119,8 @@ func TestWebSocketRowAuthorizationRealE2E(t *testing.T) {
 	otherID := accessGroupsE2EFindResourceID(t, client, base, admin, "user_account", "email", "ws-other@test.local")
 	group := accessGroupsE2ECreateUsergroup(t, client, base, admin, "ws-readers")
 	readerID := accessGroupsE2EFindResourceID(t, client, base, admin, "user_account", "email", "ws-reader@test.local")
-	accessGroupsE2ECreateJoin(t, client, base, admin, "user_account_user_account_id_has_usergroup_usergroup_id", map[string]interface{}{"user_account_id": readerID, "usergroup_id": group}, 0)
+	groupLink := map[string]interface{}{"data": []map[string]string{{"type": "usergroup", "id": group}}}
+	accessGroupsE2EAssertStatus(t, client, http.MethodPost, base+"/api/user_account/"+readerID+"/relationships/usergroup_id", admin, groupLink, http.StatusNoContent)
 	const topic = "ws_acl_probe"
 	sockets := map[string]*websocket.Conn{
 		"owner": websocketRowAuthDial(t, base, owner, topic), "other": websocketRowAuthDial(t, base, other, topic),
@@ -172,14 +173,23 @@ func TestWebSocketRowAuthorizationRealE2E(t *testing.T) {
 	accessGroupsE2EAssertStatus(t, client, http.MethodGet, base+"/api/"+topic+"/"+id, other, nil, http.StatusForbidden)
 	accessGroupsE2EAssertStatus(t, client, http.MethodPost, base+"/action/"+topic+"/change_label", owner, map[string]interface{}{"attributes": map[string]interface{}{"record_id": id, "label": "action"}}, http.StatusOK)
 	phase("update", id, false)
-	joinEntity := topic + "_" + topic + "_id_has_usergroup_usergroup_id"
-	share := func() string {
-		return accessGroupsE2ECreateJoin(t, client, base, admin, joinEntity, map[string]interface{}{topic + "_id": id, "usergroup_id": group}, int64(auth.GroupRead))
+	sharingURL := base + "/api/" + topic + "/" + id + "/relationships/usergroup_id"
+	share := func() {
+		accessGroupsE2EAssertStatus(t, client, http.MethodPost, sharingURL, admin, groupLink, http.StatusNoContent)
 	}
-	join := share()
+	share()
+	phase("update", id, true)
 	patch("shared")
 	phase("update", id, true)
-	accessGroupsE2EAssertStatus(t, client, http.MethodDelete, base+"/api/"+joinEntity+"/"+join, admin, nil, http.StatusOK)
+	membershipURL := base + "/api/user_account/" + readerID + "/relationships/usergroup_id"
+	accessGroupsE2EAssertStatus(t, client, http.MethodDelete, membershipURL, admin, groupLink, http.StatusNoContent)
+	patch("membership-revoked")
+	phase("update", id, false)
+	accessGroupsE2EAssertStatus(t, client, http.MethodPost, membershipURL, admin, groupLink, http.StatusNoContent)
+	patch("membership-restored")
+	phase("update", id, true)
+	accessGroupsE2EAssertStatus(t, client, http.MethodDelete, sharingURL, admin, groupLink, http.StatusNoContent)
+	phase("update", id, false)
 	patch("revoked")
 	phase("update", id, false)
 
@@ -231,6 +241,7 @@ func TestWebSocketRowAuthorizationRealE2E(t *testing.T) {
 		}
 	}
 	share()
+	phase("update", id, true)
 	patch("shared-for-delete")
 	phase("update", id, true)
 	accessGroupsE2EAssertStatus(t, client, http.MethodDelete, base+"/api/"+topic+"/"+id, owner, nil, http.StatusOK)

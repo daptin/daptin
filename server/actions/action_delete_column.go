@@ -2,6 +2,9 @@ package actions
 
 import (
 	"context"
+	"net/http"
+	"net/url"
+
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
 	daptinid "github.com/daptin/daptin/server/id"
@@ -9,8 +12,6 @@ import (
 	"github.com/daptin/daptin/server/table_info"
 	"github.com/jmoiron/sqlx"
 	"github.com/pkg/errors"
-	"net/http"
-	"net/url"
 )
 
 type deleteWorldColumnPerformer struct {
@@ -32,6 +33,9 @@ func (d *deleteWorldColumnPerformer) DoAction(request actionresponse.Outcome, in
 	if !ok || columnToDelete == "" {
 		return nil, nil, []error{errors.New("column name is required")}
 	}
+	if !schemaActionIdentifier.MatchString(columnToDelete) {
+		return nil, nil, []error{api2go.NewHTTPError(nil, "invalid column identifier", http.StatusBadRequest)}
+	}
 	sourceRequest, ok := inFields["httpRequest"].(*http.Request)
 	if !ok || sourceRequest == nil {
 		return nil, nil, []error{errors.New("action request is missing")}
@@ -39,19 +43,22 @@ func (d *deleteWorldColumnPerformer) DoAction(request actionresponse.Outcome, in
 
 	sessionUser := inFields["sessionUser"]
 
-	table, err := d.cruds["world"].GetReferenceIdToObjectWithTransaction("world", worldID, transaction)
+	tableData, err := d.cruds["world"].GetReferenceIdToObjectWithTransaction("world", worldID, transaction)
 	if err != nil {
 		return nil, nil, []error{err}
 	}
 
-	tableData := table
-
-	schemaJson := tableData["world_schema_json"]
+	tableName := resource.StringOrEmpty(tableData["table_name"])
+	if !schemaActionIdentifier.MatchString(tableName) {
+		return nil, nil, []error{api2go.NewHTTPError(nil, "invalid table identifier", http.StatusBadRequest)}
+	}
 
 	var tableSchema table_info.TableInfo
-	err = json.Unmarshal([]byte(schemaJson.(string)), &tableSchema)
-	if err != nil {
-		return nil, nil, []error{err}
+	if err := json.Unmarshal([]byte(resource.StringOrEmpty(tableData["world_schema_json"])), &tableSchema); err != nil {
+		return nil, nil, []error{api2go.NewHTTPError(nil, "invalid table schema", http.StatusBadRequest)}
+	}
+	if tableSchema.TableName != tableName {
+		return nil, nil, []error{api2go.NewHTTPError(nil, "table schema does not match world table name", http.StatusBadRequest)}
 	}
 
 	ur, _ := url.Parse("/world")
@@ -81,12 +88,12 @@ func (d *deleteWorldColumnPerformer) DoAction(request actionresponse.Outcome, in
 	}
 	tableSchema.Columns = newColumns
 
-	schemaJson, err = json.Marshal(tableSchema)
+	schemaJson, err := json.Marshal(tableSchema)
 	if err != nil {
 		return nil, nil, []error{err}
 	}
 
-	_, err = transaction.ExecContext(sourceRequest.Context(), "alter table "+tableSchema.TableName+" drop column "+columnToDelete)
+	_, err = transaction.ExecContext(sourceRequest.Context(), "alter table "+tableName+" drop column "+columnToDelete)
 	if err != nil {
 		return nil, nil, []error{err}
 	}

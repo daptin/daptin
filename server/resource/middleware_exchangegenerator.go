@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -128,7 +129,7 @@ func (em *exchangeMiddleware) InterceptBefore(dr *DbResource, req *api2go.Reques
 			//client := oauthDesc.Client(ctx, token)
 
 			log.Printf("executing before exchange: %v -> %v", exchange.SourceType, exchange.TargetType)
-			exchangeResult, succeeded, err := em.execute(exchange, resultRow, transaction)
+			exchangeResult, succeeded, err := em.execute(req.PlainRequest.Context(), exchange, resultRow, transaction)
 			if err != nil {
 				return nil, err
 			}
@@ -272,9 +273,9 @@ func exchangeEnqueueRow(resultRow map[string]interface{}, method string) (map[st
 	return enqueueRow, nil
 }
 
-func (em *exchangeMiddleware) execute(exchange ExchangeContract, row map[string]interface{},
+func (em *exchangeMiddleware) execute(ctx context.Context, exchange ExchangeContract, row map[string]interface{},
 	transaction *sqlx.Tx) (map[string]interface{}, bool, error) {
-	result, executionErr := NewExchangeExecution(exchange, em.cruds).Execute([]map[string]interface{}{row}, transaction)
+	result, executionErr := NewExchangeExecution(exchange, em.cruds).execute(ctx, []map[string]interface{}{row}, transaction)
 	if executionErr == nil {
 		return result, true, nil
 	}

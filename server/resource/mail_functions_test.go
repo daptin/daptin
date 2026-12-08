@@ -369,6 +369,9 @@ func newSentMailTestCrudGraph(t *testing.T, db *sqlx.DB, adminGroupRef daptinid.
 		crud.Cruds = cruds
 		crud.AdministratorGroupId = adminGroupRef
 	}
+	if err := LoadWorldReferences(db, cruds); err != nil {
+		t.Fatalf("load world references: %v", err)
+	}
 	oldUserAccountCrud := CRUD_MAP[USER_ACCOUNT_TABLE_NAME]
 	CRUD_MAP[USER_ACCOUNT_TABLE_NAME] = userAccountCrud
 	t.Cleanup(func() {
