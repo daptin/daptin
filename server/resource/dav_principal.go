@@ -108,7 +108,7 @@ func (b *DaptinDAVBackend) davPrincipalReferable(table string, ref daptinid.Dapt
 	user := b.sessionUser.UserReferenceId
 	groups := b.sessionUser.Groups
 	tableGrant := crud.GetTablePermission(table, tx)
-	rowGrant := GetObjectPermissionByReferenceIdWithTransaction(table, ref, tx)
+	rowGrant := getRowPermissionByReference(table, ref, nil, tx)
 	return tableGrant.CanRefer(user, groups, admin) && rowGrant.CanRefer(user, groups, admin)
 }
 

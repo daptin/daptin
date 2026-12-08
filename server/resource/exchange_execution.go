@@ -499,7 +499,7 @@ func (service *ExchangeExecutionService) loadAttempt(id int64, transaction *sqlx
 	if err != nil {
 		return row, exchange, nil, "source_not_found", err
 	}
-	sourcePermission := (*service.cruds)[sourceType].GetObjectPermissionByReferenceId(sourceType, sourceReference, transaction)
+	sourcePermission := getRowPermissionByReference(sourceType, sourceReference, nil, transaction)
 	if !sourcePermission.CanRead(executionUser.UserReferenceId, executionUser.Groups,
 		(*service.cruds)[sourceType].AdministratorGroupId) {
 		return row, exchange, nil, "source_read_denied", fmt.Errorf("data exchange user cannot read source")

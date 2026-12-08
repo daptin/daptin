@@ -176,6 +176,7 @@ func (dbResource *DbResource) GetObjectPermissionByReferenceId(objectType string
 // Return a PermissionInstance
 // Return a NoPermissionToAnyone if no such object exist
 // The caller supplies an active transaction, including when Olric is enabled.
+// Use GetRowPermissionWithTransaction when the row may be a usergroup.
 func GetObjectPermissionByReferenceIdWithTransaction(objectType string, referenceId daptinid.DaptinReferenceId, transaction *sqlx.Tx) permission.PermissionInstance {
 
 	cacheKey := fmt.Sprintf("object-permission-%v-%v", objectType, referenceId)
@@ -1266,14 +1267,25 @@ func (dbResource *DbResource) GetRowPermissionWithTransaction(row map[string]int
 	if referenceID == daptinid.NullReferenceId {
 		referenceID = daptinid.InterfaceToDIR(row["id"])
 	}
-	// Related usergroup results carry the join reference as reference_id.
-	// Their permissions belong to the actual usergroup record.
+	return getRowPermissionByReference(rowType, referenceID, row, transaction)
+}
+
+func getRowPermissionByReference(rowType string, referenceID daptinid.DaptinReferenceId, row map[string]interface{}, tx *sqlx.Tx) permission.PermissionInstance {
 	if rowType == "usergroup" {
+		// A related group carries the join ID in reference_id.
 		if group := daptinid.InterfaceToDIR(row["relation_reference_id"]); group != daptinid.NullReferenceId {
 			referenceID = group
 		}
+		return getUsergroupPermission(referenceID, tx)
 	}
-	return GetObjectPermissionByReferenceIdWithTransaction(rowType, referenceID, transaction)
+	return GetObjectPermissionByReferenceIdWithTransaction(rowType, referenceID, tx)
+}
+
+func getUsergroupPermission(referenceID daptinid.DaptinReferenceId, tx *sqlx.Tx) permission.PermissionInstance {
+	perm := GetObjectPermissionByReferenceIdWithTransaction("usergroup", referenceID, tx)
+	// A built-in group has membership grants and no owner.
+	perm.Permission &^= auth.UserCRUD | auth.UserExecute
+	return perm
 }
 
 func (dbResource *DbResource) GetRowsByWhereClause(typeName string, includedRelations map[string]bool, transaction *sqlx.Tx, where ...goqu.Ex) (

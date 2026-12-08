@@ -38,7 +38,7 @@ import (
 
 func (dbResource *DbResource) CreateWithoutFilter(obj interface{}, req api2go.Request, createTransaction *sqlx.Tx) (result map[string]interface{}, err error) {
 	return dbResource.createWithoutFilter(obj, req, createTransaction, func(namespace string, referenceID daptinid.DaptinReferenceId) bool {
-		permission := GetObjectPermissionByReferenceIdWithTransaction(namespace, referenceID, createTransaction)
+		permission := getRowPermissionByReference(namespace, referenceID, nil, createTransaction)
 		user, _ := req.PlainRequest.Context().Value("user").(*auth.SessionUser)
 		if user == nil {
 			user = &auth.SessionUser{}

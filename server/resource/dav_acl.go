@@ -118,7 +118,7 @@ func (a *davACLAdapter) getPrincipal(requestPath, expectedKind, tableName string
 	}
 	admin := a.b.cruds[tableName].AdministratorGroupId
 	table := a.b.cruds[tableName].GetTablePermission(tableName, tx)
-	row := GetObjectPermissionByReferenceIdWithTransaction(tableName, ref, tx)
+	row := getRowPermissionByReference(tableName, ref, nil, tx)
 	if !table.CanRefer(a.b.sessionUser.UserReferenceId, a.b.sessionUser.Groups, admin) ||
 		!row.CanRefer(a.b.sessionUser.UserReferenceId, a.b.sessionUser.Groups, admin) {
 		return webdav.NewHTTPError(http.StatusForbidden, errors.New("DAV principal denied"))

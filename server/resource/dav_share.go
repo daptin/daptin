@@ -78,7 +78,7 @@ func (a *davShareAction) applyAuthorized(collectionID int64, collectionRef, grou
 	admin := a.cruds[a.collectionTable].AdministratorGroupId
 	if grant != 0 && !IsAdminWithTransaction(active, tx) {
 		groupTable := a.cruds["usergroup"].GetTablePermission("usergroup", tx)
-		groupRow := GetObjectPermissionByReferenceIdWithTransaction("usergroup", groupRef, tx)
+		groupRow := getUsergroupPermission(groupRef, tx)
 		if !groupTable.CanRefer(active.UserReferenceId, active.Groups, admin) ||
 			!groupRow.CanRefer(active.UserReferenceId, active.Groups, admin) {
 			return api2go.NewHTTPError(errors.New("usergroup reference denied"), "usergroup reference denied", http.StatusForbidden)

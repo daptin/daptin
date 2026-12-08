@@ -41,7 +41,7 @@ func (versionConflictError) Is(target error) bool { return target == ErrVersionC
 // - 204 No Content: Update was successful, no fields were changed by the server, return nothing
 func (dbResource *DbResource) UpdateWithoutFilters(obj interface{}, req api2go.Request, updateTransaction *sqlx.Tx) (result map[string]interface{}, err error) {
 	return dbResource.updateWithoutFilters(obj, req, updateTransaction, func(namespace string, referenceID daptinid.DaptinReferenceId) bool {
-		permission := GetObjectPermissionByReferenceIdWithTransaction(namespace, referenceID, updateTransaction)
+		permission := getRowPermissionByReference(namespace, referenceID, nil, updateTransaction)
 		user, _ := req.PlainRequest.Context().Value("user").(*auth.SessionUser)
 		if user == nil {
 			user = &auth.SessionUser{}
