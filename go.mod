@@ -65,7 +65,6 @@ require (
 	github.com/hashicorp/golang-lru v1.0.2
 	github.com/iancoleman/strcase v0.3.0
 	github.com/icrowley/fake v0.0.0-20240710202011-f797eb4a99c0
-	github.com/imroc/req v0.2.4
 	github.com/jamiealquiza/envy v1.1.0
 	github.com/jinzhu/copier v0.0.0-20180308034124-7e38e58719c3
 	github.com/jlaffaye/ftp v0.2.1-0.20240918233326-1b970516f5d3

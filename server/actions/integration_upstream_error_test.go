@@ -137,3 +137,54 @@ func TestIntegrationHTTPResponsesShareOutcomeContract(t *testing.T) {
 		t.Fatal("authorization error treated as provider JSON")
 	}
 }
+
+func TestRESTIntegrationFormUsesQueryForGetAndBodyForPost(t *testing.T) {
+	const value = "one & two"
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseForm(); err != nil {
+					t.Errorf("parse provider request form: %v", err)
+				}
+				if r.Method != method || r.Form.Get("field") != value {
+					t.Errorf("provider got method %s and form %v", r.Method, r.Form)
+				}
+				if method == http.MethodGet && r.URL.Query().Get("field") != value {
+					t.Errorf("GET form field missing from query: %s", r.URL.RawQuery)
+				}
+				if method == http.MethodPost && (r.PostForm.Get("field") != value || r.URL.Query().Has("field")) {
+					t.Errorf("POST form field sent incorrectly: form %v, query %s", r.PostForm, r.URL.RawQuery)
+				}
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			}))
+			defer upstream.Close()
+
+			operation := &openapi3.Operation{
+				OperationID: "invoke",
+				RequestBody: &openapi3.RequestBodyRef{Value: &openapi3.RequestBody{
+					Content: openapi3.Content{
+						"application/x-www-form-urlencoded": &openapi3.MediaType{
+							Schema: openapi3.NewObjectSchema().WithProperty("field", openapi3.NewStringSchema()).NewRef(),
+						},
+					},
+				}},
+			}
+			performer := &integrationActionPerformer{
+				integration: resource.Integration{Name: "form.example"},
+				router: &openapi3.T{
+					Servers: openapi3.Servers{{URL: upstream.URL}},
+					Paths:   openapi3.NewPaths(openapi3.WithPath("/invoke", &openapi3.PathItem{})),
+				},
+				commandMap:   map[string]*openapi3.Operation{"invoke": operation},
+				pathMap:      map[string]string{"invoke": "/invoke"},
+				methodMap:    map[string]string{"invoke": strings.ToLower(method)},
+				runtimeState: func(*sqlx.Tx) (string, bool, error) { return "form.example", true, nil },
+			}
+
+			responder, _, errs := performer.DoAction(actionresponse.Outcome{Method: "invoke"}, map[string]interface{}{"field": value}, nil)
+			if len(errs) != 0 || responder == nil || responder.StatusCode() != http.StatusOK {
+				t.Fatalf("form integration failed: responder=%v errors=%v", responder, errs)
+			}
+		})
+	}
+}
