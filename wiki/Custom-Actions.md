@@ -596,6 +596,9 @@ credential examples.
 
 ---
 
+For an example that uses a built-in performer inside an app-defined action, see
+[[Booking#compose-a-booking-workflow|Compose a booking workflow]].
+
 ## Conditional Execution
 
 Use the `Condition` field to conditionally execute an OutField.

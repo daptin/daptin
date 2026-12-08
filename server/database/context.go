@@ -92,6 +92,66 @@ func (c contextConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	return &contextConn{Conn: conn}, nil
 }
 
+type commitCallbacksKey struct{}
+
+type commitCallbacks struct {
+	mu        sync.Mutex
+	claimed   bool
+	finished  bool
+	callbacks []func()
+}
+
+// WithCommitCallbacks creates a scope for one transaction started with ctx.
+func WithCommitCallbacks(ctx context.Context) context.Context {
+	return context.WithValue(ctx, commitCallbacksKey{}, &commitCallbacks{})
+}
+
+// OnCommit registers work that runs only after a successful commit. A false
+// return means the context does not belong to an active scoped transaction.
+func OnCommit(ctx context.Context, callback func()) bool {
+	scope, _ := ctx.Value(commitCallbacksKey{}).(*commitCallbacks)
+	if scope == nil {
+		return false
+	}
+	scope.mu.Lock()
+	defer scope.mu.Unlock()
+	if !scope.claimed || scope.finished {
+		return false
+	}
+	scope.callbacks = append(scope.callbacks, callback)
+	return true
+}
+
+func claimCommitCallbacks(ctx context.Context) *commitCallbacks {
+	scope, _ := ctx.Value(commitCallbacksKey{}).(*commitCallbacks)
+	if scope == nil {
+		return nil
+	}
+	scope.mu.Lock()
+	defer scope.mu.Unlock()
+	if scope.claimed {
+		return nil
+	}
+	scope.claimed = true
+	return scope
+}
+
+func (scope *commitCallbacks) finish(committed bool) {
+	if scope == nil {
+		return
+	}
+	scope.mu.Lock()
+	scope.finished = true
+	callbacks := scope.callbacks
+	scope.callbacks = nil
+	scope.mu.Unlock()
+	if committed {
+		for _, callback := range callbacks {
+			callback()
+		}
+	}
+}
+
 type contextConn struct {
 	driver.Conn
 	mu          sync.RWMutex
@@ -124,7 +184,7 @@ func (c *contextConn) BeginTx(ctx context.Context, opts driver.TxOptions) (drive
 	c.mu.Lock()
 	c.transaction = ctx
 	c.mu.Unlock()
-	return &contextTx{Tx: tx, conn: c}, nil
+	return &contextTx{Tx: tx, conn: c, commits: claimCommitCallbacks(ctx)}, nil
 }
 func (c *contextConn) Prepare(query string) (driver.Stmt, error) {
 	return c.PrepareContext(context.Background(), query)
@@ -175,11 +235,22 @@ func (c *contextConn) CheckNamedValue(value *driver.NamedValue) error {
 
 type contextTx struct {
 	driver.Tx
-	conn *contextConn
+	conn    *contextConn
+	commits *commitCallbacks
 }
 
-func (t *contextTx) Commit() error   { defer t.conn.clear(); return t.Tx.Commit() }
-func (t *contextTx) Rollback() error { defer t.conn.clear(); return t.Tx.Rollback() }
+func (t *contextTx) Commit() error {
+	defer t.conn.clear()
+	err := t.Tx.Commit()
+	t.commits.finish(err == nil)
+	return err
+}
+
+func (t *contextTx) Rollback() error {
+	defer t.conn.clear()
+	defer t.commits.finish(false)
+	return t.Tx.Rollback()
+}
 
 type contextStmt struct {
 	driver.Stmt

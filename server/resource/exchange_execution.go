@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/artpar/api2go/v2"
+	"github.com/daptin/daptin/server/database"
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/daptin/server/permission"
 	"github.com/daptin/daptin/server/statementbuilder"
@@ -219,7 +220,8 @@ func (service *ExchangeExecutionService) ProcessPending(transaction *sqlx.Tx) er
 		return fmt.Errorf("commit data exchange execution claim: %w", err)
 	}
 
-	attemptTransaction, err := queue.Connection().Beginx()
+	ctx := database.WithCommitCallbacks(context.Background())
+	attemptTransaction, err := queue.BeginTransaction(ctx)
 	if err != nil {
 		return fmt.Errorf("begin data exchange execution attempt: %w", err)
 	}
@@ -255,7 +257,7 @@ func (service *ExchangeExecutionService) ProcessPending(transaction *sqlx.Tx) er
 		return service.markSucceeded(claim, transaction)
 	}
 
-	if _, err := NewExchangeExecution(exchange, service.cruds).Execute([]map[string]interface{}{source}, transaction); err != nil {
+	if _, err := NewExchangeExecution(exchange, service.cruds).execute(ctx, []map[string]interface{}{source}, transaction); err != nil {
 		_ = transaction.Rollback()
 		failureTransaction, beginErr := queue.Connection().Beginx()
 		if beginErr != nil {

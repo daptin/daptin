@@ -30,7 +30,7 @@ func GetActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 	performers = append(performers, resource.NewSchemaUploadAction(installSchema, cruds["world"]))
 	performers = append(performers, resource.NewRequireCurrentMembershipAction())
 	performers = append(performers, resource.NewCalendarShareAction(cruds))
-	for _, name := range []string{"set_calendar", "resolve", "slots", "reserve", "lookup_attempt", "fence_attempt", "resolve_booking", "status", "cancel", "reschedule"} {
+	for _, name := range []string{"set_calendar", "slots", "reserve", "lookup_attempt", "fence_attempt", "status", "cancel", "reschedule"} {
 		performers = append(performers, resource.NewBookableAction(cruds, name))
 	}
 	performers = append(performers, resource.NewAddressBookShareAction(cruds))

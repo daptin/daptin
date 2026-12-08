@@ -395,6 +395,13 @@ still be denied when adding a join-backed link. Give an application-managed
 association its own resource when you need to delegate its Create or Delete
 policy independently.
 
+Adding or removing a join-backed link runs the generated association resource's
+create or delete lifecycle. Subscribe to that association resource if your
+application needs WebSocket notifications, or use it as the source of an
+after-create or after-delete data exchange. WebSocket subscribers need Read on
+the association row as well as Peek on its table. Delete notifications use the
+row's permissions at deletion time.
+
 Use a non-administrator token when checking your grants. A link that requires
 Refer returns `403` when the target doesn't grant it. For replacement, Refer
 also applies to the links being removed. Run permission checks with a caller

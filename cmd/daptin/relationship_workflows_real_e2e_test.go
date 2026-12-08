@@ -306,3 +306,71 @@ Relations:
 	linkage(membership, admin, group)
 	assertWorkspaceRead(http.StatusOK)
 }
+
+func TestToOneRelationshipMeteringRealE2E(t *testing.T) {
+	schema := "Tables:\n"
+	for _, entity := range []string{"meter_parent", "meter_target"} {
+		schema += fmt.Sprintf(`  - TableName: %[1]s
+    Permission: %[2]d
+    DefaultPermission: %[2]d
+    Metering:
+      Enabled: true
+      meter_type: %[1]s_requests
+      cost_expr: "1"
+    Columns:
+      - Name: title
+        DataType: varchar(100)
+        ColumnType: label
+`, entity, auth.UserCRUD|auth.GuestPeek|auth.GuestRead|auth.GuestRefer)
+	}
+	schema += `Relations:
+  - Subject: meter_parent
+    Object: meter_target
+    Relation: has_one
+`
+	fixture := startDaptinE2E(t, transportE2EDaptinOptions{schema: schema})
+	client, base := fixture.Client, fixture.URL
+	admin := fixture.SignupAdmin(t)
+	member := accessGroupsE2ESignupSigninUser(t, client, base, admin, "meter-link-reader")
+	target := accessGroupsE2ECreateRecord(t, client, base, admin, "meter_target", map[string]interface{}{"title": "target"})
+	parent := accessGroupsE2ECreateRecord(t, client, base, admin, "meter_parent", map[string]interface{}{"title": "parent", "meter_target_id": target})
+	private := accessGroupsE2ECreateRecord(t, client, base, admin, "meter_target", map[string]interface{}{"title": "private"})
+	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/meter_target/"+private, admin,
+		accessGroupsE2ERecordPayload("meter_target", private, map[string]interface{}{"permission": int64(auth.UserCRUD)}), http.StatusOK)
+	privateParent := accessGroupsE2ECreateRecord(t, client, base, admin, "meter_parent", map[string]interface{}{"title": "private target parent", "meter_target_id": private})
+	privateLinkURL := base + "/api/meter_parent/" + privateParent + "/relationships/meter_target_id"
+
+	plan := accessGroupsE2ECreateRecord(t, client, base, admin, "api_plan", map[string]interface{}{
+		"name": "Link reading", "limits": `[{"metric":"meter_target_requests","window":"day","maximum":1,"mode":"hard"},{"metric":"meter_parent_requests","window":"day","maximum":1,"mode":"hard"}]`,
+	})
+	accessGroupsE2ECreateRecord(t, client, base, admin, "api_member", map[string]interface{}{"status": "active", "api_plan_id": plan})
+
+	targetURL := base + "/api/meter_target/" + target
+	linkURL := base + "/api/meter_parent/" + parent + "/relationships/meter_target_id"
+	accessGroupsE2EAssertStatus(t, client, http.MethodGet, targetURL, admin, nil, http.StatusOK)
+	accessGroupsE2EAssertStatus(t, client, http.MethodGet, targetURL, admin, nil, http.StatusPaymentRequired)
+	link := accessGroupsE2ERequestJSON(t, client, http.MethodGet, linkURL, admin, nil, http.StatusOK).(map[string]interface{})["data"]
+	if row, ok := link.(map[string]interface{}); !ok || row["id"] != target {
+		t.Fatalf("linkage with exhausted target quota = %#v, want %s", link, target)
+	}
+	accessGroupsE2EAssertStatus(t, client, http.MethodGet, linkURL, admin, nil, http.StatusPaymentRequired)
+	usage := accessGroupsE2EDataArray(t, accessGroupsE2ERequestJSON(t, client, http.MethodGet, base+"/api/api_usage", admin, nil, http.StatusOK))
+	charges := 0
+	for _, value := range usage {
+		attrs := value.(map[string]interface{})["attributes"].(map[string]interface{})
+		if attrs["endpoint"] == "/api/meter_parent/"+parent+"/relationships/meter_target_id" && attrs["state"] == "completed" {
+			if attrs["entity_type"] != "meter_parent" {
+				t.Fatalf("target was charged for linkage: %#v", attrs)
+			}
+			charges++
+		}
+	}
+	if charges != 1 {
+		t.Fatalf("linkage charged %d completed operations, want one", charges)
+	}
+
+	value := accessGroupsE2ERequestJSON(t, client, http.MethodGet, privateLinkURL, member, nil, http.StatusOK)
+	if value.(map[string]interface{})["data"] != nil {
+		t.Fatalf("private linkage = %#v, want null", value)
+	}
+}

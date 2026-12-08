@@ -1283,3 +1283,11 @@ func (dbResource *DbResource) BeginTransaction(ctx context.Context) (*sqlx.Tx, e
 	}
 	return starter.BeginTxx(ctx, nil)
 }
+
+// BeginResourceMutation associates database event publication with the
+// commit of the transaction that owns this request.
+func (dbResource *DbResource) BeginResourceMutation(req *api2go.Request) (*sqlx.Tx, error) {
+	ctx := database.WithCommitCallbacks(req.PlainRequest.Context())
+	req.PlainRequest = req.PlainRequest.WithContext(ctx)
+	return dbResource.BeginTransaction(ctx)
+}

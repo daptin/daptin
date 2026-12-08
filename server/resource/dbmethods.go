@@ -201,16 +201,18 @@ func GetObjectPermissionByReferenceIdWithTransaction(objectType string, referenc
 		return perm
 	}
 
-	if objectType == "usergroup" {
-		selectQuery, queryParameters, err = statementbuilder.Squirrel.
-			Select("permission", "id").Prepared(true).
-			From(objectType).Where(goqu.Ex{"reference_id": referenceId[:]}).ToSQL()
-	} else {
-		selectQuery, queryParameters, err = statementbuilder.Squirrel.
-			Select(USER_ACCOUNT_ID_COLUMN, "permission", "id").Prepared(true).
-			From(objectType).Where(goqu.Ex{"reference_id": referenceId[:]}).ToSQL()
-
+	objectResource := CRUD_MAP[objectType]
+	columns := []interface{}{"permission", "id"}
+	hasOwner := objectType != "usergroup"
+	if objectResource != nil {
+		hasOwner = hasOwner && objectResource.model.HasColumn(USER_ACCOUNT_ID_COLUMN)
 	}
+	if hasOwner {
+		columns = append(columns, USER_ACCOUNT_ID_COLUMN)
+	}
+	selectQuery, queryParameters, err = statementbuilder.Squirrel.
+		Select(columns...).Prepared(true).
+		From(objectType).Where(goqu.Ex{"reference_id": referenceId[:]}).ToSQL()
 
 	if err != nil {
 		log.Errorf("Failed to create sql: %v", err)
@@ -246,9 +248,16 @@ func GetObjectPermissionByReferenceIdWithTransaction(objectType string, referenc
 	if !ok {
 		return perm
 	}
-	perm.UserGroupId = GetObjectGroupsByObjectIdWithTransaction(objectType, i, transaction)
+	if objectResource == nil || !objectResource.tableInfo.IsJoinTable ||
+		CRUD_MAP[fmt.Sprintf("%s_%s_id_has_usergroup_usergroup_id", objectType, objectType)] != nil {
+		perm.UserGroupId = GetObjectGroupsByObjectIdWithTransaction(objectType, i, transaction)
+	}
 
 	perm.Permission = auth.AuthPermission(resultObject["permission"].(int64))
+	if objectResource != nil && objectResource.tableInfo.IsJoinTable && perm.UserId == daptinid.NullReferenceId {
+		// Owner privileges cannot match an anonymous session on an ownerless row.
+		perm.Permission &^= auth.UserCRUD | auth.UserExecute
+	}
 	if err != nil {
 		log.Errorf("Failed to scan permission 2: %v", err)
 	}

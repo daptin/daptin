@@ -797,7 +797,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					req := api2go.Request{
 						PlainRequest: pr,
 					}
-					transaction, err := resources[table.TableName].Connection().Beginx()
+					transaction, err := resources[table.TableName].BeginResourceMutation(&req)
 					if err != nil {
 						return nil, err
 					}
@@ -849,7 +849,20 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 						sessionUser = sessionUserInterface.(*auth.SessionUser)
 					}
 
-					transaction, err := resources[table.TableName].Connection().Beginx()
+					ur, _ := url.Parse("/api/" + table.TableName)
+
+					pr := &http.Request{
+						Method: "PATCH",
+						URL:    ur,
+					}
+
+					pr = pr.WithContext(params.Context)
+
+					req := api2go.Request{
+						PlainRequest: pr,
+					}
+
+					transaction, err := resources[table.TableName].BeginResourceMutation(&req)
 					if err != nil {
 						return nil, err
 					}
@@ -894,19 +907,6 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					delete(args, "reference_id")
 
 					obj.SetAttributes(args)
-					ur, _ := url.Parse("/api/" + table.TableName)
-
-					pr := &http.Request{
-						Method: "PATCH",
-						URL:    ur,
-					}
-
-					pr = pr.WithContext(params.Context)
-
-					req := api2go.Request{
-						PlainRequest: pr,
-					}
-
 					created, err := resources[table.TableName].UpdateWithTransaction(obj, req, transaction)
 
 					if err != nil {
@@ -942,7 +942,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 						PlainRequest: pr,
 					}
 
-					transaction, err := resources[table.TableName].Connection().Beginx()
+					transaction, err := resources[table.TableName].BeginResourceMutation(&req)
 					if err != nil {
 						return nil, err
 					}
@@ -1011,7 +1011,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 						Attributes: attributes,
 					}
 
-					transaction, err := resources[action.OnType].Connection().Beginx()
+					transaction, err := resources[action.OnType].BeginResourceMutation(&req)
 					if err != nil {
 						return nil, err
 					}

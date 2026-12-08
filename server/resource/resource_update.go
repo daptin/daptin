@@ -713,59 +713,9 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 						return nil, relationshipTargetLookupError(err)
 					}
 
-					joinRow, err := GetObjectByWhereClauseWithTransaction(rel.GetJoinTableName(), updateTransaction, goqu.Ex{
-						rel.GetObjectName():  objectId,
-						rel.GetSubjectName(): subjectId,
-					})
-
-					CheckErr(err, "join row not found")
-
-					var modl api2go.Api2GoModel
-					if err != nil || len(joinRow) < 1 {
-						modl = api2go.NewApi2GoModel(rel.GetJoinTableName(), nil, int64(auth.DEFAULT_PERMISSION), nil)
-					} else {
-						item[rel.GetObjectName()] = objectId
-						item[rel.GetSubjectName()] = subjectId
-						modl = api2go.NewApi2GoModelWithData(rel.GetJoinTableName(), nil, int64(auth.DEFAULT_PERMISSION), nil, joinRow[0])
-					}
-
-					modl.SetAttributes(item)
-
-					pr := &http.Request{
-						Method: "POST",
-						URL:    req.PlainRequest.URL,
-					}
-					pr = pr.WithContext(req.PlainRequest.Context())
-
-					if len(joinRow) > 0 {
-
-						if hasColumns && modl.IsDirty() {
-							log.Infof("[629] Updating existing join table row properties: %v", joinRow[0]["reference_id"])
-							modl.SetID(string(joinRow[0]["reference_id"].([]byte)))
-							pr.Method = "PATCH"
-
-							_, err = dbResource.Cruds[rel.GetJoinTableName()].UpdateWithTransaction(modl, api2go.Request{
-								PlainRequest: pr,
-							}, updateTransaction)
-							if err != nil {
-								log.Errorf("Failed to insert join table data [%v] : %v", rel.GetJoinTableName(), err)
-								return nil, err
-							}
-						} else {
-							log.Infof("Relation already present [%s]: %v, no columns to update", rel.GetJoinTableName(), joinRow[0]["reference_id"])
-						}
-
-					} else {
-
-						log.Infof("[662] Creating new join table row properties: %v -> %v", rel.GetJoinTableName(), modl.GetAttributes())
-						_, err := dbResource.Cruds[rel.GetJoinTableName()].CreateWithTransaction(modl, api2go.Request{
-							PlainRequest: pr,
-						}, updateTransaction)
-						CheckErr(err, "[624] Failed to update and insert join table row")
-						if err != nil {
-							return nil, err
-						}
-
+					join := dbResource.Cruds[rel.GetJoinTableName()]
+					if err := join.saveRelationshipLink(rel, subjectId, objectId, item, hasColumns, req, updateTransaction, join.CreateWithTransaction); err != nil {
+						return nil, err
 					}
 
 				}
@@ -796,7 +746,12 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 					if !canRefer(rel.GetSubject(), childID) {
 						return nil, api2go.NewHTTPError(nil, "target does not grant Refer permission", http.StatusForbidden)
 					}
-					if err := dbResource.setInverseForeignKey(rel, childID, updateObjectReferenceId, req, updateTransaction); err != nil {
+					child := dbResource.Cruds[rel.GetSubject()]
+					row, err := child.GetReferenceIdToObjectWithTransaction(rel.GetSubject(), childID, updateTransaction)
+					if err != nil {
+						return nil, relationshipTargetLookupError(err)
+					}
+					if err := child.setInverseForeignKey(rel, childID, row, updateObjectReferenceId, req, updateTransaction); err != nil {
 						return nil, err
 					}
 					returnList = append(returnList, childID)
@@ -848,58 +803,9 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 						return nil, relationshipTargetLookupError(err)
 					}
 					objectId := idInt
-					joinRow, err := GetObjectByWhereClauseWithTransaction(rel.GetJoinTableName(), updateTransaction, goqu.Ex{
-						rel.GetObjectName():  objectId,
-						rel.GetSubjectName(): subjectId,
-					})
-
-					var modl api2go.Api2GoModel
-					if err != nil || len(joinRow) < 1 {
-						modl = api2go.NewApi2GoModel(rel.GetJoinTableName(), nil, int64(auth.DEFAULT_PERMISSION), nil)
-					} else {
-						item[rel.GetObjectName()] = objectId
-						item[rel.GetSubjectName()] = subjectId
-						modl = api2go.NewApi2GoModelWithData(rel.GetJoinTableName(), nil, int64(auth.DEFAULT_PERMISSION), nil, joinRow[0])
-					}
-
-					modl.SetAttributes(item)
-
-					pr := &http.Request{
-						Method: "POST",
-						URL:    req.PlainRequest.URL,
-					}
-
-					pr = pr.WithContext(req.PlainRequest.Context())
-
-					if len(joinRow) > 0 {
-
-						if hasColumns && modl.IsDirty() {
-							log.Infof("[804] Updating existing join table row properties: %v", joinRow[0]["reference_id"])
-							pr.Method = "PATCH"
-
-							_, err = dbResource.Cruds[rel.GetJoinTableName()].UpdateWithTransaction(modl, api2go.Request{
-								PlainRequest: pr,
-							}, updateTransaction)
-							if err != nil {
-								log.Errorf("Failed to insert join table data [%v] : %v", rel.GetJoinTableName(), err)
-								return nil, err
-							}
-						} else {
-							log.Infof("Relation already present [%s]: %v, no columns to update", rel.GetJoinTableName(), joinRow[0]["reference_id"])
-						}
-
-					} else {
-
-						log.Infof("[879] Creating new join table row: %v - %v", rel.GetJoinTableName(),
-							modl.GetAttributes())
-						_, err := dbResource.Cruds[rel.GetJoinTableName()].CreateWithTransaction(modl, api2go.Request{
-							PlainRequest: pr,
-						}, updateTransaction)
-						CheckErr(err, "[871] Failed to update and insert join table row")
-						if err != nil {
-							return nil, err
-						}
-
+					join := dbResource.Cruds[rel.GetJoinTableName()]
+					if err := join.saveRelationshipLink(rel, subjectId, objectId, item, hasColumns, req, updateTransaction, join.CreateWithTransaction); err != nil {
+						return nil, err
 					}
 
 				}
@@ -924,20 +830,16 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 	for relationName, deleteRelations := range data.DeleteIncludes {
 		referencedRelation := api2go.TableRelation{}
 		referencedTypeName := ""
-		//hostRelationTypeName := ""
-		hostRelationName := ""
+		forward := false
 		for _, relation := range dbResource.model.GetRelations() {
 
 			if relation.GetSubject() == dbResource.model.GetTableName() && relation.GetObjectName() == relationName {
 				referencedRelation = relation
 				referencedTypeName = relation.GetObject()
-				//hostRelationTypeName = relation.GetSubject()
-				hostRelationName = relation.GetSubjectName()
+				forward = true
 				break
 			} else if relation.GetObject() == dbResource.model.GetTableName() && relation.GetSubjectName() == relationName {
 				referencedRelation = relation
-				//hostRelationTypeName = relation.GetObject()
-				hostRelationName = relation.GetObjectName()
 				referencedTypeName = relation.GetSubject()
 				break
 			}
@@ -962,8 +864,11 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 			}
 			if join {
 				joinResource := dbResource.Cruds[referencedRelation.GetJoinTableName()]
-				rows, _, err := joinResource.GetRowsByWhereClauseWithTransaction(joinResource.model.GetName(),
-					nil, updateTransaction, goqu.Ex{relationName: otherID, hostRelationName: idInt})
+				subjectID, objectID := idInt, interface{}(otherID)
+				if !forward {
+					subjectID, objectID = objectID, subjectID
+				}
+				rows, err := relationshipLinks(referencedRelation, subjectID, objectID, updateTransaction)
 				if err != nil {
 					return nil, err
 				}
@@ -973,7 +878,7 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 				if !canRefer(referencedTypeName, ref) {
 					return nil, api2go.NewHTTPError(nil, "target does not grant Refer permission", http.StatusForbidden)
 				}
-				if err := joinResource.DeleteWithoutFilters(daptinid.InterfaceToDIR(rows[0]["reference_id"]), req, updateTransaction); err != nil {
+				if err := joinResource.deleteRelationshipLinks(rows, req, updateTransaction); err != nil {
 					return nil, err
 				}
 				continue
@@ -996,7 +901,12 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 			if !canRefer(referencedTypeName, ref) {
 				return nil, api2go.NewHTTPError(nil, "target does not grant Refer permission", http.StatusForbidden)
 			}
-			if err := dbResource.setInverseForeignKey(referencedRelation, ref, nil, req, updateTransaction); err != nil {
+			child := dbResource.Cruds[referencedTypeName]
+			rows, _, err := child.ResultToArrayOfMapWithTransaction(current, child.model.GetColumnMap(), nil, updateTransaction)
+			if err != nil {
+				return nil, err
+			}
+			if err := child.setInverseForeignKey(referencedRelation, ref, rows[0], nil, req, updateTransaction); err != nil {
 				return nil, err
 			}
 		}
@@ -1013,25 +923,21 @@ func relationshipTargetLookupError(err error) error {
 	return err
 }
 
-func (dbResource *DbResource) setInverseForeignKey(relation api2go.TableRelation, childID daptinid.DaptinReferenceId,
-	parentID interface{}, req api2go.Request, transaction *sqlx.Tx) error {
-	child := dbResource.Cruds[relation.GetSubject()]
+func (child *DbResource) setInverseForeignKey(relation api2go.TableRelation, childID daptinid.DaptinReferenceId,
+	row map[string]interface{}, parentID interface{}, req api2go.Request, transaction *sqlx.Tx) error {
 	if parentID == nil {
 		if col, ok := child.tableInfo.GetColumnByName(relation.GetObjectName()); ok && !col.IsNullable {
 			return api2go.NewHTTPError(nil, "relationship is required", http.StatusUnprocessableEntity)
 		}
 	}
-	row, err := child.GetReferenceIdToObjectWithTransaction(child.model.GetName(), childID, transaction)
-	if err != nil {
-		return relationshipTargetLookupError(err)
-	}
+	row["reference_id"] = childID
 	model := api2go.NewApi2GoModelWithData(child.model.GetName(), nil, 0, nil, row)
 	model.SetAttributes(map[string]interface{}{"reference_id": childID, relation.GetObjectName(): parentID})
 	request := req.PlainRequest.Clone(req.PlainRequest.Context())
 	request.Method = http.MethodPatch
 	request.URL = &url.URL{Path: "/api/" + child.model.GetName() + "/" + childID.String()}
 	req.PlainRequest = request
-	_, err = child.UpdateWithTransaction(model, req, transaction)
+	_, err := child.UpdateWithTransaction(model, req, transaction)
 	return err
 }
 
@@ -1170,7 +1076,7 @@ func (dbResource *DbResource) Update(obj interface{}, req api2go.Request) (api2g
 		return nil, err
 	}
 
-	transaction, err := dbResource.BeginTransaction(req.PlainRequest.Context())
+	transaction, err := dbResource.BeginResourceMutation(&req)
 	if err != nil {
 		return nil, err
 	}

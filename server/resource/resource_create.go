@@ -1063,7 +1063,7 @@ func (dbResource *DbResource) Create(obj interface{}, req api2go.Request) (api2g
 	data := obj.(api2go.Api2GoModel)
 	//log.Printf("Create object request: [%v] %v", dbResource.model.GetTableName(), data.Data)
 
-	transaction, err := dbResource.Connection().Beginx()
+	transaction, err := dbResource.BeginResourceMutation(&req)
 	if err != nil {
 		CheckErr(err, "Failed to begin transaction [980]")
 		return nil, err

@@ -72,17 +72,27 @@ func TestSchemaActionOverrideRealE2E(t *testing.T) {
 				options.schema = strings.Replace(reservationOverrideSchema(auth.GroupExecute), "Name: users", "Name: missing-action-override-group", 1)
 				fixture := startDaptinE2E(t, options)
 				admin := fixture.SignupAdmin(t)
-				original := reservationActionID(t, fixture, admin, "Reserve appointment")
+				member := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "recovery-member")
+				assertReservationOverride(t, fixture, "", http.StatusNotFound)
+				assertReservationOverride(t, fixture, member, http.StatusNotFound)
+				assertReservationOverride(t, fixture, admin, http.StatusNotFound)
+				ready, err := fixture.Client.Get(fixture.URL + "/ready")
+				if err != nil {
+					t.Fatal(err)
+				}
+				ready.Body.Close()
+				if ready.StatusCode != http.StatusOK {
+					t.Fatalf("readiness returned %d", ready.StatusCode)
+				}
 				if !strings.Contains(fixture.Process.logs.String(), "initialize action table: default group [missing-action-override-group] not found") {
 					t.Fatal("startup did not report the rejected override")
 				}
 				accessGroupsE2ECreateUsergroup(t, fixture.Client, fixture.URL, admin, "missing-action-override-group")
 				transportE2EPostJSON(t, fixture.Client, fixture.URL+"/action/world/restart_daptin", admin, map[string]interface{}{})
 				waitForAdminRestart(t, fixture.Client, fixture.URL)
-				if id := reservationActionID(t, fixture, admin, "Reservation override"); id != original {
-					t.Fatalf("repair changed action reference from %s to %s", original, id)
-				}
+				reservationActionID(t, fixture, admin, "Reservation override")
 				assertReservationOverride(t, fixture, admin, http.StatusOK)
+				assertReservationOverride(t, fixture, member, http.StatusForbidden)
 			})
 			t.Run("failed override retains committed catalog", func(t *testing.T) {
 				options := newDatabase(t)

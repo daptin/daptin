@@ -71,7 +71,7 @@ func bookingE2ESchema() string {
     DefaultPermission: %d
 `, auth.UserCRUD|auth.UserExecute, auth.GroupCRUD, auth.UserCRUD, auth.GroupCRUD,
 		auth.GuestExecute|auth.UserCRUD, auth.UserCRUD|auth.UserExecute, auth.GroupCRUD,
-		auth.UserCRUD, auth.GroupCRUD, auth.GroupRefer, auth.GroupRefer, auth.GuestRefer, auth.GuestRefer)
+		auth.UserCRUD, auth.GroupCRUD, auth.GroupRefer, auth.GroupRefer, auth.GuestRefer, auth.GuestRefer) + bookingCompositionSchema()
 }
 
 func bookingE2EServerStarter(t *testing.T, databaseType, connectionString string) func() *daptinE2EFixture {
@@ -521,8 +521,39 @@ func runPublicBookingRealE2E(t *testing.T, databaseType, connectionString string
 		map[string]interface{}{"calendar_reference_id": hostCollectionID, "user_account_id": match[1], "permission": int64(auth.GroupCreate)}, http.StatusOK)
 	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/slots", "",
 		map[string]interface{}{"bookable_ref": bookableID, "date": day}, http.StatusConflict)
+	const linkTopic = "bookable_bookable_id_has_collection_collection_id"
+	joinWorld := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "world", "table_name", linkTopic)
+	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/world/"+joinWorld, admin,
+		accessGroupsE2ERecordPayload("world", joinWorld, map[string]interface{}{"permission": int64(auth.GuestPeek)}), http.StatusOK)
+	ownerSocket := websocketRowAuthDial(t, fixture.URL, ownerToken, linkTopic)
+	adminSocket := websocketRowAuthDial(t, fixture.URL, admin, linkTopic)
+
 	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/set_calendar", ownerToken,
 		detachHost, http.StatusOK)
+	deleted := recvJSON(t, adminSocket, 5*time.Second)
+	if deleted.Event != "delete" || deleted.Topic != linkTopic || !strings.Contains(string(deleted.Data), hostCollectionID) {
+		t.Fatalf("administrator did not receive the deleted relationship: %#v", deleted)
+	}
+	marker := uuid.NewString()
+	sendJSON(t, adminSocket, wsPayload{Method: "new-message", Payload: map[string]interface{}{"topicName": linkTopic, "message": map[string]interface{}{"marker": marker}}})
+	if event := recvJSON(t, ownerSocket, 5*time.Second); event.Event != "new-message" || !strings.Contains(string(event.Data), marker) {
+		t.Fatalf("bookable owner received a relationship event without join-row Read: %#v", event)
+	}
+	if event := recvJSON(t, adminSocket, 5*time.Second); event.Event != "new-message" || !strings.Contains(string(event.Data), marker) {
+		t.Fatalf("administrator did not receive the relationship topic marker: %#v", event)
+	}
+	linkURL := fixture.URL + "/api/bookable/" + bookableID + "/relationships/collection_id"
+	linkage := map[string]interface{}{"data": []map[string]string{{"type": "collection", "id": hostCollectionID}}}
+	for _, operation := range []struct{ method, event string }{{http.MethodPost, "create"}, {http.MethodDelete, "delete"}} {
+		accessGroupsE2EAssertStatus(t, fixture.Client, operation.method, linkURL, admin, linkage, http.StatusNoContent)
+		event := recvJSON(t, adminSocket, 5*time.Second)
+		if event.Event != operation.event || event.Topic != linkTopic || !strings.Contains(string(event.Data), hostCollectionID) {
+			t.Fatalf("JSON:API %s did not publish the association event: %#v", operation.method, event)
+		}
+	}
+	ownerSocket.Close()
+	adminSocket.Close()
+
 	withoutHost := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/slots", "",
 		map[string]interface{}{"bookable_ref": bookableID, "date": day}, http.StatusOK)
 	if !strings.Contains(fmt.Sprint(withoutHost), day+"T12:00:00Z") {

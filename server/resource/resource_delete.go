@@ -5,7 +5,6 @@ import (
 	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
-	"github.com/daptin/daptin/server/permission"
 	"github.com/doug-martin/goqu/v9"
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -579,7 +578,7 @@ func (dbResource *DbResource) deleteWithoutFiltersWithData(id daptinid.DaptinRef
 func (dbResource *DbResource) Delete(idString string, req api2go.Request) (api2go.Responder, error) {
 	id := daptinid.DaptinReferenceId(uuid.MustParse(idString))
 
-	transaction, err := dbResource.Connection().Beginx()
+	transaction, err := dbResource.BeginResourceMutation(&req)
 	if err != nil {
 		CheckErr(err, "Failed to begin transaction [451]")
 		return nil, err
@@ -642,24 +641,16 @@ func (dbResource *DbResource) Delete(idString string, req api2go.Request) (api2g
 }
 
 func (dbResource *DbResource) DeleteWithTransaction(id daptinid.DaptinReferenceId, req api2go.Request, transaction *sqlx.Tx) (api2go.Responder, error) {
-	return dbResource.deleteWithTransaction(id, req, transaction, dbResource.ms.BeforeDelete, dbResource.ms.AfterDelete, nil)
+	return dbResource.deleteWithTransaction(id, req, transaction, dbResource.ms.BeforeDelete, dbResource.ms.AfterDelete)
 }
 
 func (dbResource *DbResource) deleteAfterAuthorizationWithTransaction(id daptinid.DaptinReferenceId, req api2go.Request, transaction *sqlx.Tx) (api2go.Responder, error) {
 	return dbResource.deleteWithTransaction(id, req, transaction,
-		lifecycleInterceptors(dbResource.ms.BeforeDelete), lifecycleInterceptors(dbResource.ms.AfterDelete), nil)
-}
-
-// Deleting an authorized relationship uses the parent record's permissions
-// for the delete event and any exchanges that consume the deleted row.
-func (dbResource *DbResource) deleteRelationshipAfterAuthorizationWithTransaction(id daptinid.DaptinReferenceId,
-	req api2go.Request, transaction *sqlx.Tx, parentPermission permission.PermissionInstance) (api2go.Responder, error) {
-	return dbResource.deleteWithTransaction(id, req, transaction,
-		lifecycleInterceptors(dbResource.ms.BeforeDelete), lifecycleInterceptors(dbResource.ms.AfterDelete), &parentPermission)
+		lifecycleInterceptors(dbResource.ms.BeforeDelete), lifecycleInterceptors(dbResource.ms.AfterDelete))
 }
 
 func (dbResource *DbResource) deleteWithTransaction(id daptinid.DaptinReferenceId, req api2go.Request, transaction *sqlx.Tx,
-	before, after []DatabaseRequestInterceptor, parentPermission *permission.PermissionInstance) (api2go.Responder, error) {
+	before, after []DatabaseRequestInterceptor) (api2go.Responder, error) {
 
 	log.Printf("Delete [%v][%v]", dbResource.model.GetTableName(), id)
 	for _, bf := range before {
@@ -685,11 +676,7 @@ func (dbResource *DbResource) deleteWithTransaction(id daptinid.DaptinReferenceI
 		return nil, err
 	}
 	deletedRow["__type"] = dbResource.model.GetName()
-	if parentPermission != nil {
-		deletedRow["__permission"] = *parentPermission
-	} else {
-		deletedRow["__permission"] = dbResource.GetRowPermissionWithTransaction(deletedRow, transaction)
-	}
+	deletedRow["__permission"] = dbResource.GetRowPermissionWithTransaction(deletedRow, transaction)
 
 	err = dbResource.deleteWithoutFiltersWithData(id, req, transaction, deletedRow)
 	if err != nil {

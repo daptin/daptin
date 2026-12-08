@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/artpar/api2go/v2"
 	"github.com/buraksezer/olric"
+	"github.com/daptin/daptin/server/database"
 	"github.com/jmoiron/sqlx"
 	jsoniter "github.com/json-iterator/go"
 	log "github.com/sirupsen/logrus"
@@ -299,42 +300,32 @@ func (pc *eventHandlerMiddleware) InterceptAfter(dr *DbResource, req *api2go.Req
 		return results, nil
 	}
 
+	var event string
 	switch strings.ToLower(req.PlainRequest.Method) {
 	case "get":
-		break
+		return results, nil
 	case "post":
-		messageBytes, err := json.Marshal(results[0])
-		if err != nil {
-			log.Errorf("Failed to serialize create message: %v", err)
-		} else {
-			GetEventWorkerPool().PublishEvent(topic, tableName, WsOutMessage{
-				Type:   "event",
-				Topic:  dr.model.GetTableName(),
-				Event:  "create",
-				Source: "database",
-				Data:   messageBytes,
-			})
-		}
-		break
+		event = "create"
 	case "delete":
-		messageBytes, err := json.Marshal(results[0])
-		if err != nil {
-			log.Errorf("Failed to serialize delete message: %v", err)
-		} else {
-			GetEventWorkerPool().PublishEvent(topic, tableName, WsOutMessage{
-				Type:   "event",
-				Topic:  dr.model.GetTableName(),
-				Event:  "delete",
-				Source: "database",
-				Data:   messageBytes,
-			})
-		}
-		break
+		event = "delete"
 	case "patch":
-		PublishUpdateEvent(topic, tableName, results[0])
-		break
+		event = "update"
 	default:
 		log.Errorf("Invalid method: %v", req.PlainRequest.Method)
+		return results, nil
+	}
+	messageBytes, err := json.Marshal(results[0])
+	if err != nil {
+		log.Errorf("Failed to serialize %s message: %v", event, err)
+		return results, nil
+	}
+	publish := func() {
+		GetEventWorkerPool().PublishEvent(topic, tableName, WsOutMessage{
+			Type: "event", Topic: tableName, Event: event, Source: "database", Data: messageBytes,
+		})
+	}
+	if !database.OnCommit(req.PlainRequest.Context(), publish) {
+		publish()
 	}
 
 	return results, nil

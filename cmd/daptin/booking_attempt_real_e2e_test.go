@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/daptin/daptin/server/auth"
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
@@ -98,8 +99,8 @@ func runBookingAttemptResolution(t *testing.T, fixture *daptinE2EFixture, restar
 	accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/set_calendar", owner,
 		map[string]interface{}{"bookable_ref": page, "calendar_ref": calendar, "enabled": true}, http.StatusOK)
 	slots := bookingActionAttributes(t, bookingAttemptRequest(t, fixture, "slots", "", map[string]interface{}{"bookable_ref": page, "date": day.Format("2006-01-02")}, http.StatusOK))["slots"].([]interface{})
-	if len(slots) < 11 {
-		t.Fatal("need at least eleven available slots")
+	if len(slots) < 16 {
+		t.Fatal("need at least sixteen available slots")
 	}
 	request := func(name string, slot interface{}) map[string]interface{} {
 		return map[string]interface{}{"bookable_ref": page, "start": slot, "guest_name": name,
@@ -250,6 +251,21 @@ func runBookingAttemptResolution(t *testing.T, fixture *daptinE2EFixture, restar
 			request("Failed reserve commit", slots[7]), request("Failed fence commit", slots[8]),
 		})
 	}
+	t.Run("custom performers", func(t *testing.T) {
+		observer := fixture
+		if faultDB != nil && startPeer != nil {
+			observer = peer
+		}
+		testBookingComposition(t, fixture, peer, observer, admin, foreign, counts,
+			request("Rollback custom action", slots[11]), request("Custom workflow", slots[12]),
+			request("Race custom action", slots[13]))
+	})
+	if faultDB == nil && startPeer == nil {
+		t.Run("scheduled and exchanged actions", func(t *testing.T) {
+			fixture = testBookingAutomation(t, fixture, restart, admin, foreign,
+				request("Scheduled reservation", slots[14]), request("Exchanged reservation", slots[15]))
+		})
+	}
 	if faultDB == nil && startPeer == nil {
 		t.Run("rejection limit preserves earlier fences", func(t *testing.T) {
 			seedBookingFenceLimit(t, fixture, admin, page, counts(fixture)[3])
@@ -318,6 +334,225 @@ func loseBookingResponse(t *testing.T, node *daptinE2EFixture, action string, re
 		t.Fatal(err)
 	}
 	return bookingActionAttributes(t, value)
+}
+
+func bookingCompositionSchema() string {
+	return fmt.Sprintf(`  - TableName: booking_work_request
+    Permission: %d
+    DefaultPermission: %d
+    AccessGroups:
+      - Name: users
+        Permission: %d
+    Columns:
+      - Name: label
+        DataType: varchar(100)
+        ColumnType: label
+  - TableName: booking_work_log
+    Permission: %d
+    DefaultPermission: %d
+    Columns:
+      - Name: booking_reference
+        DataType: varchar(36)
+        ColumnType: label
+Actions:
+  - Name: reserve_and_log
+    OnType: booking_work_request
+    InstanceOptional: true
+    Permission: %d
+    InFields:
+      - Name: bookable_ref
+        ColumnType: label
+      - Name: start
+        ColumnType: label
+      - Name: guest_name
+        ColumnType: label
+      - Name: guest_email
+        ColumnType: label
+      - Name: attempt_key
+        ColumnType: label
+      - Name: fail_after
+        ColumnType: truefalse
+        IsNullable: true
+    OutFields:
+      - Type: booking_work_log
+        Method: POST
+        Condition: "~fail_after"
+        SkipInResponse: true
+        Attributes:
+          booking_reference: before
+      - Type: bookable.reserve
+        Method: EXECUTE
+        Reference: reservation
+        SkipInResponse: true
+        Attributes:
+          bookable_ref: ~bookable_ref
+          start: ~start
+          guest_name: ~guest_name
+          guest_email: ~guest_email
+          attempt_key: ~attempt_key
+      - Type: booking_work_log
+        Method: POST
+        Condition: "~reservation.created"
+        Reference: log_entry
+        SkipInResponse: true
+        Attributes:
+          booking_reference: ~reservation.booking_ref
+      - Type: bookable.cancel
+        Method: EXECUTE
+        Condition: "~fail_after"
+        Attributes:
+          booking_ref: ~reservation.booking_ref
+          token: invalid-token
+      - Type: booking_workflow.receipt
+        Method: ACTIONRESPONSE
+        Attributes:
+          booking_ref: ~reservation.booking_ref
+          created: ~reservation.created
+`, auth.GuestExecute|auth.UserCRUD|auth.UserExecute, auth.UserCRUD|auth.UserExecute, auth.GroupCRUD|auth.GroupExecute,
+		auth.UserCRUD, auth.UserCRUD, auth.GuestExecute)
+}
+
+func testBookingComposition(t *testing.T, fixture, peer, observer *daptinE2EFixture, admin, foreign string,
+	counts func(*daptinE2EFixture) [4]int, rollback, custom, racing map[string]interface{}) {
+	t.Helper()
+	const actionURL = "/action/booking_work_request/reserve_and_log"
+	logRows := func() []interface{} {
+		return accessGroupsE2EDataArray(t, accessGroupsE2ERequestJSON(t, peer.Client, http.MethodGet,
+			peer.URL+"/api/booking_work_log", admin, nil, http.StatusOK))
+	}
+	runCustom := func(node *daptinE2EFixture, attrs map[string]interface{}, want int) interface{} {
+		return accessGroupsE2ERequestJSON(t, node.Client, http.MethodPost, node.URL+actionURL, foreign, attrs, want)
+	}
+	failed := maps.Clone(rollback)
+	failed["fail_after"] = true
+	before := counts(fixture)
+	beforeLogs := len(logRows())
+	bookingSocket := websocketRowAuthDial(t, observer.URL, admin, "booking")
+	defer bookingSocket.Close()
+	if response := runCustom(fixture, failed, http.StatusForbidden); !strings.Contains(fmt.Sprint(response), "booking access denied") {
+		t.Fatalf("expected the later cancel performer to deny the caller: %v", response)
+	}
+	assertAttemptState(t, peer, "lookup_attempt", rollback, "unknown")
+	if after := counts(peer); after != before || len(logRows()) != beforeLogs {
+		t.Fatalf("failed composed action persisted writes: counts %v -> %v, logs %d -> %d", before, after, beforeLogs, len(logRows()))
+	}
+
+	receipt := bookingActionAttributes(t, runCustom(fixture, custom, http.StatusOK))
+	if receipt["created"] != true {
+		t.Fatalf("first custom call did not create a booking: %v", receipt)
+	}
+	ref := receipt["booking_ref"].(string)
+	if event := recvJSON(t, bookingSocket, 5*time.Second); event.Event != "create" || !strings.Contains(string(event.Data), ref) {
+		t.Fatalf("expected only the committed reservation event, got %#v", event)
+	}
+	bookingSocket.Close()
+	actorID := accessGroupsE2EFindResourceID(t, peer.Client, peer.URL, admin, "user_account", "email", "foreign-account@test.local")
+	hostID := accessGroupsE2EFindResourceID(t, peer.Client, peer.URL, admin, "user_account", "email", "attempt-owner@test.local")
+	booking := accessGroupsE2ERequestJSON(t, peer.Client, http.MethodGet, peer.URL+"/api/booking/"+ref, admin, nil, http.StatusOK)
+	assertActionForeachE2EAttribute(t, peer.Client, peer.URL, admin, "booking", ref, "user_account_id", hostID)
+	eventID := booking.(map[string]interface{})["data"].(map[string]interface{})["attributes"].(map[string]interface{})["calendar_id"].(string)
+	assertActionForeachE2EAttribute(t, peer.Client, peer.URL, admin, "calendar", eventID, "user_account_id", hostID)
+	logID := accessGroupsE2EFindResourceID(t, peer.Client, peer.URL, admin, "booking_work_log", "booking_reference", ref)
+	assertActionForeachE2EAttribute(t, peer.Client, peer.URL, admin, "booking_work_log", logID, "user_account_id", actorID)
+
+	result := transportE2EPostJSON(t, peer.Client, peer.URL+"/graphql", foreign, map[string]interface{}{
+		"query": fmt.Sprintf(`mutation { executeReserveAndLogOnBookingWorkRequest(bookable_ref: %q, start: %q, guest_name: %q, guest_email: %q, attempt_key: %q) { Payload } }`,
+			custom["bookable_ref"], custom["start"], custom["guest_name"], custom["guest_email"], custom["attempt_key"]),
+	}).(map[string]interface{})
+	if result["errors"] != nil || !strings.Contains(fmt.Sprint(result["data"]), ref) || len(logRows()) != beforeLogs+1 {
+		t.Fatalf("GraphQL replay did not return the same reservation and preserve one workflow row: %v", result)
+	}
+	if replay := bookingActionAttributes(t, runCustom(peer, custom, http.StatusOK)); replay["created"] != false {
+		t.Fatalf("replay was reported as a new reservation: %v", replay)
+	}
+
+	payload, err := json.Marshal(racing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before = counts(peer)
+	barrier := make(chan struct{})
+	results := make(chan davE2EResponse, 2)
+	go func() {
+		<-barrier
+		results <- davE2ERequest(fixture.Client, http.MethodPost, fixture.URL+"/action/bookable/reserve", "", "application/json", string(payload), nil)
+	}()
+	go func() {
+		<-barrier
+		results <- davE2ERequest(peer.Client, http.MethodPost, peer.URL+actionURL, foreign, "application/json", string(payload), nil)
+	}()
+	close(barrier)
+	var receipts []map[string]interface{}
+	for range 2 {
+		response := davE2EExpect(t, <-results, http.StatusOK)
+		var body interface{}
+		if err := json.Unmarshal([]byte(response.body), &body); err != nil {
+			t.Fatal(err)
+		}
+		receipt := bookingActionAttributes(t, body)
+		receipts = append(receipts, receipt)
+	}
+	if after := counts(peer); receipts[0]["booking_ref"] != receipts[1]["booking_ref"] ||
+		after[0] != before[0]+1 || after[1] != before[1]+1 {
+		t.Fatalf("built-in and custom action diverged: receipts %v, counts %v -> %v", receipts, before, after)
+	}
+}
+
+func testBookingAutomation(t *testing.T, fixture *daptinE2EFixture, restart func() *daptinE2EFixture, admin, actor string,
+	scheduled, exchanged map[string]interface{}) *daptinE2EFixture {
+	t.Helper()
+	actorID := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "user_account", "email", "foreign-account@test.local")
+	toJSON := func(value interface{}) string {
+		t.Helper()
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	taskID := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "task", map[string]interface{}{
+		"name": "schedule booking workflow", "job_type": "action", "entity_name": "booking_work_request",
+		"action_name": "reserve_and_log", "schedule": "@every 1s", "active": true,
+		"as_user_id": actorID, "attributes": toJSON(scheduled),
+	})
+	exchangeID := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "data_exchange", map[string]interface{}{
+		"name": "exchange booking workflow", "source_type": "self", "source_attributes": `{"name":"booking_work_request"}`,
+		"target_type": "action", "target_attributes": toJSON(map[string]interface{}{
+			"type": "booking_work_request", "action": "reserve_and_log", "attributes": exchanged,
+		}),
+		"attributes": `{"name":"booking_work_request","hook":"after","methods":["post"]}`, "options": `{}`,
+	})
+	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch,
+		fixture.URL+"/api/data_exchange/"+exchangeID+"/relationships/as_user_id", admin,
+		map[string]interface{}{"data": map[string]string{"type": "user_account", "id": actorID}}, http.StatusNoContent)
+	fixture.Process.stopProcess()
+	fixture = restart()
+	awaitWorkflow := func(attrs map[string]interface{}) string {
+		t.Helper()
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+			result := bookingActionAttributes(t, bookingAttemptRequest(t, fixture, "lookup_attempt", "", attrs, http.StatusOK))
+			if result["attempt_state"] == "committed" {
+				ref := result["booking_ref"].(string)
+				logID := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "booking_work_log", "booking_reference", ref)
+				assertActionForeachE2EAttribute(t, fixture.Client, fixture.URL, admin, "booking_work_log", logID, "user_account_id", actorID)
+				return ref
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatalf("automation did not commit booking for %v", attrs["guest_name"])
+		return ""
+	}
+	awaitWorkflow(scheduled)
+	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/task/"+taskID, admin,
+		accessGroupsE2ERecordPayload("task", taskID, map[string]interface{}{"active": false}), http.StatusOK)
+	socket := websocketRowAuthDial(t, fixture.URL, admin, "booking")
+	defer socket.Close()
+	accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, actor, "booking_work_request", map[string]interface{}{"label": "exchange trigger"})
+	ref := awaitWorkflow(exchanged)
+	if event := recvJSON(t, socket, 5*time.Second); event.Event != "create" || !strings.Contains(string(event.Data), ref) {
+		t.Fatalf("data exchange did not publish its committed booking: %#v", event)
+	}
+	return fixture
 }
 
 func bookingAttemptRequest(t *testing.T, fixture *daptinE2EFixture, action, token string, request map[string]interface{}, status int) interface{} {

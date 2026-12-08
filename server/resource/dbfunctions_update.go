@@ -820,9 +820,9 @@ func syncDefaultUsergroupRelationsForObject(entityName string, objectRow map[str
 	return nil
 }
 
-// RecoverStartupActions keeps committed definitions and installs missing built-ins
-// so clients can use the API to repair a rejected startup configuration.
-func RecoverStartupActions(tx *sqlx.Tx) (committed, recovered []actionresponse.Action, err error) {
+// RecoverStartupActions keeps committed definitions and restores the built-ins
+// needed for API repair when their definitions were not supplied explicitly.
+func RecoverStartupActions(explicitActions map[[2]string]struct{}, tx *sqlx.Tx) (committed, recovered []actionresponse.Action, err error) {
 	committed, err = getActions(tx)
 	if err != nil {
 		return committed, nil, err
@@ -831,9 +831,17 @@ func RecoverStartupActions(tx *sqlx.Tx) (committed, recovered []actionresponse.A
 	for _, action := range committed {
 		present[[2]string{action.OnType, action.Name}] = true
 	}
+	repairActions := map[[2]string]bool{
+		{USER_ACCOUNT_TABLE_NAME, "signup"}:  true,
+		{USER_ACCOUNT_TABLE_NAME, "signin"}:  true,
+		{"world", "become_an_administrator"}: true,
+		{"world", "upload_system_schema"}:    true,
+		{"world", "restart_daptin"}:          true,
+	}
 	var missing []actionresponse.Action
 	for _, action := range SystemActions {
-		if !present[[2]string{action.OnType, action.Name}] {
+		key := [2]string{action.OnType, action.Name}
+		if _, overridden := explicitActions[key]; repairActions[key] && !present[key] && !overridden {
 			missing = append(missing, action)
 		}
 	}

@@ -23,6 +23,12 @@ import (
 
 // Load local schema files through the same parser as transactional uploads.
 func LoadConfigFiles() (resource.CmsConfig, []error) {
+	config, _, errs := loadStartupConfigFiles()
+	return config, errs
+}
+
+func loadStartupConfigFiles() (resource.CmsConfig, map[[2]string]struct{}, []error) {
+	explicitActions := make(map[[2]string]struct{})
 
 	var err error
 
@@ -100,7 +106,7 @@ func LoadConfigFiles() (resource.CmsConfig, []error) {
 
 	if err != nil {
 		errs = append(errs, err)
-		return globalInitConfig, errs
+		return globalInitConfig, explicitActions, errs
 	}
 
 	for _, fileName := range files {
@@ -140,6 +146,9 @@ func LoadConfigFiles() (resource.CmsConfig, []error) {
 		globalInitConfig.Streams = append(globalInitConfig.Streams, initConfig.Streams...)
 		//globalInitConfig.Marketplaces = append(globalInitConfig.Marketplaces, initConfig.Marketplaces...)
 		globalInitConfig.Tasks = append(globalInitConfig.Tasks, initConfig.Tasks...)
+		for _, action := range initConfig.Actions {
+			explicitActions[[2]string{action.OnType, action.Name}] = struct{}{}
+		}
 		addActions(initConfig.Actions)
 		globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, initConfig.StateMachineDescriptions...)
 		globalInitConfig.ExchangeContracts = append(globalInitConfig.ExchangeContracts, initConfig.ExchangeContracts...)
@@ -165,7 +174,7 @@ func LoadConfigFiles() (resource.CmsConfig, []error) {
 
 	}
 
-	return globalInitConfig, errs
+	return globalInitConfig, explicitActions, errs
 
 }
 

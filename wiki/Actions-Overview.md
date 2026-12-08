@@ -635,8 +635,12 @@ group grants remain in effect.
 Keep the file in the startup schema folder so the override applies on each
 restart. Removing it restores the lower-priority definition. If action
 synchronization fails, Daptin logs the error, serves the committed catalog,
-and attempts to install missing built-ins so operators can repair configuration
-through the API. `/ready` reports request availability.
+and restores missing built-ins for signup, signin, administrator claim, schema
+upload, and restart when a schema file leaves those actions at their built-in
+definitions. A rejected override with no committed action stays unavailable
+until configuration is repaired. If the schema also overrides the action you
+need for repair, correct the startup schema file. `/ready` reports request
+availability.
 
 ### Schema-Managed Action Usergroups
 

@@ -12,7 +12,9 @@ import (
 	"github.com/artpar/api2go/v2/jsonapi"
 	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
+	"github.com/doug-martin/goqu/v9"
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 )
 
 // FindRelationship reads linkage through the parent resource's relation
@@ -76,19 +78,15 @@ func (dbResource *DbResource) FindRelationship(id string, relation jsonapi.Refer
 		return 0, nil, err
 	}
 
-	query := make(map[string][]string, len(req.QueryParams)+2)
-	for key, values := range req.QueryParams {
-		query[key] = append([]string(nil), values...)
-	}
-	delete(query, "included_relations")
-	query[dbResource.tableInfo.TableName+"_id"] = []string{id}
-	query[dbResource.tableInfo.TableName+"Name"] = []string{relation.Name}
+	targetRequest := parentRequest
+	targetRequest.PlainRequest = req.PlainRequest.WithContext(WithMeteringInternal(req.PlainRequest.Context()))
+
 	// The FK on the authorized parent identifies the one target to authorize.
 	if forward && relation.Relationship == jsonapi.ToOneRelationship {
 		ref := daptinid.InterfaceToDIR(parent.Result().(api2go.Api2GoModel).GetAttributes()[relation.Name])
 		data := &jsonapi.RelationshipDataContainer{}
 		if ref != daptinid.NullReferenceId {
-			response, err := target.FindOneWithTransaction(ref, parentRequest, tx)
+			response, err := target.FindOneWithTransaction(ref, targetRequest, tx)
 			if err == nil {
 				data.DataObject = &jsonapi.RelationshipData{Type: relation.Type, ID: response.Result().(api2go.Api2GoModel).GetID()}
 			} else if e, ok := err.(api2go.HTTPError); !ok || (e.Status() != http.StatusForbidden && e.Status() != http.StatusNotFound) {
@@ -97,9 +95,15 @@ func (dbResource *DbResource) FindRelationship(id string, relation jsonapi.Refer
 		}
 		return 0, NewResponse(nil, jsonapi.Relationship{Data: data}, http.StatusOK, nil), tx.Commit()
 	}
-	targetRequest := req
+	query := make(map[string][]string, len(req.QueryParams)+2)
+	for key, values := range req.QueryParams {
+		query[key] = append([]string(nil), values...)
+	}
+	delete(query, "included_relations")
+	query[dbResource.tableInfo.TableName+"_id"] = []string{id}
+	query[dbResource.tableInfo.TableName+"Name"] = []string{relation.Name}
 	targetRequest.QueryParams = query
-	targetRequest.PlainRequest = req.PlainRequest.WithContext(WithMeteringInternal(req.PlainRequest.Context()))
+	targetRequest.Pagination = req.Pagination
 	count, found, err := target.PaginatedFindAllWithTransaction(targetRequest, tx)
 	if err != nil {
 		return 0, nil, err
@@ -225,7 +229,7 @@ func (dbResource *DbResource) MutateRelationship(id string, reference jsonapi.Re
 	if err != nil || parentID == uuid.Nil {
 		return api2go.NewHTTPError(nil, "invalid parent reference ID", http.StatusBadRequest)
 	}
-	tx, err := dbResource.BeginTransaction(req.PlainRequest.Context())
+	tx, err := dbResource.BeginResourceMutation(&req)
 	if err != nil {
 		return err
 	}
@@ -256,4 +260,56 @@ func (dbResource *DbResource) MutateRelationship(id string, reference jsonapi.Re
 		return err
 	}
 	return tx.Commit()
+}
+
+// relationshipLinks finds association rows by the schema's two endpoints.
+func relationshipLinks(relation api2go.TableRelation, subjectID, objectID interface{}, tx *sqlx.Tx) ([]map[string]interface{}, error) {
+	return GetObjectByWhereClauseWithTransaction(relation.GetJoinTableName(), tx, goqu.Ex{
+		relation.GetSubjectName(): subjectID,
+		relation.GetObjectName():  objectID,
+	})
+}
+
+// saveRelationshipLink applies an association through the generated resource.
+// The caller supplies the create entry point for its already-established authorization boundary.
+func (dbResource *DbResource) saveRelationshipLink(relation api2go.TableRelation, subjectID, objectID interface{},
+	attributes map[string]interface{}, hasColumns bool, req api2go.Request, tx *sqlx.Tx,
+	create func(interface{}, api2go.Request, *sqlx.Tx) (api2go.Responder, error)) error {
+	links, err := relationshipLinks(relation, subjectID, objectID, tx)
+	if err != nil {
+		return err
+	}
+	request := (&http.Request{URL: req.PlainRequest.URL}).WithContext(req.PlainRequest.Context())
+	req = api2go.Request{PlainRequest: request}
+	if len(links) == 0 {
+		request.Method = http.MethodPost
+		model := api2go.NewApi2GoModel(dbResource.model.GetName(), nil, int64(auth.DEFAULT_PERMISSION), nil)
+		model.SetAttributes(attributes)
+		_, err := create(model, req, tx)
+		return err
+	}
+	if hasColumns {
+		attributes[relation.GetSubjectName()] = subjectID
+		attributes[relation.GetObjectName()] = objectID
+		links[0]["reference_id"] = daptinid.InterfaceToDIR(links[0]["reference_id"])
+		model := api2go.NewApi2GoModelWithData(dbResource.model.GetName(), nil, int64(auth.DEFAULT_PERMISSION), nil, links[0])
+		model.SetAttributes(attributes)
+		if model.IsDirty() {
+			request.Method = http.MethodPatch
+			_, err := dbResource.UpdateWithTransaction(model, req, tx)
+			return err
+		}
+	}
+	return nil
+}
+
+func (dbResource *DbResource) deleteRelationshipLinks(links []map[string]interface{}, req api2go.Request, tx *sqlx.Tx) error {
+	request := (&http.Request{Method: http.MethodDelete, URL: req.PlainRequest.URL}).WithContext(req.PlainRequest.Context())
+	req = api2go.Request{PlainRequest: request}
+	for _, link := range links {
+		if _, err := dbResource.deleteAfterAuthorizationWithTransaction(daptinid.InterfaceToDIR(link["reference_id"]), req, tx); err != nil {
+			return err
+		}
+	}
+	return nil
 }

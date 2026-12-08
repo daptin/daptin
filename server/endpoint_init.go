@@ -69,7 +69,7 @@ func InitialiseServerResources(initConfig *resource.CmsConfig, db database.Datab
 	return nil
 }
 
-func restoreStartupActions(initConfig *resource.CmsConfig, db database.DatabaseConnection) {
+func restoreStartupActions(initConfig *resource.CmsConfig, explicitActions map[[2]string]struct{}, db database.DatabaseConnection) {
 	initConfig.Actions = nil
 	tx, err := db.Beginx()
 	if err != nil {
@@ -78,7 +78,7 @@ func restoreStartupActions(initConfig *resource.CmsConfig, db database.DatabaseC
 	}
 	defer tx.Rollback()
 
-	committed, recovered, err := resource.RecoverStartupActions(tx)
+	committed, recovered, err := resource.RecoverStartupActions(explicitActions, tx)
 	initConfig.Actions = committed
 	if err != nil {
 		log.Errorf("Recover startup actions: %v", err)

@@ -48,6 +48,7 @@ var (
 type DaptinDAVBackend struct {
 	cruds           map[string]*DbResource
 	sessionUser     *auth.SessionUser
+	requestContext  context.Context
 	prefix          string
 	home            string
 	headers         http.Header
@@ -397,8 +398,12 @@ func davResourceError(err error) error {
 }
 
 func (b *DaptinDAVBackend) request(method, requestPath string) api2go.Request {
+	ctx := b.requestContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	r := (&http.Request{Method: method, URL: &url.URL{Path: requestPath}}).
-		WithContext(context.WithValue(context.Background(), "user", b.sessionUser))
+		WithContext(context.WithValue(ctx, "user", b.sessionUser))
 	return api2go.Request{PlainRequest: r}
 }
 

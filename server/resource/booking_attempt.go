@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/artpar/api2go/v2"
-	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/daptin/server/statementbuilder"
 	"github.com/doug-martin/goqu/v9"
@@ -62,18 +61,6 @@ func parseBookingAttempt(page daptinid.DaptinReferenceId, fields map[string]inte
 		start: start, name: name, email: email, answers: answers, hash: hash,
 		requestHash: bookingHash(page.String(), start.Format(time.RFC3339Nano), name, email, answers),
 	}, nil
-}
-
-func (a *bookableAction) attemptOwner(page, fields map[string]interface{}, tx *sqlx.Tx) (*auth.SessionUser, error) {
-	owner, err := a.owner(page, tx)
-	if err != nil {
-		return nil, err
-	}
-	active, ok := fields["sessionUser"].(*auth.SessionUser)
-	if !ok || active.UserReferenceId != owner.UserReferenceId {
-		return nil, bookingHTTP(http.StatusForbidden, "bookable owner context is required")
-	}
-	return owner, nil
 }
 
 func bookingAttemptRows(hash string, locked bool, tx *sqlx.Tx) (booking, rejection map[string]interface{}, err error) {
@@ -166,11 +153,11 @@ func (a *bookableAction) resolveAttempt(fields map[string]interface{}, tx *sqlx.
 		return result, nil
 	}
 	if !rejected && fence {
-		owner, err := a.attemptOwner(page, fields, tx)
+		owner, err := a.owner(page, tx)
 		if err != nil {
 			return nil, err
 		}
-		if err := a.rejectBookingAttempt(pageRef, owner, attempt, tx); err != nil {
+		if err := a.rejectBookingAttempt(bookingRequest(bookingContext(fields), http.MethodPost, "/api/"+bookingAttemptRejectionTable, owner), pageRef, attempt, tx); err != nil {
 			return nil, err
 		}
 		rejected = true
@@ -182,7 +169,7 @@ func (a *bookableAction) resolveAttempt(fields map[string]interface{}, tx *sqlx.
 	return map[string]interface{}{"attempt_state": state}, nil
 }
 
-func (a *bookableAction) rejectBookingAttempt(page daptinid.DaptinReferenceId, owner *auth.SessionUser, attempt bookingAttempt, tx *sqlx.Tx) error {
+func (a *bookableAction) rejectBookingAttempt(req api2go.Request, page daptinid.DaptinReferenceId, attempt bookingAttempt, tx *sqlx.Tx) error {
 	records, err := readBookingRows(tx, bookingAttemptRejectionTable, goqu.Ex{"bookable_ref": page.String()}, maxBookingAttemptRejections, true, "id")
 	if err != nil {
 		return err
@@ -194,6 +181,6 @@ func (a *bookableAction) rejectBookingAttempt(page daptinid.DaptinReferenceId, o
 	model := api2go.NewApi2GoModelWithData(bookingAttemptRejectionTable, nil, int64(crud.TableInfo().DefaultPermission), nil, map[string]interface{}{
 		"bookable_ref": page.String(), "attempt_hash": attempt.hash, "request_hash": attempt.requestHash,
 	})
-	_, err = crud.createAfterAuthorizationWithTransaction(model, a.request(http.MethodPost, "/action/bookable/fence_attempt", owner), tx)
+	_, err = crud.createAfterAuthorizationWithTransaction(model, req, tx)
 	return err
 }

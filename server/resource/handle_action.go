@@ -140,7 +140,7 @@ func CreatePostActionHandler(initConfig *CmsConfig,
 			actionCrudResource = cruds["world"]
 		}
 
-		transaction, err := cruds["world"].Connection().Beginx()
+		transaction, err := cruds["world"].BeginResourceMutation(&req)
 		if err != nil {
 			CheckErr(err, "Failed to begin transaction [121]")
 			ginContext.JSON(http.StatusServiceUnavailable, gin.H{

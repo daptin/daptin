@@ -84,7 +84,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	}
 	/// Start system initialise
 	log.Printf("Load config files")
-	initConfig, errs := LoadConfigFiles()
+	initConfig, explicitActions, errs := loadStartupConfigFiles()
 	if errs != nil {
 		for _, err := range errs {
 			log.Errorf("Failed to load config indexFile: %v", err)
@@ -132,7 +132,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 		log.Infof("ENV[DAPTIN_SKIP_INITIALISE_RESOURCES] value: %v", skipResourceInitialise)
 		if err := InitialiseServerResources(&initConfig, db); err != nil {
 			log.Errorf("Startup schema synchronization failed: %v", err)
-			restoreStartupActions(&initConfig, db)
+			restoreStartupActions(&initConfig, explicitActions, db)
 		}
 	}
 	diskFileCache, err = lru.New(cacheSize)

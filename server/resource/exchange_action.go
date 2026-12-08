@@ -15,6 +15,7 @@ import (
 type ActionExchangeHandler struct {
 	cruds            map[string]*DbResource
 	exchangeContract ExchangeContract
+	requestContext   context.Context
 }
 
 func (exchangeHandler *ActionExchangeHandler) ExecuteTarget(row map[string]interface{}, transaction *sqlx.Tx) (map[string]interface{}, error) {
@@ -69,7 +70,7 @@ func (exchangeHandler *ActionExchangeHandler) ExecuteTarget(row map[string]inter
 		return nil, fmt.Errorf("resolve data exchange user: %w", err)
 	}
 
-	req.PlainRequest = req.PlainRequest.WithContext(context.WithValue(context.Background(), "user", sessionUser))
+	req.PlainRequest = req.PlainRequest.WithContext(context.WithValue(exchangeHandler.requestContext, "user", sessionUser))
 
 	request.Attributes["subject"] = row
 	if row["__event"] != "after:delete" {
@@ -89,9 +90,13 @@ func (exchangeHandler *ActionExchangeHandler) ExecuteTarget(row map[string]inter
 }
 
 func NewActionExchangeHandler(exchangeContract ExchangeContract, cruds map[string]*DbResource) ExternalExchange {
+	return newActionExchangeHandler(context.Background(), exchangeContract, cruds)
+}
 
+func newActionExchangeHandler(ctx context.Context, exchangeContract ExchangeContract, cruds map[string]*DbResource) *ActionExchangeHandler {
 	return &ActionExchangeHandler{
 		exchangeContract: exchangeContract,
 		cruds:            cruds,
+		requestContext:   ctx,
 	}
 }

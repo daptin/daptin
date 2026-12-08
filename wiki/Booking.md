@@ -117,3 +117,40 @@ CalDAV `GET` reflect the same result.
 The destination collection's optional `scheduling_mail_account` relationship controls invitations and cancellations through the existing CalDAV scheduling path. Booking works without a connected mail account; then no email invitation is queued. A mail account remains an independent resource and has no booking-specific field.
 
 DAV clients may read booking events according to their normal grants. They cannot directly change, move, copy, overwrite, or delete a booking-linked event; cancellation and rescheduling use the booking actions. Direct JSON:API writes to resources are ordinary resource operations and do not invoke the booking protocol.
+
+## Compose a booking workflow
+
+Use a registered booking performer as an `EXECUTE` outcome in a [[Custom-Actions|custom action]]. Attach the action to the resource that owns your workflow. Give callers Execute on the action and its resource. Each performer checks the booking rules for the operation it runs.
+
+| Performer | Inputs | Result and access |
+| --- | --- | --- |
+| `bookable.slots` | `bookable_ref`, local `date` | Available starts and form questions for a published offer. |
+| `bookable.reserve` | `bookable_ref`, `start`, `guest_name`, `guest_email`, UUIDv4 `attempt_key`, optional `answers` | Booking receipt with a private token. The outcome reference also exposes `created`, true only when this call writes a new booking. |
+| `bookable.lookup_attempt`, `bookable.fence_attempt` | The original reservation inputs | `attempt_state` and the receipt if the reservation committed. A fence can close an unresolved attempt. |
+| `bookable.status`, `bookable.cancel`, `bookable.reschedule` | `booking_ref` and guest `token`. Reschedule also takes `start`. | Booking receipt. The signed-in offer owner can omit the token. Status also reports delivery. |
+| `bookable.set_calendar` | `bookable_ref`, `calendar_ref`, boolean `enabled` | Updated linkage state. The offer owner must have the permissions described under [Configure an offer](#configure-an-offer). |
+
+For example, define the inputs on your action and create a record in your application's `appointment_log` resource when the reservation is first made.
+
+```yaml
+OutFields:
+  - Type: bookable.reserve
+    Method: EXECUTE
+    Reference: reservation
+    Attributes:
+      bookable_ref: ~bookable_ref
+      start: ~start
+      guest_name: ~guest_name
+      guest_email: ~guest_email
+      attempt_key: ~attempt_key
+  - Type: appointment_log
+    Method: POST
+    Condition: "~reservation.created"
+    SkipInResponse: true
+    Attributes:
+      booking_reference: ~reservation.booking_ref
+```
+
+The performer uses the offer owner's persisted calendar permissions for booking work. The log outcome uses your action's active account. If a required database outcome fails, Daptin rolls back the reservation and the log together. Replaying a successful attempt returns the same receipt and skips this log outcome. If the log must also be created for a booking previously made through another action, use the booking reference as the log's deduplication key.
+
+The reservation outcome returns a private guest token. Set `SkipInResponse: true` on that outcome when your workflow should withhold it. Later outcomes can still use `~reservation.booking_ref`. Once defined, the same action can be called over HTTP or GraphQL, or configured as a scheduled task or a data-exchange target.

@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/daptin/daptin/server/auth"
@@ -62,13 +63,17 @@ type ExchangeExecution struct {
 	cruds            *map[string]*DbResource
 }
 
-func (exchangeExecution *ExchangeExecution) Execute(data []map[string]interface{}, transaction *sqlx.Tx) (result map[string]interface{}, err error) {
+func (exchangeExecution *ExchangeExecution) Execute(data []map[string]interface{}, transaction *sqlx.Tx) (map[string]interface{}, error) {
+	return exchangeExecution.execute(context.Background(), data, transaction)
+}
+
+func (exchangeExecution *ExchangeExecution) execute(ctx context.Context, data []map[string]interface{}, transaction *sqlx.Tx) (result map[string]interface{}, err error) {
 
 	var handler ExternalExchange
 
 	switch exchangeExecution.ExchangeContract.TargetType {
 	case "action":
-		handler = NewActionExchangeHandler(exchangeExecution.ExchangeContract, *exchangeExecution.cruds)
+		handler = newActionExchangeHandler(ctx, exchangeExecution.ExchangeContract, *exchangeExecution.cruds)
 	default:
 		contract := exchangeExecution.ExchangeContract
 		if contract.Attributes["event_handler"] == true && len(data) == 1 {
