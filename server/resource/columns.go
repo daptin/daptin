@@ -376,7 +376,21 @@ var SystemActions = []actionresponse.Action{
 		}},
 	},
 	{
-		Name:             "import_files_from_store",
+		Name: "import_files_from_store",
+		Description: `Imports file metadata from cloud storage into a specified database table. This action scans the configured cloud storage path and creates database records for each file found, storing the file path and metadata.
+
+**Side Effects:**
+- Creates new records in the target table
+- Each record contains file metadata in a JSON field
+- Does not copy actual file content, only references
+
+**Required Permissions:** Execute permission on world table
+
+**Common Errors:**
+- "invalid table" - Target table doesn't exist
+- Cloud storage not configured properly
+- Insufficient permissions on target table`,
+		Category:         "Data Operations",
 		Label:            "Import files data to a table",
 		OnType:           "world",
 		InstanceOptional: false,
@@ -399,6 +413,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "install_integration",
+		Description:      "Installs and configures a third-party integration. This action sets up external service integrations, enabling Daptin to connect with various APIs, webhooks, and external systems.",
+		Category:         "System Actions",
 		Label:            "Install integration",
 		OnType:           "integration",
 		InstanceOptional: false,
@@ -413,7 +429,18 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "download_certificate",
+		Name: "download_certificate",
+		Description: `Downloads the SSL/TLS certificate in PEM format for a specific hostname. Returns the certificate file as a base64-encoded download.
+
+**Response Type:** client.file.download
+
+**File Format:** PEM certificate (.crt)
+
+**Common Use Cases:**
+- Backup SSL certificates
+- Certificate inspection and validation
+- Deployment to other systems`,
+		Category:         "Certificate Management",
 		Label:            "Download certificate",
 		OnType:           "certificate",
 		InstanceOptional: false,
@@ -450,6 +477,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "download_public_key",
+		Description:      "Downloads the public key associated with a certificate. This action provides access to the public key component of SSL/TLS certificates for cryptographic operations or verification purposes.",
+		Category:         "Certificate Management",
 		Label:            "Download public key",
 		OnType:           "certificate",
 		InstanceOptional: false,
@@ -467,7 +496,21 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "generate_acme_certificate",
+		Name: "generate_acme_certificate",
+		Description: `Generates a Let's Encrypt SSL/TLS certificate using the ACME protocol. Automatically handles domain validation and certificate issuance.
+
+**Prerequisites:**
+- Domain must be publicly accessible
+- Port 80 must be available for HTTP challenge
+- Valid email for notifications
+
+**Side Effects:**
+- Creates/updates certificate record
+- Configures HTTPS for the hostname
+- Stores certificate and private key
+
+**Rate Limits:** Let's Encrypt rate limits apply (5 certificates per domain per week)`,
+		Category:         "Certificate Management",
 		Label:            "Generate ACME certificate",
 		OnType:           "certificate",
 		InstanceOptional: false,
@@ -491,6 +534,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "generate_self_certificate",
+		Description:      "Generates a self-signed SSL/TLS certificate. Useful for development environments or internal services where a trusted certificate authority is not required.",
+		Category:         "Certificate Management",
 		Label:            "Generate Self certificate",
 		OnType:           "certificate",
 		InstanceOptional: false,
@@ -506,7 +551,16 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "register_otp",
+		Name: "register_otp",
+		Description: `Registers a mobile number for OTP-based authentication. Associates a phone number with the current user account for two-factor authentication.
+
+**SMS Provider Required:** Configured SMS gateway (Twilio, AWS SNS, etc.)
+
+**Validation:**
+- Mobile number format validation
+- Duplicate number check
+- User authentication required`,
+		Category:         "User Management",
 		Label:            "Register Mobile Number",
 		OnType:           USER_ACCOUNT_TABLE_NAME,
 		InstanceOptional: false,
@@ -577,6 +631,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "send_otp",
+		Description:      "Generates a one-time password for the authenticated account owner's existing verified OTP profile. It does not enroll arbitrary accounts.",
+		Category:         "User Management",
 		Label:            "Send OTP to mobile",
 		OnType:           "user_otp_account",
 		InstanceOptional: true,
@@ -616,7 +672,17 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "verify_otp",
+		Name: "verify_otp",
+		Description: `Verifies a six-digit OTP for the authenticated account owner. Requires a previously enrolled and verified OTP profile and returns authentication tokens.
+
+**Response Types:**
+- client.token.set - JWT token for authentication
+- client.cookie.set - HTTP cookie with token
+- client.notify - Success/failure notification
+- client.redirect - Redirect after successful login
+
+**OTP protection:** Codes use a 120-second period with no adjacent-window skew. Atomic Olric counters allow five attempts per account and 50 per source per 15 minutes, and successful codes cannot be replayed.`,
+		Category:         "User Management",
 		Label:            "Login with OTP",
 		OnType:           "user_account",
 		InstanceOptional: true,
@@ -652,7 +718,21 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "remove_column",
+		Name: "remove_column",
+		Description: `Permanently removes a column from a database table. This is a destructive DDL operation that cannot be undone.
+
+**⚠️ WARNING:** All data in the column will be permanently deleted!
+
+**Side Effects:**
+- Executes ALTER TABLE DROP COLUMN
+- Updates world schema metadata
+- Triggers system reload (if configured)
+
+**Validation:**
+- Column must exist
+- Cannot remove system columns
+- Checks for dependent relationships`,
+		Category:         "Schema Management",
 		Label:            "Delete column",
 		OnType:           "world",
 		InstanceOptional: false,
@@ -675,7 +755,17 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "remove_table",
+		Name: "remove_table",
+		Description: `Permanently deletes an entire database table and all its data. This is an irreversible destructive operation.
+
+**⚠️ CRITICAL WARNING:**
+- All table data will be permanently lost
+- All relationships will be broken
+- All associated actions will be deleted
+- Cannot be undone!
+
+**Required:** Administrator privileges`,
+		Category:         "Schema Management",
 		Label:            "Delete table",
 		OnType:           "world",
 		InstanceOptional: false,
@@ -691,7 +781,20 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "rename_column",
+		Name: "rename_column",
+		Description: `Renames a column in a database table while preserving all data.
+
+**Side Effects:**
+- Executes ALTER TABLE RENAME COLUMN
+- Updates world schema metadata
+- Updates all references in the system
+
+**Validation:**
+- New name cannot be a reserved word
+- Column must exist
+- New name must be unique in table
+- Spaces converted to underscores`,
+		Category:         "Schema Management",
 		Label:            "Rename column",
 		OnType:           "world",
 		InstanceOptional: true,
@@ -725,7 +828,18 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "sync_site_storage",
+		Name: "sync_site_storage",
+		Description: `Synchronizes files between a site and its configured cloud storage using rclone. Performs bidirectional sync to ensure consistency.
+
+**Sync Direction:** Bidirectional (local ↔ cloud)
+
+**Performance:** May take time for large sites
+
+**Side Effects:**
+- Creates/updates/deletes files in cloud storage
+- Updates local file cache
+- Logs sync operations`,
+		Category:         "Storage Management",
 		Label:            "Sync site storage",
 		OnType:           "site",
 		InstanceOptional: false,
@@ -743,6 +857,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "sync_column_storage",
+		Description:      "Synchronizes file-type column data with external cloud storage. Ensures that files referenced in database columns are properly stored in the configured cloud storage backend.",
+		Category:         "Storage Management",
 		Label:            "Sync column storage",
 		OnType:           "world",
 		InstanceOptional: true,
@@ -776,7 +892,19 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "sync_mail_servers",
+		Name: "sync_mail_servers",
+		Description: `Synchronizes email configurations with IMAP/SMTP servers. Fetches emails and updates mailbox state.
+
+**Supported Protocols:**
+- IMAP for receiving
+- SMTP for sending
+- OAuth2 authentication
+
+**Side Effects:**
+- Creates mail_box records for new emails
+- Updates sync timestamps
+- May trigger email processing workflows`,
+		Category:         "System Actions",
 		Label:            "Sync Mail Servers",
 		OnType:           "mail_server",
 		InstanceOptional: true,
@@ -1033,7 +1161,18 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "generate_random_data",
+		Name: "generate_random_data",
+		Description: `Generates realistic test data for a specified table based on column types.
+
+**Data Generation:**
+- Names: Realistic person names
+- Emails: Valid format test emails
+- Dates: Random dates within reasonable ranges
+- Numbers: Random within column constraints
+- Text: Lorem ipsum style content
+
+**Batch Size:** Processes in batches of 100 records`,
+		Category:         "Data Operations",
 		Label:            "Generate random data",
 		OnType:           "world",
 		InstanceOptional: true,
@@ -1069,7 +1208,25 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "export_data",
+		Name: "export_data",
+		Description: `Exports table data with advanced options for filtering and formatting.
+
+**Supported Formats:**
+- JSON (default) - Complete data with relationships
+- CSV - Flat tabular format
+- XLSX - Excel with formatting
+- XML - Structured XML
+- PDF - Formatted reports
+- HTML - Web-viewable tables
+
+**Options:**
+- Column selection
+- Include/exclude headers
+- Custom page size
+- Filter expressions
+
+**Response:** Base64-encoded file download`,
+		Category:         "Data Operations",
 		Label:            "Export data for backup",
 		OnType:           "world",
 		InstanceOptional: true,
@@ -1113,6 +1270,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "export_csv_data",
+		Description:      "Exports table data specifically in CSV format. Optimized for spreadsheet applications and data analysis tools. Simpler alternative to export_data when only CSV is needed.",
+		Category:         "Data Operations",
 		Label:            "Export CSV data",
 		OnType:           "world",
 		InstanceOptional: true,
@@ -1136,7 +1295,26 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "import_data",
+		Name: "import_data",
+		Description: `Imports data from uploaded files with automatic format detection and validation.
+
+**Supported Formats:**
+- JSON (including JSON arrays)
+- CSV (with header detection)
+- Excel (.xlsx, .xls)
+- YAML
+- TOML
+- HCL
+
+**Options:**
+- truncate_before_insert: Clear existing data
+- batch_size: Processing chunk size
+
+**Validation:**
+- Column type checking
+- Constraint validation
+- Foreign key verification`,
+		Category:         "Data Operations",
 		Label:            "Import data from dump",
 		OnType:           "world",
 		InstanceOptional: false,
@@ -1173,7 +1351,17 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "upload_file",
+		Name: "upload_file",
+		Description: `Uploads a file to configured cloud storage with automatic path resolution.
+
+**File Handling:**
+- Automatic MIME type detection
+- Path sanitization
+- Overwrite protection (configurable)
+- Progress tracking for large files
+
+**Storage Providers:** AWS S3, Google Cloud Storage, Azure Blob, Local filesystem`,
+		Category:         "Storage Management",
 		Label:            "Upload file to external store",
 		OnType:           "cloud_store",
 		InstanceOptional: false,
@@ -1208,7 +1396,20 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "create_site",
+		Name: "create_site",
+		Description: `Creates a new website/application site with hosting configuration.
+
+**Site Types:**
+- static - Plain HTML/CSS/JS
+- hugo - Hugo static site generator
+- jekyll - Jekyll static site generator
+
+**Auto-Configuration:**
+- Creates storage directories
+- Sets up routing rules
+- Configures SSL (if enabled)
+- Initializes site templates`,
+		Category:         "Storage Management",
 		Label:            "Create new site on this store",
 		OnType:           "cloud_store",
 		InstanceOptional: false,
@@ -1254,6 +1455,8 @@ var SystemActions = []actionresponse.Action{
 
 	{
 		Name:             "delete_path",
+		Description:      "Deletes a file or directory from cloud storage. Removes specified paths from the configured storage backend. Supports recursive deletion for directories.",
+		Category:         "Storage Management",
 		Label:            "Delete path on a site",
 		OnType:           "cloud_store",
 		InstanceOptional: false,
@@ -1282,6 +1485,8 @@ var SystemActions = []actionresponse.Action{
 
 	{
 		Name:             "create_folder",
+		Description:      "Creates a new directory in cloud storage. Establishes folder structures for organizing files in external storage systems. Creates parent directories if needed.",
+		Category:         "Storage Management",
 		Label:            "Create folder on a cloud store",
 		OnType:           "cloud_store",
 		InstanceOptional: false,
@@ -1318,6 +1523,8 @@ var SystemActions = []actionresponse.Action{
 
 	{
 		Name:             "move_path",
+		Description:      "Moves or renames files/folders in cloud storage. Relocates content within the storage system while preserving file integrity and metadata.",
+		Category:         "Storage Management",
 		Label:            "Create folder on a cloud store",
 		OnType:           "cloud_store",
 		InstanceOptional: false,
@@ -1350,7 +1557,18 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "list_files",
+		Name: "list_files",
+		Description: `Lists files and directories at a specified path with detailed metadata.
+
+**Response Format:**
+- File/directory names
+- Size in bytes
+- Last modified timestamp
+- MIME types
+- Directory indicators
+
+**Supports:** Pagination, sorting, filtering`,
+		Category:         "Storage Management",
 		Label:            "List files in the site path",
 		OnType:           "site",
 		InstanceOptional: false,
@@ -1376,6 +1594,8 @@ var SystemActions = []actionresponse.Action{
 
 	{
 		Name:             "get_file",
+		Description:      "Retrieves a specific file from site storage. Downloads file content for viewing or processing. Returns base64-encoded content for binary files.",
+		Category:         "Storage Management",
 		Label:            "Get file at the path in site",
 		OnType:           "site",
 		InstanceOptional: false,
@@ -1400,6 +1620,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "delete_file",
+		Description:      "Removes a specific file from site storage. Permanently deletes the specified file from the site's storage location. Cannot be undone.",
+		Category:         "Storage Management",
 		Label:            "Delete file in the site",
 		OnType:           "site",
 		InstanceOptional: false,
@@ -1423,7 +1645,21 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "upload_system_schema",
+		Name: "upload_system_schema",
+		Description: `Uploads and applies a new system configuration schema. Supports incremental updates and full replacements.
+
+**Supported Formats:**
+- JSON schema files
+- YAML configurations
+- SQL schema dumps
+
+**Validation:**
+- Schema syntax checking
+- Compatibility verification
+- Relationship validation
+
+**⚠️ Caution:** Can significantly modify system behavior`,
+		Category:         "Schema Management",
 		Permission:       &adminOnlyActionPermission,
 		AccessGroups:     adminOnlyActionAccessGroups,
 		Label:            "Upload features",
@@ -1449,6 +1685,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "validate_system_schema",
+		Description:      "Checks a proposed JSON or YAML schema against installed definitions and returns diagnostics without saving changes.",
+		Category:         "Schema Management",
 		Permission:       &adminOnlyActionPermission,
 		AccessGroups:     adminOnlyActionAccessGroups,
 		Label:            "Validate schema",
@@ -1473,7 +1711,20 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "upload_xls_to_system_schema",
+		Name: "upload_xls_to_system_schema",
+		Description: `Imports Excel data with automatic schema detection and table creation.
+
+**Smart Detection:**
+- Column types from data
+- Header row identification
+- Sheet selection
+- Data type inference
+
+**Options:**
+- Create new table
+- Update existing table
+- Merge with existing data`,
+		Category:         "Data Operations",
 		Label:            "Upload xls to entity",
 		OnType:           "world",
 		InstanceOptional: true,
@@ -1523,7 +1774,17 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "upload_csv_to_system_schema",
+		Name: "upload_csv_to_system_schema",
+		Description: `Imports CSV data with intelligent parsing and schema creation.
+
+**CSV Parsing:**
+- Auto-detect delimiter
+- Header detection
+- Quote handling
+- Encoding detection
+
+**Data Types:** Automatically inferred from content analysis`,
+		Category:         "Data Operations",
 		Label:            "Upload CSV to entity",
 		OnType:           "world",
 		InstanceOptional: true,
@@ -1575,7 +1836,19 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "download_system_schema",
+		Name: "download_system_schema",
+		Description: `Downloads the complete system configuration including all tables, columns, actions, and relationships.
+
+**Export Contains:**
+- Table definitions
+- Column specifications
+- Relationships and foreign keys
+- Actions and workflows
+- Permission settings
+- State machines
+
+**Format:** JSON schema compatible with upload_system_schema`,
+		Category:         "Schema Management",
 		Label:            "Download system schema",
 		OnType:           "world",
 		InstanceOptional: true,
@@ -1620,6 +1893,7 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "mail_service_status",
+		Category:         "System Actions",
 		Label:            "Mail Service Status",
 		OnType:           "world",
 		InstanceOptional: true,
@@ -1641,7 +1915,38 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "become_an_administrator",
+		Name: "become_an_administrator",
+		Description: `Elevates the current user to become the sole system administrator.
+
+**🚨 CRITICAL BOOTSTRAPPING INFORMATION:**
+- **Before first admin is set**: ALL users have full admin privileges by default
+- **After this action**: Only the user who invoked this becomes admin, all other users lose admin rights
+- **This can only be done ONCE**: After an admin exists, no other user can become admin
+- **No going back**: Once set, the admin role cannot be transferred or revoked
+
+**⚠️ SECURITY IMPLICATIONS:**
+- First user to invoke this action becomes permanent admin
+- All other existing users immediately lose admin privileges
+- New users created after this will have standard permissions
+- System requires restart after admin is set
+
+**Prerequisites:**
+- Must be authenticated (have valid JWT token)
+- No administrator must exist in the system yet
+- Will fail if an admin already exists
+
+**Use Cases:**
+- Initial system setup after first user creation
+- Securing a fresh Daptin installation
+- Converting from development to production mode
+
+**Side Effects:**
+- System will restart automatically
+- All caches will be cleared
+- Other logged-in users will need to re-authenticate
+
+**Response:** Redirect to home page after 7 seconds`,
+		Category:         "System Actions",
 		Label:            "Become Daptin Administrator",
 		InstanceOptional: true,
 		OnType:           "world",
@@ -1658,7 +1963,36 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "signup",
+		Name: "signup",
+		Description: `Creates a new user account with email/password authentication.
+
+**🎯 IMPORTANT FOR NEW INSTALLATIONS:**
+- If NO admin exists yet: New user will have FULL ADMIN privileges
+- If admin exists: New user will have standard permissions
+- First user should immediately invoke 'become_an_administrator' to secure the system
+
+**Validation Requirements:**
+- **Email**: Valid format, must be unique in system
+- **Password**: MINIMUM 8 CHARACTERS (required)
+- **Password Confirm**: Must exactly match password field
+- **Name**: Required field, will be trimmed of whitespace
+- **Mobile**: OPTIONAL - Leave empty if you don't have SMS/OTP configured
+
+**⚠️ COMMON ISSUES:**
+- "min and 0 more errors" = Password less than 8 characters
+- "Decoding of secret as base32 failed" = OTP not configured, don't include mobile
+- "required and 0 more errors" = Name field is missing
+
+**Response:**
+- Success notification
+- Redirect to /auth/signin after 2 seconds
+- User account created but needs to sign in
+
+**Next Steps:**
+1. Sign in with the created credentials
+2. If first user, invoke 'become_an_administrator'
+3. Configure system settings as needed`,
+		Category:         "User Management",
 		Label:            "Sign up",
 		InstanceOptional: true,
 		OnType:           USER_ACCOUNT_TABLE_NAME,
@@ -1757,6 +2091,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "reset-password",
+		Description:      "Initiates the password reset process. Sends a verification code to the user's registered email for password recovery. Codes expire after 15 minutes.",
+		Category:         "User Management",
 		Label:            "Reset password",
 		InstanceOptional: true,
 		OnType:           USER_ACCOUNT_TABLE_NAME,
@@ -1816,6 +2152,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "reset-password-verify",
+		Description:      "Completes password reset with verification code. Validates the reset code and sets a new password for the user account. Invalidates all existing sessions.",
+		Category:         "User Management",
 		Label:            "Reset password verify code",
 		InstanceOptional: true,
 		OnType:           USER_ACCOUNT_TABLE_NAME,
@@ -1896,7 +2234,41 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "signin",
+		Name: "signin",
+		Description: `Authenticates a user and returns JWT tokens for API access.
+
+**Prerequisites:**
+- User must exist (created via signup)
+- Account must not be locked
+- Email/password combination must be correct
+
+**Request Format:**
+- **email**: The email used during signup (case-insensitive)
+- **password**: The exact password (case-sensitive)
+
+**Response includes:**
+- **JWT Token**: Bearer token for API authentication
+- **Cookie**: Same token set as HTTP-only cookie
+- **Expiry**: Token valid for 3 days by default
+- **User Info**: Embedded in JWT claims (name, email, user ID)
+
+**How to use the token:**
+- Header: "Authorization: Bearer YOUR_JWT_TOKEN"
+- All subsequent API calls should include this header
+- Token contains user identity and permissions
+
+**Response Actions:**
+1. client.store.set - Stores token in browser localStorage
+2. client.cookie.set - Sets HTTP-only cookie
+3. client.notify - Shows success message
+4. client.redirect - Redirects to home after 2 seconds
+
+**Security Features:**
+- Passwords stored using bcrypt
+- Rate limiting on failed attempts
+- Account lockout after 5 failures
+- JWT includes issuer validation`,
+		Category:         "User Management",
 		Label:            "Sign in",
 		InstanceOptional: true,
 		OnType:           USER_ACCOUNT_TABLE_NAME,
@@ -1926,7 +2298,18 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:     "oauth_login_begin",
+		Name: "oauth_login_begin",
+		Description: `Initiates OAuth authentication flow with supported providers.
+
+**Supported Providers:**
+- Google
+- Facebook
+- GitHub
+- Microsoft
+- Custom OAuth2
+
+**Flow:** Redirects to provider → User authorizes → Callback to oauth.login.response`,
+		Category: "User Management",
 		Label:    "Authenticate via OAuth",
 		OnType:   "oauth_connect",
 		InFields: []api2go.ColumnInfo{},
@@ -1943,6 +2326,8 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "oauth.login.response",
+		Description:      "Handles OAuth provider callback. Requires a provider-verified email for login, then signs in the matching account or creates a new account.",
+		Category:         "User Management",
 		Label:            "Handle OAuth login response code and state",
 		InstanceOptional: true,
 		OnType:           "oauth_token",
@@ -2199,7 +2584,20 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
-		Name:             "add_exchange",
+		Name: "add_exchange",
+		Description: `Configures automated data synchronization with external services.
+
+**Exchange Types:**
+- Google Sheets sync
+- REST API webhooks
+- Database replication
+- File system sync
+
+**Sync Options:**
+- One-way or bidirectional
+- Scheduled or real-time
+- Conflict resolution rules`,
+		Category:         "Data Operations",
 		Label:            "Add new data exchange",
 		OnType:           "world",
 		InstanceOptional: false,
