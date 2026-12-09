@@ -449,6 +449,10 @@ func (a *itipProcessMailAction) applyPendingCancellations(collectionRef, account
 	b := NewCalDAVBackend(a.cruds, owner, nil)
 	for _, row := range rows {
 		data := []byte(StringOrEmpty(row["icalendar"]))
+		proof := StringOrEmpty(row["inbound_cancel_proof"])
+		if !a.cruds["mail"].verifiesITIPSenderProof(proof, itipPendingCancel, sender, accountAddress, accountRef.String()+"/"+collectionRef.String(), data) {
+			continue
+		}
 		calendar, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
 		if err != nil {
 			return err

@@ -739,6 +739,13 @@ curl -X POST "http://localhost:6336/action/mail/process_itip" \
   --data '{"attributes":{"mail_id":"MAIL_REFERENCE_ID"}}'
 ```
 
+Automatic and manual processing both require verified delivery. Daptin
+applies calendar mail when the SMTP login matches the message's `From`
+address, or when Daptin's own scheduling outbox sent the calendar item to
+that local account. External mail and older messages without delivery
+verification remain available in the mailbox. They produce no scheduling
+changes, and older pending cancellations without verification stay unapplied.
+
 The processor uses the existing bounded MIME parser. A `REPLY` must match a
 connected account, a previously queued invitation, its UID, recurrence ID,
 sequence, and attendee address before it changes the event's `PARTSTAT`.

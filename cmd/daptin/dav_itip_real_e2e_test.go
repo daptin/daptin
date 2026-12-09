@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/http"
 	"net/smtp"
 	"os"
@@ -182,6 +183,7 @@ func TestDAVSchedulingExternalFailureRealE2E(t *testing.T) {
 }
 
 func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connectionString string) {
+	t.Setenv("DAPTIN_DISABLE_SMTP", "false")
 	usedPorts := make(map[int]bool)
 	smtpPort := freeTransportE2EPort(t, usedPorts)
 	if os.Getenv("DAPTIN_TEST_SMTP_PORT_25") == "1" {
@@ -237,6 +239,12 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 			t.Fatal(err)
 		}
 	}
+	accessGroupsE2ECreateRecord(t, client, base, adminToken, "mail_account", map[string]interface{}{
+		"username": "guest@localhost", "password": "testpass123", "password_md5": "testpass123", "mail_server_id": mailServer,
+	})
+	process.stopProcess()
+	base, process = start()
+	defer process.stopProcess()
 	calendarPath := "/caldav/" + owner[1] + "/calendars/connected/"
 	davE2EExpect(t, davE2ERequest(client, "MKCOL", base+calendarPath, token, "", "", nil), http.StatusCreated)
 	unconnectedPath := "/caldav/" + owner[1] + "/calendars/unconnected/"
@@ -279,14 +287,14 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 	ordinary := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Daptin//EN\r\nBEGIN:VEVENT\r\nUID:itip-later-invite-e2e\r\nDTSTAMP:20261008T000000Z\r\nDTSTART:20261011T120000Z\r\nDTEND:20261011T130000Z\r\nSUMMARY:Ordinary meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	ordinaryURL := base + calendarPath + "later-invite.ics"
 	davE2EExpect(t, davE2ERequest(client, http.MethodPut, ordinaryURL, token, "text/calendar", ordinary, nil), http.StatusCreated)
-	invited := strings.Replace(ordinary, "SUMMARY:Ordinary meeting\r\n", "SUMMARY:Ordinary meeting\r\nORGANIZER:mailto:organizer@localhost\r\nATTENDEE;SCHEDULE-AGENT=NONE:mailto:guest@example.test\r\n", 1)
+	invited := strings.Replace(ordinary, "SUMMARY:Ordinary meeting\r\n", "SUMMARY:Ordinary meeting\r\nORGANIZER:mailto:organizer@localhost\r\nATTENDEE;SCHEDULE-AGENT=NONE:mailto:guest@localhost\r\n", 1)
 	forgedInvite := strings.Replace(invited, "ORGANIZER:mailto:organizer@localhost", "ORGANIZER:mailto:forged@example.test", 1)
-	forgedInvite = strings.Replace(forgedInvite, "ATTENDEE;SCHEDULE-AGENT=NONE:mailto:guest@example.test", "ATTENDEE:mailto:organizer@localhost\r\nATTENDEE;SCHEDULE-AGENT=NONE:mailto:guest@example.test", 1)
+	forgedInvite = strings.Replace(forgedInvite, "ATTENDEE;SCHEDULE-AGENT=NONE:mailto:guest@localhost", "ATTENDEE:mailto:organizer@localhost\r\nATTENDEE;SCHEDULE-AGENT=NONE:mailto:guest@localhost", 1)
 	davE2EExpect(t, davE2ERequest(client, http.MethodPut, ordinaryURL, token, "text/calendar", forgedInvite, nil), http.StatusForbidden)
 	davE2EExpect(t, davE2ERequest(client, http.MethodPut, ordinaryURL, token, "text/calendar", invited, nil), http.StatusCreated)
 	davE2EExpect(t, davE2ERequest(client, http.MethodPut, ordinaryURL, token, "text/calendar", forgedInvite, nil), http.StatusForbidden)
 	davE2EExpect(t, davE2ERequest(client, http.MethodDelete, ordinaryURL, token, "", "", nil), http.StatusNoContent)
-	create := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Daptin//EN\r\nBEGIN:VEVENT\r\nUID:itip-outbound-e2e\r\nDTSTAMP:20261008T000000Z\r\nDTSTART:20261012T120000Z\r\nDTEND:20261012T130000Z\r\nSEQUENCE:0\r\nSUMMARY:Meeting\r\nORGANIZER:mailto:organizer@localhost\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	create := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Daptin//EN\r\nBEGIN:VEVENT\r\nUID:itip-outbound-e2e\r\nDTSTAMP:20261008T000000Z\r\nDTSTART:20261012T120000Z\r\nDTEND:20261012T130000Z\r\nSEQUENCE:0\r\nSUMMARY:Meeting\r\nORGANIZER:mailto:organizer@localhost\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@localhost\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	objectURL := base + calendarPath + "meeting.ics"
 	davE2EExpect(t, davE2ERequest(client, http.MethodPut, base+unconnectedPath+"meeting.ics", token, "text/calendar", create, nil), http.StatusCreated)
 	unconnectedEvent := davE2EExpect(t, davE2ERequest(client, http.MethodGet, base+unconnectedPath+"meeting.ics", token, "", "", nil), http.StatusOK)
@@ -354,7 +362,7 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 			t.Fatalf("got %d iTIP messages, want %d: %#v", len(rows), want, messages)
 		}
 		found := false
-		recipient := "guest@example.test"
+		recipient := "guest@localhost"
 		if method == "REPLY" {
 			recipient = "organizer@localhost"
 		}
@@ -401,8 +409,8 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 		assertMessages(1, "REQUEST")
 	}
 	selfAttendee := strings.Replace(create, "UID:itip-outbound-e2e", "UID:itip-self-attendee-e2e", 1)
-	selfAttendee = strings.Replace(selfAttendee, "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.test",
-		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:organizer@localhost\r\nATTENDEE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE:mailto:guest@example.test", 1)
+	selfAttendee = strings.Replace(selfAttendee, "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@localhost",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:organizer@localhost\r\nATTENDEE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE:mailto:guest@localhost", 1)
 	selfURL := base + calendarPath + "self-attendee.ics"
 	davE2EExpect(t, davE2ERequest(client, http.MethodPut, selfURL, token, "text/calendar", selfAttendee, nil), http.StatusCreated)
 	assertMessages(1, "REQUEST")
@@ -447,15 +455,15 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 		"name": "INBOX", "subscribed": true, "uidvalidity": 1, "nextuid": 2,
 		"attributes": "", "flags": "\\Recent", "permanent_flags": "\\Seen", "mail_account_id": mailAccount,
 	})
-	reply := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nPRODID:-//Guest//EN\r\nBEGIN:VEVENT\r\nUID:itip-outbound-e2e\r\nDTSTAMP:20261008T010000Z\r\nSEQUENCE:0\r\nORGANIZER:mailto:organizer@localhost\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	raw := "From: guest@example.test\r\nTo: organizer@localhost\r\nSubject: Re: Meeting\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=itip-test\r\n\r\n--itip-test\r\nContent-Type: text/calendar; method=REPLY\r\nContent-Disposition: attachment; filename=reply.ics\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte(reply)) + "\r\n--itip-test--\r\n"
+	reply := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nPRODID:-//Guest//EN\r\nBEGIN:VEVENT\r\nUID:itip-outbound-e2e\r\nDTSTAMP:20261008T010000Z\r\nSEQUENCE:0\r\nORGANIZER:mailto:organizer@localhost\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@localhost\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	raw := "From: guest@localhost\r\nTo: organizer@localhost\r\nSubject: Re: Meeting\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=itip-test\r\n\r\n--itip-test\r\nContent-Type: text/calendar; method=REPLY\r\nContent-Disposition: attachment; filename=reply.ics\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte(reply)) + "\r\n--itip-test--\r\n"
 	mailAttrs := map[string]interface{}{
-		"message_id": "itip-reply@example.test", "mail_id": "itip-reply", "from_address": "guest@example.test",
+		"message_id": "itip-reply@example.test", "mail_id": "itip-reply", "from_address": "guest@localhost",
 		"internal_date": time.Now().UTC().Format(time.RFC3339), "to_address": "organizer@localhost",
-		"reply_to_address": "guest@example.test", "sender_address": "guest@example.test", "subject": "Re: Meeting",
+		"reply_to_address": "guest@localhost", "sender_address": "guest@localhost", "subject": "Re: Meeting",
 		"body": "", "mail": base64.StdEncoding.EncodeToString([]byte(raw)), "spam_score": 0,
 		"hash": "itip-reply", "content_type": "multipart/mixed", "recipient": "organizer@localhost",
-		"has_attachment": true, "ip_addr": "127.0.0.1", "return_path": "guest@example.test",
+		"has_attachment": true, "ip_addr": "127.0.0.1", "return_path": "guest@localhost",
 		"is_tls": false, "seen": false, "recent": true, "deleted": false, "uid": 1,
 		"spam": false, "size": len(raw), "flags": "\\Recent", "mail_box_id": mailBox,
 	}
@@ -466,23 +474,25 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 	spoofAttrs["message_id"] = "itip-spoof@example.test"
 	spoofAttrs["mail_id"] = "itip-spoof"
 	spoofAttrs["hash"] = "itip-spoof"
-	spoofAttrs["from_address"] = "intruder@example.test"
+	spoofAttrs["calendar_smtp_proof"] = strings.Repeat("0", 64)
 	spoofMailID := accessGroupsE2ECreateRecord(t, client, base, adminToken, "mail", spoofAttrs)
 	processURL := base + "/action/mail/process_itip"
 	spoofBody := fmt.Sprintf(`{"attributes":{"mail_id":"%s"}}`, spoofMailID)
-	spoofResponse := davE2ERequest(client, http.MethodPost, processURL, adminToken, "application/json", spoofBody, nil)
-	if spoofResponse.err != nil {
-		t.Fatal(spoofResponse.err)
-	}
-	if spoofResponse.status == http.StatusOK && strings.Contains(spoofResponse.body, `"events":1`) {
-		t.Fatalf("spoofed reply was applied: %s", spoofResponse.body)
+	spoofResponse := davE2EExpect(t, davE2ERequest(client, http.MethodPost, processURL, adminToken, "application/json", spoofBody, nil), http.StatusOK)
+	if !strings.Contains(spoofResponse.body, `"events":0`) {
+		t.Fatalf("unverified reply was processed: %s", spoofResponse.body)
 	}
 	assertMessages(1, "REQUEST")
 	beforeReply := davE2EExpect(t, davE2ERequest(client, http.MethodGet, objectURL, token, "", "", nil), http.StatusOK)
 	if !strings.Contains(beforeReply.body, "PARTSTAT=NEEDS-ACTION") {
 		t.Fatalf("spoofed reply changed event: %s", beforeReply.body)
 	}
-	mailID := accessGroupsE2ECreateRecord(t, client, base, adminToken, "mail", mailAttrs)
+	receiveCalendarMail := func(messageID, raw string) string {
+		t.Helper()
+		davITIPSendSMTP(t, smtpPort, "guest@localhost", "organizer@localhost", "Message-ID: <"+messageID+">\r\n"+raw)
+		return accessGroupsE2EFindResourceID(t, client, base, adminToken, "mail", "message_id", messageID)
+	}
+	mailID := receiveCalendarMail("itip-reply@example.test", raw)
 	processBody := fmt.Sprintf(`{"attributes":{"mail_id":"%s"}}`, mailID)
 	denied := davE2ERequest(client, http.MethodPost, processURL, token, "application/json", processBody, nil)
 	if denied.err != nil {
@@ -502,7 +512,7 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 		t.Fatalf("inbox did not list a message resource: %s", inbox.body)
 	}
 	inboxMessage := davE2EExpect(t, davE2ERequest(client, http.MethodGet, base+inboxObject, token, "", "", nil), http.StatusOK)
-	if !strings.Contains(inboxMessage.body, "METHOD:REPLY") || strings.Contains(inboxMessage.body, "From: guest@example.test") {
+	if !strings.Contains(inboxMessage.body, "METHOD:REPLY") || strings.Contains(inboxMessage.body, "From: guest@localhost") {
 		t.Fatalf("inbox exposed wrong content: %s", inboxMessage.body)
 	}
 	multiget := `<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><C:calendar-data/></D:prop><D:href>` + inboxObject + `</D:href></C:calendar-multiget>`
@@ -534,15 +544,7 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 	}
 	davE2EExpect(t, davE2ERequest(client, http.MethodPost, processURL, adminToken, "application/json", processBody, nil), http.StatusOK)
 	assertMessages(2, "REPLY")
-	duplicateAttrs := make(map[string]interface{}, len(mailAttrs))
-	for key, value := range mailAttrs {
-		duplicateAttrs[key] = value
-	}
-	duplicateAttrs["message_id"] = "itip-reply-redelivery@example.test"
-	duplicateAttrs["mail_id"] = "itip-reply-redelivery"
-	duplicateAttrs["hash"] = "itip-reply-redelivery"
-	duplicateAttrs["uid"] = 2
-	duplicateID := accessGroupsE2ECreateRecord(t, client, base, adminToken, "mail", duplicateAttrs)
+	duplicateID := receiveCalendarMail("itip-reply-redelivery@example.test", raw)
 	davE2EExpect(t, davE2ERequest(client, http.MethodPost, processURL, adminToken, "application/json",
 		fmt.Sprintf(`{"attributes":{"mail_id":"%s"}}`, duplicateID), nil), http.StatusOK)
 	assertMessages(2, "REPLY")
@@ -564,8 +566,8 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 			token, "application/json", cancelStatusBody, nil), http.StatusOK)
 		break
 	}
-	baseEvent := "BEGIN:VEVENT\r\nUID:itip-recurring-e2e\r\nDTSTAMP:20261008T000000Z\r\nDTSTART:20261012T120000Z\r\nDTEND:20261012T130000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSEQUENCE:0\r\nSUMMARY:Series\r\nORGANIZER:mailto:organizer@localhost\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.test\r\nEND:VEVENT\r\n"
-	override := "BEGIN:VEVENT\r\nUID:itip-recurring-e2e\r\nRECURRENCE-ID:20261013T120000Z\r\nDTSTAMP:20261008T000000Z\r\nDTSTART:20261013T140000Z\r\nDTEND:20261013T150000Z\r\nSEQUENCE:0\r\nSUMMARY:Changed occurrence\r\nORGANIZER:mailto:organizer@localhost\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.test\r\nEND:VEVENT\r\n"
+	baseEvent := "BEGIN:VEVENT\r\nUID:itip-recurring-e2e\r\nDTSTAMP:20261008T000000Z\r\nDTSTART:20261012T120000Z\r\nDTEND:20261012T130000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSEQUENCE:0\r\nSUMMARY:Series\r\nORGANIZER:mailto:organizer@localhost\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@localhost\r\nEND:VEVENT\r\n"
+	override := "BEGIN:VEVENT\r\nUID:itip-recurring-e2e\r\nRECURRENCE-ID:20261013T120000Z\r\nDTSTAMP:20261008T000000Z\r\nDTSTART:20261013T140000Z\r\nDTEND:20261013T150000Z\r\nSEQUENCE:0\r\nSUMMARY:Changed occurrence\r\nORGANIZER:mailto:organizer@localhost\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@localhost\r\nEND:VEVENT\r\n"
 	wrap := func(events string) string {
 		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Daptin//EN\r\n" + events + "END:VCALENDAR\r\n"
 	}
@@ -626,15 +628,9 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 	if strings.Contains(autoOptions.header.Get("DAV"), "calendar-auto-schedule") {
 		t.Fatalf("ambiguous incoming calendar advertised automatic scheduling: %s", autoOptions.header.Get("DAV"))
 	}
-	pendingRequest := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nPRODID:-//Guest//EN\r\nBEGIN:VEVENT\r\nUID:itip-pending-e2e\r\nDTSTAMP:20261008T010000Z\r\nDTSTART:20261021T120000Z\r\nDTEND:20261021T130000Z\r\nSEQUENCE:0\r\nSUMMARY:Pending invitation\r\nORGANIZER;SCHEDULE-STATUS=1.2:mailto:guest@example.test\r\nATTENDEE;SCHEDULE-AGENT=CLIENT;SCHEDULE-STATUS=1.2:mailto:organizer@localhost\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	pendingRaw := "From: guest@example.test\r\nTo: organizer@localhost\r\nSubject: Pending invitation\r\nMIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte(pendingRequest)) + "\r\n"
-	pendingAttrs := make(map[string]interface{}, len(mailAttrs))
-	for key, value := range mailAttrs {
-		pendingAttrs[key] = value
-	}
-	pendingAttrs["message_id"], pendingAttrs["mail_id"], pendingAttrs["hash"] = "itip-pending@example.test", "itip-pending", "itip-pending"
-	pendingAttrs["mail"], pendingAttrs["size"], pendingAttrs["uid"] = base64.StdEncoding.EncodeToString([]byte(pendingRaw)), len(pendingRaw), 4
-	pendingMailID := accessGroupsE2ECreateRecord(t, client, base, adminToken, "mail", pendingAttrs)
+	pendingRequest := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nPRODID:-//Guest//EN\r\nBEGIN:VEVENT\r\nUID:itip-pending-e2e\r\nDTSTAMP:20261008T010000Z\r\nDTSTART:20261021T120000Z\r\nDTEND:20261021T130000Z\r\nSEQUENCE:0\r\nSUMMARY:Pending invitation\r\nORGANIZER;SCHEDULE-STATUS=1.2:mailto:guest@localhost\r\nATTENDEE;SCHEDULE-AGENT=CLIENT;SCHEDULE-STATUS=1.2:mailto:organizer@localhost\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	pendingRaw := "From: guest@localhost\r\nTo: organizer@localhost\r\nSubject: Pending invitation\r\nMIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte(pendingRequest)) + "\r\n"
+	pendingMailID := receiveCalendarMail("itip-pending@example.test", pendingRaw)
 	pendingBody := fmt.Sprintf(`{"attributes":{"mail_id":"%s"}}`, pendingMailID)
 	davE2EExpect(t, davE2ERequest(client, http.MethodPost, processURL, adminToken, "application/json", pendingBody, nil), http.StatusOK)
 	pendingCalendar := "/caldav/" + owner[1] + "/calendars/unconnected/"
@@ -677,15 +673,9 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 		t.Fatalf("shared address still advertises ambiguous principal: %s", ambiguous.body)
 	}
 	davE2EExpect(t, davE2ERequest(client, "PROPFIND", base+"/caldav/"+secondOwner[1]+"/", secondToken, "application/xml", scheduleProperties, nil), http.StatusMultiStatus)
-	sharedRequest := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nPRODID:-//Guest//EN\r\nBEGIN:VEVENT\r\nUID:itip-shared-inbound-e2e\r\nDTSTAMP:20261008T010000Z\r\nDTSTART:20261020T120000Z\r\nDTEND:20261020T130000Z\r\nSEQUENCE:0\r\nSUMMARY:Shared sender invitation\r\nORGANIZER:mailto:guest@example.test\r\nATTENDEE:mailto:organizer@localhost\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	sharedRaw := "From: guest@example.test\r\nTo: organizer@localhost\r\nSubject: Shared sender invitation\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=itip-shared\r\n\r\n--itip-shared\r\nContent-Type: text/calendar; method=REQUEST\r\nContent-Disposition: attachment; filename=invite.ics\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte(sharedRequest)) + "\r\n--itip-shared--\r\n"
-	sharedAttrs := make(map[string]interface{}, len(mailAttrs))
-	for key, value := range mailAttrs {
-		sharedAttrs[key] = value
-	}
-	sharedAttrs["message_id"], sharedAttrs["mail_id"], sharedAttrs["hash"] = "itip-shared@example.test", "itip-shared", "itip-shared"
-	sharedAttrs["mail"], sharedAttrs["size"], sharedAttrs["uid"] = base64.StdEncoding.EncodeToString([]byte(sharedRaw)), len(sharedRaw), 3
-	sharedMailID := accessGroupsE2ECreateRecord(t, client, base, adminToken, "mail", sharedAttrs)
+	sharedRequest := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nPRODID:-//Guest//EN\r\nBEGIN:VEVENT\r\nUID:itip-shared-inbound-e2e\r\nDTSTAMP:20261008T010000Z\r\nDTSTART:20261020T120000Z\r\nDTEND:20261020T130000Z\r\nSEQUENCE:0\r\nSUMMARY:Shared sender invitation\r\nORGANIZER:mailto:guest@localhost\r\nATTENDEE:mailto:organizer@localhost\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	sharedRaw := "From: guest@localhost\r\nTo: organizer@localhost\r\nSubject: Shared sender invitation\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=itip-shared\r\n\r\n--itip-shared\r\nContent-Type: text/calendar; method=REQUEST\r\nContent-Disposition: attachment; filename=invite.ics\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte(sharedRequest)) + "\r\n--itip-shared--\r\n"
+	sharedMailID := receiveCalendarMail("itip-shared@example.test", sharedRaw)
 	sharedBody := fmt.Sprintf(`{"attributes":{"mail_id":"%s"}}`, sharedMailID)
 	withoutRoute := davE2ERequest(client, http.MethodPost, processURL, adminToken, "application/json", sharedBody, nil)
 	if withoutRoute.err != nil || withoutRoute.status == http.StatusOK && strings.Contains(withoutRoute.body, `"events":1`) {
@@ -746,36 +736,7 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 	autoReply = strings.ReplaceAll(autoReply, "PARTSTAT=ACCEPTED", "PARTSTAT=DECLINED")
 	autoRaw := strings.Replace(raw, base64.StdEncoding.EncodeToString([]byte(reply)),
 		base64.StdEncoding.EncodeToString([]byte(autoReply)), 1)
-	var smtpClient *smtp.Client
-	for attempt := 0; attempt < 30; attempt++ {
-		smtpClient, err = smtp.Dial(fmt.Sprintf("127.0.0.1:%d", smtpPort))
-		if err == nil {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if err != nil {
-		t.Fatalf("SMTP receiver did not start: %v", err)
-	}
-	if err := smtpClient.Mail("guest@example.test"); err != nil {
-		t.Fatal(err)
-	}
-	if err := smtpClient.Rcpt("organizer@localhost"); err != nil {
-		t.Fatal(err)
-	}
-	smtpData, err := smtpClient.Data()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := smtpData.Write([]byte(autoRaw)); err != nil {
-		t.Fatal(err)
-	}
-	if err := smtpData.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := smtpClient.Quit(); err != nil {
-		t.Fatal(err)
-	}
+	davITIPSendSMTP(t, smtpPort, "guest@localhost", "organizer@localhost", autoRaw)
 	processExchangeURL := activeBase + "/action/exchange_run/process_data_exchange_executions"
 	davE2EExpect(t, davE2ERequest(client, http.MethodPost, processExchangeURL, adminToken,
 		"application/json", `{"attributes":{}}`, nil), http.StatusOK)
@@ -898,29 +859,7 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 	deliverCalendarMail := func(from, to, method, body string) {
 		t.Helper()
 		raw := "From: " + from + "\r\nTo: " + to + "\r\nSubject: Calendar update\r\nMIME-Version: 1.0\r\nContent-Type: text/calendar; method=" + method + "\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte(body)) + "\r\n"
-		mailClient, err := smtp.Dial(fmt.Sprintf("127.0.0.1:%d", smtpPort))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := mailClient.Mail(from); err != nil {
-			t.Fatal(err)
-		}
-		if err := mailClient.Rcpt(to); err != nil {
-			t.Fatal(err)
-		}
-		writer, err := mailClient.Data()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Write([]byte(raw)); err != nil {
-			t.Fatal(err)
-		}
-		if err := writer.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := mailClient.Quit(); err != nil {
-			t.Fatal(err)
-		}
+		davITIPSendSMTP(t, smtpPort, from, to, raw)
 		for attempt := 0; attempt < 4; attempt++ {
 			davE2EExpect(t, davE2ERequest(client, http.MethodPost, processExchangeURL, adminToken,
 				"application/json", `{"attributes":{}}`, nil), http.StatusOK)
@@ -1041,9 +980,9 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 	sendLatest("attendee@localhost")
 	davE2EExpect(t, davE2ERequest(client, http.MethodGet, attendeeURL, attendeeToken, "", "", nil), http.StatusNotFound)
 	seriesMaster := strings.ReplaceAll(baseEvent, "itip-recurring-e2e", "itip-two-users-series")
-	seriesMaster = strings.ReplaceAll(seriesMaster, "guest@example.test", "attendee@localhost")
+	seriesMaster = strings.ReplaceAll(seriesMaster, "guest@localhost", "attendee@localhost")
 	seriesOverride := strings.ReplaceAll(override, "itip-recurring-e2e", "itip-two-users-series")
-	seriesOverride = strings.ReplaceAll(seriesOverride, "guest@example.test", "attendee@localhost")
+	seriesOverride = strings.ReplaceAll(seriesOverride, "guest@localhost", "attendee@localhost")
 	series := wrap(seriesMaster + seriesOverride)
 	organizerSeriesURL := activeBase + calendarPath + "two-users-series.ics"
 	davE2EExpect(t, davE2ERequest(client, http.MethodPut, organizerSeriesURL, token, "text/calendar", series, nil), http.StatusCreated)
@@ -1239,5 +1178,59 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 	}
 	if methods["REQUEST"] != 1 || methods["CANCEL"] != 1 {
 		t.Fatalf("SERVER to CLIENT transition did not cancel the prior invitation: %v", methods)
+	}
+}
+
+func davITIPSendSMTP(t *testing.T, port int, username, recipient, raw string) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	client, err := smtp.NewClient(conn, "localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Hello("localhost"); err != nil {
+		t.Fatal(err)
+	}
+	send := func(command string, code int) {
+		t.Helper()
+		id, err := client.Text.Cmd("%s", command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Text.StartResponse(id)
+		_, _, err = client.Text.ReadResponse(code)
+		client.Text.EndResponse(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("AUTH LOGIN "+base64.StdEncoding.EncodeToString([]byte(username)), 334)
+	send(base64.StdEncoding.EncodeToString([]byte("testpass123")), 235)
+	if err := client.Mail(username); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Rcpt(recipient); err != nil {
+		t.Fatal(err)
+	}
+	data, err := client.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := data.Write([]byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := data.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Quit(); err != nil {
+		t.Fatal(err)
 	}
 }

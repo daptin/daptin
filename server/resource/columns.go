@@ -2831,6 +2831,7 @@ var StandardTables = []table_info.TableInfo{
 			{Name: "sender_address", ColumnName: "sender_address", ColumnType: "label", DataType: "varchar(200)", IsNullable: false},
 			{Name: "recipient_address", ColumnName: "recipient_address", ColumnType: "label", DataType: "varchar(200)", IsNullable: false},
 			{Name: "icalendar", ColumnName: "icalendar", ColumnType: "content", DataType: "longtext", IsNullable: false},
+			{Name: "inbound_cancel_proof", ColumnName: "inbound_cancel_proof", ColumnType: "label", DataType: "varchar(64)", IsNullable: true},
 			{Name: "state", ColumnName: "state", ColumnType: "label", DataType: "varchar(20)", IsNullable: false},
 			{Name: "acknowledged_at", ColumnName: "acknowledged_at", ColumnType: "datetime", DataType: "timestamp", IsNullable: true},
 		},
@@ -4543,6 +4544,7 @@ var StandardTables = []table_info.TableInfo{
 			{Name: "submission_revision", ColumnName: "submission_revision", ColumnType: "label", DataType: "varchar(64)", IsNullable: true},
 			{Name: "draft_write_revision", ColumnName: "draft_write_revision", ColumnType: "label", DataType: "varchar(64)", IsNullable: true},
 			{Name: "draft_write_hash", ColumnName: "draft_write_hash", ColumnType: "label", DataType: "varchar(64)", IsNullable: true},
+			{Name: "calendar_smtp_proof", ColumnName: "calendar_smtp_proof", ColumnType: "label", DataType: "varchar(64)", IsNullable: true},
 			{
 				Name:       "message_id",
 				ColumnName: "message_id",

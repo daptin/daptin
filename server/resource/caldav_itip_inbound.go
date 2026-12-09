@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/mail"
 	"strconv"
 	"strings"
 
@@ -49,15 +48,20 @@ func (a *itipProcessMailAction) DoAction(_ actionresponse.Outcome, fields map[st
 	if err != nil {
 		return nil, nil, []error{err}
 	}
+	ignored := []actionresponse.ActionResponse{NewActionResponse("itip.process_mail", map[string]interface{}{
+		"mail_id": mailRef.String(), "events": 0,
+	})}
+	proof := StringOrEmpty(row["calendar_smtp_proof"])
+	if proof == "" {
+		return nil, ignored, nil
+	}
 	boxRef := daptinid.InterfaceToDIR(row["mail_box_id"])
 	box, _, err := a.cruds["mail_box"].GetSingleRowByReferenceIdWithTransaction("mail_box", boxRef, nil, tx)
 	if err != nil {
 		return nil, nil, []error{err}
 	}
 	if strings.EqualFold(fmt.Sprint(box["name"]), "Sent") || strings.EqualFold(fmt.Sprint(box["name"]), "Spam") {
-		return nil, []actionresponse.ActionResponse{NewActionResponse("itip.process_mail", map[string]interface{}{
-			"mail_id": mailRef.String(), "events": 0,
-		})}, nil
+		return nil, ignored, nil
 	}
 	accountRef := daptinid.InterfaceToDIR(box["mail_account_id"])
 	account, _, err := a.cruds["mail_account"].GetSingleRowByReferenceIdWithTransaction("mail_account", accountRef, nil, tx)
@@ -94,7 +98,22 @@ func (a *itipProcessMailAction) DoAction(_ actionresponse.Outcome, fields map[st
 		}
 	}
 	if len(connected) == 0 {
-		return nil, []actionresponse.ActionResponse{NewActionResponse("itip.process_mail", map[string]interface{}{"mail_id": mailRef.String(), "events": 0})}, nil
+		return nil, ignored, nil
+	}
+	mailCrud := a.cruds["mail"]
+	raw, err := mailCrud.MailColumnBytes("mail", "mail", row["mail"])
+	if err != nil {
+		return nil, nil, []error{err}
+	}
+	from, outboxProof := itipMailAuthor(raw)
+	sender := strings.ToLower(from)
+	accountAddress := strings.ToLower(strings.TrimSpace(fmt.Sprint(account["username"])))
+	if sender == "" || !strings.EqualFold(StringOrEmpty(row["recipient"]), accountAddress) {
+		return nil, ignored, nil
+	}
+	authenticated := mailCrud.verifiesITIPSenderProof(proof, itipAuthenticatedSMTP, sender, accountAddress, accountRef.String(), raw)
+	if !authenticated && (outboxProof == "" || !mailCrud.verifiesITIPSenderProof(proof, itipReceivedSMTP, sender, accountAddress, accountRef.String(), raw)) {
+		return nil, ignored, nil
 	}
 	var recipientID int64
 	ambiguousRecipient := false
@@ -125,16 +144,7 @@ func (a *itipProcessMailAction) DoAction(_ actionresponse.Outcome, fields map[st
 			applyCollection = connected[0]
 		}
 	}
-	accountAddress := strings.ToLower(strings.TrimSpace(fmt.Sprint(account["username"])))
-	from, err := mail.ParseAddress(fmt.Sprint(row["from_address"]))
-	if err != nil {
-		return nil, nil, []error{err}
-	}
-	sender := strings.ToLower(from.Address)
-	if sender == "" || !strings.EqualFold(fmt.Sprint(row["recipient"]), accountAddress) {
-		return nil, nil, []error{errors.New("mail does not belong to the addressed scheduling account")}
-	}
-	unpack := a.cruds["mail"].GetActionHandler("mail.unpack")
+	unpack := mailCrud.GetActionHandler("mail.unpack")
 	if unpack == nil {
 		return nil, nil, []error{errors.New("mail.unpack is unavailable")}
 	}
@@ -166,6 +176,9 @@ func (a *itipProcessMailAction) DoAction(_ actionresponse.Outcome, fields map[st
 		data, err := base64.StdEncoding.DecodeString(fmt.Sprint(file["contents"]))
 		if err != nil {
 			return nil, nil, []error{err}
+		}
+		if !authenticated && !mailCrud.verifiesITIPSenderProof(outboxProof, itipOutbox, sender, accountAddress, accountRef.String(), data) {
+			continue
 		}
 		calendar, err := ical.NewDecoder(bytes.NewReader(data)).Decode()
 		if err != nil {
@@ -294,11 +307,14 @@ func (a *itipProcessMailAction) processEvent(mailRef, accountRef daptinid.Daptin
 		attrs["collection_id"] = collectionRef.String()
 		attrs["event_reference"] = eventRef.String()
 	}
+	if method == "CANCEL" && state == "pending" && collectionRef != daptinid.NullReferenceId {
+		attrs["inbound_cancel_proof"] = a.cruds["mail"].itipSenderProof(itipPendingCancel, sender, accountAddress, accountRef.String()+"/"+collectionRef.String(), data)
+	}
 	b := NewCalDAVBackend(a.cruds, recipient, nil)
 	if pendingRef != daptinid.NullReferenceId {
 		model := api2go.NewApi2GoModelWithData("cal_mail", nil, 0, nil, map[string]interface{}{
 			"reference_id": pendingRef.String(), "state": state, "collection_id": attrs["collection_id"],
-			"event_reference": attrs["event_reference"],
+			"event_reference": attrs["event_reference"], "inbound_cancel_proof": attrs["inbound_cancel_proof"],
 		})
 		_, err = a.cruds["cal_mail"].updateAfterAuthorizationWithTransaction(model, b.request(http.MethodPatch, "/api/cal_mail/"+pendingRef.String()), tx)
 		if err != nil {

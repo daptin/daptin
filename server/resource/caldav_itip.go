@@ -456,8 +456,19 @@ func (b *DaptinDAVBackend) queueITIPMail(account map[string]interface{}, sender,
 	if err := outer.Close(); err != nil {
 		return daptinid.NullReferenceId, err
 	}
-	message := fmt.Sprintf("From: %s\r\nSubject: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n%s",
-		from.String(), subject, to.String(), time.Now().Format(time.RFC822Z), uuid.NewString(), from.Host, outer.Boundary(), mimeBody.String())
+	var localProofHeader string
+	mailCrud := b.cruds["mail"]
+	if local, err := mailCrud.GetUserMailAccountRowByEmail(to.String(), tx); err == nil {
+		accountRef := daptinid.InterfaceToDIR(local["reference_id"])
+		if accountRef != daptinid.NullReferenceId {
+			proof := mailCrud.itipSenderProof(itipOutbox, sender, recipient, accountRef.String(), []byte(calendarBody))
+			if proof != "" {
+				localProofHeader = itipOutboxProofHeader + ": " + proof + "\r\n"
+			}
+		}
+	}
+	message := fmt.Sprintf("From: %s\r\nSubject: %s\r\nTo: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\n%sContent-Type: multipart/mixed; boundary=%q\r\n\r\n%s",
+		from.String(), subject, to.String(), time.Now().Format(time.RFC822Z), uuid.NewString(), from.Host, localProofHeader, outer.Boundary(), mimeBody.String())
 	var signed bytes.Buffer
 	if err := dkim.Sign(&signed, strings.NewReader(message), &dkim.SignOptions{
 		Selector: selector, HeaderCanonicalization: dkim.CanonicalizationRelaxed,

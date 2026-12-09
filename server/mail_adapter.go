@@ -194,6 +194,8 @@ func DaptinSmtpDbResource(dbResource *resource.DbResource, certificateManager *r
 						e.QueuedId = e.Hashes[0]
 					}
 					mailBytes := e.Data.Bytes()
+					authenticatedLogin := e.AuthenticatedLogin()
+					calendarProof := dbResource.Cruds["mail"].CalendarSMTPProof(mailBytes, authenticatedLogin)
 					searchMetadata, metadataErr := resource.ExtractMailSearchMetadata(mailBytes)
 					if metadataErr != nil {
 						log.Warnf("Failed to extract complete mail search metadata; storing raw message: %v", metadataErr)
@@ -218,8 +220,6 @@ func DaptinSmtpDbResource(dbResource *resource.DbResource, certificateManager *r
 						if v, ok := e.Header["Content-Type"]; ok {
 							contentType = trimToLimit(v[0], 255)
 						}
-
-						log.Printf("Authorized login: %v", e.AuthorizedLogin)
 
 						var mailSize int
 						// `mail` column
@@ -248,7 +248,7 @@ func DaptinSmtpDbResource(dbResource *resource.DbResource, certificateManager *r
 						if mailAccount == nil || err != nil {
 							log.Printf("Mail is for someone else [%v] [%v] %v", rcpt.Host, rcpt.String(), err)
 
-							if e.AuthorizedLogin == "" {
+							if authenticatedLogin == "" {
 								log.Errorf("Refusing to forward mail without login")
 								return nil, errors.New("no such account")
 							}
@@ -284,7 +284,7 @@ func DaptinSmtpDbResource(dbResource *resource.DbResource, certificateManager *r
 							}
 							e.DeliveryHeader = e.DeliveryHeader + "Return-PATH: admin@" + mailServerHostname + "\n"
 
-							authorizedAddress, err := mail.NewAddress(e.AuthorizedLogin)
+							authorizedAddress, err := mail.NewAddress(authenticatedLogin)
 							if err != nil || authorizedAddress.User != e.MailFrom.User || !strings.EqualFold(authorizedAddress.Host, e.MailFrom.Host) {
 								return nil, errors.New("authenticated SMTP account does not match envelope sender")
 							}
@@ -488,8 +488,14 @@ func DaptinSmtpDbResource(dbResource *resource.DbResource, certificateManager *r
 
 						// Permission 768 = Owner read (256) + Owner write (512)
 						// This ensures only the mail owner can read/write their mail
+						var senderProof interface{}
+						if calendarProof != nil {
+							senderProof = calendarProof(recipient, daptinid.InterfaceToDIR(mailAccount["reference_id"]).String())
+						}
 						model := api2go.NewApi2GoModelWithData("mail",
 							nil, 768, nil, map[string]interface{}{
+								"calendar_smtp_proof": senderProof,
+
 								"message_id":       mid,
 								"mail_id":          hash,
 								"from_address":     searchMetadata.From,
