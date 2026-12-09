@@ -1685,7 +1685,7 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name:             "validate_system_schema",
-		Description:      "Checks a proposed JSON or YAML schema against installed definitions and returns diagnostics without saving changes.",
+		Description:      "Administrators can submit a JSON or YAML schema_file to check it against installed definitions. The schema.validation response contains valid and an errors list. Validation leaves metadata and the restart marker unchanged.",
 		Category:         "Schema Management",
 		Permission:       &adminOnlyActionPermission,
 		AccessGroups:     adminOnlyActionAccessGroups,
