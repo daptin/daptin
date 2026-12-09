@@ -55,6 +55,8 @@ type Outcome struct {
 type Action struct {
 	Name                    string                      // Name of the action
 	Label                   string                      // Human-readable text defining the function
+	Description             string                      `json:"Description,omitempty" yaml:"Description,omitempty"`
+	Category                string                      `json:"Category,omitempty" yaml:"Category,omitempty"`
 	OnType                  string                      // Name of the entity for this action, used to build url endpoint $BASE/action/<entityName>
 	InstanceOptional        bool                        // if true a "reference_id" parameter is expected to a value of a an existing <entityType> object, the entity object looked up by this reference_id will be passed on in the Context for outcome evaluations
 	RequestSubjectRelations []string                    // if above is true and, this array of strings defined what relations to be fecthed when the subject (above) is fetched and also provided in the context

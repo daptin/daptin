@@ -150,6 +150,22 @@ Every action has this JSON structure (stored in `action_schema` column):
 | `InFields` | array | Input parameters (see below) |
 | `OutFields` | array | Operations to execute (see below) |
 
+### Optional OpenAPI metadata
+
+Set `Description` to explain what the action does and `Category` to give it a
+group in the OpenAPI documentation. These fields belong alongside `Name`,
+`Label`, and `OnType` in the action definition.
+
+```yaml
+Description: Sends the current invoice to the billing contact.
+Category: Billing
+```
+
+OpenAPI uses `Label` as the summary and as the description when `Description`
+is absent. The entity is always a tag. The category adds a second tag when
+supplied. Both fields are documentation metadata and leave the action's
+permissions and execution unchanged.
+
 ---
 
 ## Input Fields (InFields)
