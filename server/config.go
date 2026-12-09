@@ -203,208 +203,6 @@ func fatalSchemaEventError(errs []error) error {
 	return nil
 }
 
-func lookupRawField(raw map[string]interface{}, candidates ...string) (interface{}, bool) {
-	for _, key := range candidates {
-		if val, ok := raw[key]; ok {
-			return val, true
-		}
-	}
-	for k, val := range raw {
-		for _, candidate := range candidates {
-			if strings.EqualFold(k, candidate) {
-				return val, true
-			}
-		}
-	}
-	return nil, false
-}
-
-func validateRawColumnOptions(fileName, scope string, rawColumns []interface{}) error {
-	for j, rawColValue := range rawColumns {
-		rawCol, ok := rawColValue.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		colName := fmt.Sprintf("#%d", j)
-		if v, ok := lookupRawField(rawCol, "ColumnName", "column_name"); ok {
-			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-				colName = flect.Underscore(strings.TrimSpace(s))
-			}
-		} else if v, ok := lookupRawField(rawCol, "Name", "name"); ok {
-			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-				colName = flect.Underscore(strings.TrimSpace(s))
-			}
-		}
-
-		colType := ""
-		if v, ok := lookupRawField(rawCol, "ColumnType", "column_type"); ok {
-			if s, ok := v.(string); ok {
-				colType = strings.TrimSpace(s)
-			}
-		}
-
-		rawOptions, hasOptions := lookupRawField(rawCol, "Options", "options")
-		if !hasOptions || rawOptions == nil {
-			continue
-		}
-		optionsSlice, ok := rawOptions.([]interface{})
-		if !ok {
-			return fmt.Errorf("schema file %s: %s column %s: enum Options must be a list of objects with a non-empty string Value", fileName, scope, colName)
-		}
-		isEnum := strings.EqualFold(colType, "enum")
-		for k, elem := range optionsSlice {
-			optMap, ok := elem.(map[string]interface{})
-			if !ok {
-				return fmt.Errorf("schema file %s: %s column %s: enum Options[%d] must be an object with a non-empty string Value", fileName, scope, colName, k)
-			}
-			if isEnum {
-				val, hasVal := lookupRawField(optMap, "Value", "value")
-				valStr, ok := val.(string)
-				if !hasVal || !ok || strings.TrimSpace(valStr) == "" {
-					return fmt.Errorf("schema file %s: %s column %s: enum Options[%d] must be an object with a non-empty string Value", fileName, scope, colName, k)
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func validateRawSchemaOptions(fileName string, raw map[string]interface{}) error {
-	if rawTablesVal, ok := lookupRawField(raw, "Tables", "tables"); ok {
-		if rawTables, ok := rawTablesVal.([]interface{}); ok {
-			for i, rawTableVal := range rawTables {
-				rawTable, ok := rawTableVal.(map[string]interface{})
-				if !ok {
-					continue
-				}
-				tableName := fmt.Sprintf("#%d", i)
-				if v, ok := lookupRawField(rawTable, "TableName", "table_name"); ok {
-					if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-						tableName = flect.Underscore(strings.TrimSpace(s))
-					}
-				}
-				if rawColsVal, ok := lookupRawField(rawTable, "Columns", "columns"); ok {
-					if rawCols, ok := rawColsVal.([]interface{}); ok {
-						if err := validateRawColumnOptions(fileName, "table "+tableName, rawCols); err != nil {
-							return err
-						}
-					}
-				}
-			}
-		}
-	}
-
-	if rawActionsVal, ok := lookupRawField(raw, "Actions", "actions"); ok {
-		if rawActions, ok := rawActionsVal.([]interface{}); ok {
-			for i, rawActionVal := range rawActions {
-				rawAction, ok := rawActionVal.(map[string]interface{})
-				if !ok {
-					continue
-				}
-				actionName := fmt.Sprintf("#%d", i)
-				if v, ok := lookupRawField(rawAction, "Name", "name"); ok {
-					if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-						actionName = strings.TrimSpace(s)
-					}
-				}
-				if rawFieldsVal, ok := lookupRawField(rawAction, "InFields", "in_fields"); ok {
-					if rawFields, ok := rawFieldsVal.([]interface{}); ok {
-						if err := validateRawColumnOptions(fileName, "action "+actionName, rawFields); err != nil {
-							return err
-						}
-					}
-				}
-			}
-		}
-	}
-
-	return nil
-}
-
-// normalizeSchemaTableColumns establishes the database/runtime identity of
-// every schema column before the table is copied into the global config or
-// merged with a built-in table. YAML schemas historically allowed either Name
-// or ColumnName, so both forms remain supported.
-func normalizeSchemaTableColumns(table *table_info.TableInfo) error {
-	seen := make(map[string]struct{}, len(table.Columns))
-	for i := range table.Columns {
-		column := &table.Columns[i]
-		column.Name = strings.TrimSpace(column.Name)
-		column.ColumnName = strings.TrimSpace(column.ColumnName)
-		if column.Name == "" && column.ColumnName == "" {
-			return fmt.Errorf("table %s contains column %d without Name or ColumnName", table.TableName, i)
-		}
-		if column.ColumnName == "" {
-			column.ColumnName = column.Name
-		}
-		column.ColumnName = flect.Underscore(column.ColumnName)
-		if column.ColumnName == "" {
-			return fmt.Errorf("table %s contains column %d with an invalid name", table.TableName, i)
-		}
-		if column.Name == "" {
-			column.Name = column.ColumnName
-		}
-		if _, exists := seen[column.ColumnName]; exists {
-			return fmt.Errorf("table %s contains duplicate column %s after normalization", table.TableName, column.ColumnName)
-		}
-		seen[column.ColumnName] = struct{}{}
-	}
-	return nil
-}
-
-func validateSchemaEventHandlers(table table_info.TableInfo) error {
-	for index, handler := range table.EventHandlers {
-		stage, operation, ok := strings.Cut(handler.Event, ":")
-		if !ok || (stage != "before" && stage != "after") ||
-			(operation != "create" && operation != "update" && operation != "delete") {
-			return fmt.Errorf("table %s EventHandlers[%d] has invalid event %q", table.TableName, index, handler.Event)
-		}
-		if handler.Attributes == nil {
-			return fmt.Errorf("table %s EventHandlers[%d] has no Attributes", table.TableName, index)
-		}
-		switch handler.Handler {
-		case "validation":
-			condition, ok := handler.Attributes["Condition"].(string)
-			if stage != "before" || !ok || strings.TrimSpace(condition) == "" {
-				return fmt.Errorf("table %s EventHandlers[%d] requires a before event and validation Condition", table.TableName, index)
-			}
-		case "conformation":
-			if stage != "before" || len(handler.Attributes) == 0 {
-				return fmt.Errorf("table %s EventHandlers[%d] requires a before event and conformation fields", table.TableName, index)
-			}
-		case "js":
-			script, ok := handler.Attributes["Script"].(string)
-			if stage != "before" || !ok || strings.TrimSpace(script) == "" {
-				return fmt.Errorf("table %s EventHandlers[%d] requires a before event and Script", table.TableName, index)
-			}
-		case "action.execute":
-			action, actionOK := handler.Attributes["ActionName"].(string)
-			entity, entityOK := handler.Attributes["EntityName"].(string)
-			if stage != "after" || !actionOK || !entityOK || strings.TrimSpace(action) == "" || strings.TrimSpace(entity) == "" {
-				return fmt.Errorf("table %s EventHandlers[%d] requires an after event, ActionName and EntityName", table.TableName, index)
-			}
-		case "http.post", "async.http.post":
-			url, ok := handler.Attributes["Url"].(string)
-			if stage != "after" || !ok || strings.TrimSpace(url) == "" {
-				return fmt.Errorf("table %s EventHandlers[%d] requires an after event and Url", table.TableName, index)
-			}
-			if headers := handler.Attributes["Headers"]; headers != nil {
-				if _, ok := headers.(map[string]interface{}); !ok {
-					return fmt.Errorf("table %s EventHandlers[%d] Headers must be an object", table.TableName, index)
-				}
-			}
-			if body := handler.Attributes["Body"]; body != nil {
-				if _, ok := body.(map[string]interface{}); !ok {
-					return fmt.Errorf("table %s EventHandlers[%d] Body must be an object", table.TableName, index)
-				}
-			}
-		default:
-			return fmt.Errorf("table %s EventHandlers[%d] has unsupported Handler %q", table.TableName, index, handler.Handler)
-		}
-	}
-	return nil
-}
-
 func schemaEventExchanges(table table_info.TableInfo) []resource.ExchangeContract {
 	exchanges := make([]resource.ExchangeContract, 0)
 	for index, handler := range table.EventHandlers {
@@ -449,40 +247,39 @@ func schemaEventExchanges(table table_info.TableInfo) []resource.ExchangeContrac
 	return exchanges
 }
 
-// parseSchemaDocument is shared by startup files and transactional uploads.
+// parseSchemaDocument loads a startup schema document.
 func parseSchemaDocument(fileName string, body []byte) (resource.CmsConfig, error) {
-	return decodeSchemaDocument(fileName, body, nil)
+	body, raw, err := readSchemaDocument(fileName, body)
+	if err != nil {
+		return resource.CmsConfig{}, err
+	}
+	return decodeSchemaDocument(fileName, body, raw)
 }
 
-func parseSchemaUpload(fileName string, body []byte) (resource.CmsConfig, error) {
-	return decodeSchemaDocument(fileName, body, validateRawSchemaOptions)
-}
-
-func decodeSchemaDocument(fileName string, body []byte, check func(string, map[string]interface{}) error) (resource.CmsConfig, error) {
-	var initConfig resource.CmsConfig
+func readSchemaDocument(fileName string, body []byte) ([]byte, map[string]interface{}, error) {
 	switch strings.ToLower(filepath.Ext(fileName)) {
 	case ".yaml", ".yml":
 		var err error
 		body, err = yaml2.YAMLToJSON(body)
 		if err != nil {
-			return initConfig, err
+			return nil, nil, err
 		}
 	case ".json":
 	default:
-		return initConfig, fmt.Errorf("unsupported schema format: %s", filepath.Ext(fileName))
+		return nil, nil, fmt.Errorf("unsupported schema format: %s", filepath.Ext(fileName))
 	}
 	if strings.TrimSpace(string(body)) == "null" {
-		return initConfig, fmt.Errorf("schema must be an object")
+		return nil, nil, fmt.Errorf("schema must be an object")
 	}
 	var initConfigRaw map[string]interface{}
 	if err := json1.Unmarshal(body, &initConfigRaw); err != nil {
-		return initConfig, err
+		return nil, nil, err
 	}
-	if check != nil {
-		if err := check(fileName, initConfigRaw); err != nil {
-			return initConfig, err
-		}
-	}
+	return body, initConfigRaw, nil
+}
+
+func decodeSchemaDocument(fileName string, body []byte, initConfigRaw map[string]interface{}) (resource.CmsConfig, error) {
+	var initConfig resource.CmsConfig
 	if err := json1.Unmarshal(body, &initConfig); err != nil {
 		return initConfig, err
 	}
