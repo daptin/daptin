@@ -57,6 +57,19 @@ For a focused run while developing:
 DAPTIN_REAL_E2E=1 go test -count=1 -run '^TestExampleRealE2E$' ./cmd/daptin
 ```
 
+## Relationship write regression tests
+
+The build workflow runs the SQLite relationship write tests. They verify
+persisted state after PATCH, including preservation of omitted links, custom
+field updates, atomic rejection of invalid writes, and group grant readback.
+Run the same suite with standalone and clustered PostgreSQL by supplying the
+directory that contains `initdb` and `pg_ctl`.
+
+```bash
+DAPTIN_REAL_E2E=1 DAPTIN_E2E_MAIL_POSTGRES_BIN=/path/to/postgresql/bin \
+  go test ./cmd/daptin -count=1 -run '^TestRelationship(Workflows|LinkFields|Grant)RealE2E$'
+```
+
 ## Booking attempt resolution
 
 `TestBookingAttemptResolutionRealE2E` covers standalone SQLite, standalone

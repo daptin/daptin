@@ -365,12 +365,12 @@ REST routes return 404. A `world` metadata record does not make its storage tabl
 a public resource. Use the parent relationship APIs for links and related data.
 
 A relationship grant belongs to the link between a resource and a group. Editing
-the resource row's `permission` changes a different authority. Likewise, a
-nested `attributes.permission` must not be assumed to update the relationship:
-verify the saved grant and effective member/nonmember access.
+the resource row's `permission` changes a different authority. To set a grant at
+runtime, use [[Relationships#set-a-resources-group-grant|Set a resource's group grant]]
+and verify the saved mask and effective member/nonmember access.
 
-Creation uses configured defaults; supplying `permission` during resource
-creation does not select the initial bitmask. Defaults are not universally
+Ordinary resource creation uses configured defaults even when its request
+includes `permission`. Defaults are not universally
 `2097151`, and changing defaults does not rewrite existing rows or relations.
 For schema-managed group grants, use explicit `DefaultGroups` or `AccessGroups`
 permissions as described below. Review initial sharing defaults before attaching

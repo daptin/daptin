@@ -37,7 +37,7 @@ import (
 //   the server
 
 func (dbResource *DbResource) CreateWithoutFilter(obj interface{}, req api2go.Request, createTransaction *sqlx.Tx) (result map[string]interface{}, err error) {
-	return dbResource.createWithoutFilter(obj, req, createTransaction, func(namespace string, referenceID daptinid.DaptinReferenceId) bool {
+	return dbResource.createWithoutFilter(obj, req, createTransaction, dbResource.model.GetDefaultPermission(), func(namespace string, referenceID daptinid.DaptinReferenceId) bool {
 		permission := getRowPermissionByReference(namespace, referenceID, nil, createTransaction)
 		user, _ := req.PlainRequest.Context().Value("user").(*auth.SessionUser)
 		if user == nil {
@@ -50,12 +50,12 @@ func (dbResource *DbResource) CreateWithoutFilter(obj interface{}, req api2go.Re
 
 func (dbResource *DbResource) createWithoutFilterAfterAuthorization(obj interface{}, req api2go.Request,
 	createTransaction *sqlx.Tx) (map[string]interface{}, error) {
-	return dbResource.createWithoutFilter(obj, req, createTransaction,
+	return dbResource.createWithoutFilter(obj, req, createTransaction, dbResource.model.GetDefaultPermission(),
 		func(string, daptinid.DaptinReferenceId) bool { return true })
 }
 
 func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Request, createTransaction *sqlx.Tx,
-	canRefer func(string, daptinid.DaptinReferenceId) bool) (result map[string]interface{}, err error) {
+	initialPermission int64, canRefer func(string, daptinid.DaptinReferenceId) bool) (result map[string]interface{}, err error) {
 	defer func() {
 		if err != nil {
 			err = normalizeDatabaseConstraintError(err)
@@ -418,7 +418,7 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 	}
 
 	colsList = append(colsList, "permission")
-	valsList = append(valsList, dbResource.model.GetDefaultPermission())
+	valsList = append(valsList, initialPermission)
 
 	colsList = append(colsList, "created_at")
 	valsList = append(valsList, time.Now())

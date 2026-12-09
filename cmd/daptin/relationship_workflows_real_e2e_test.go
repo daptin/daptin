@@ -184,7 +184,7 @@ Relations:
 	linkage(reverse, admin, item)
 	request(http.MethodPatch, highlights, admin, toMany("work_label", c), http.StatusNoContent)
 	request(http.MethodPatch, labels, admin, toMany("work_label", b), http.StatusNoContent)
-	linkage(labels, admin, b)
+	linkage(labels, admin, a, b)
 	request(http.MethodPost, labels, admin, toMany("work_label", a, a), http.StatusNoContent)
 	request(http.MethodPost, labels, admin, toMany("work_label", a), http.StatusNoContent)
 	linkage(labels, admin, a, b)
@@ -194,6 +194,9 @@ Relations:
 	linkage("work_item/"+otherItem+"/relationships/work_label_id", admin)
 
 	request(http.MethodPatch, labels, admin, toMany("work_label"), http.StatusNoContent)
+	linkage(labels, admin, a, b)
+	request(http.MethodPatch, parent, admin, accessGroupsE2ERecordPayload("work_item", item,
+		map[string]interface{}{"work_label_id": []interface{}{}}), http.StatusOK)
 	linkage(labels, admin)
 	request(http.MethodPost, labels, admin, toMany("work_label", a, b), http.StatusNoContent)
 	setPermission("work_label", b, auth.UserCRUD|auth.GuestPeek|auth.GuestRead)
@@ -373,4 +376,242 @@ func TestToOneRelationshipMeteringRealE2E(t *testing.T) {
 	if value.(map[string]interface{})["data"] != nil {
 		t.Fatalf("private linkage = %#v, want null", value)
 	}
+}
+
+func TestRelationshipGrantRealE2E(t *testing.T) {
+	requireRealE2E(t)
+	t.Run("sqlite", func(t *testing.T) {
+		testRelationshipGrant(t, transportE2EDaptinOptions{})
+	})
+	t.Run("postgres", func(t *testing.T) {
+		if os.Getenv("DAPTIN_E2E_MAIL_POSTGRES_BIN") == "" {
+			t.Skip("set DAPTIN_E2E_MAIL_POSTGRES_BIN to run on disposable PostgreSQL")
+		}
+		testRelationshipGrant(t, mailProtocolDatabase(t))
+	})
+}
+
+func testRelationshipGrant(t *testing.T, options transportE2EDaptinOptions) {
+	const entity = "grant_probe"
+	options.schema = fmt.Sprintf(`Tables:
+  - TableName: %s
+    Permission: %d
+    DefaultPermission: %d
+    Columns:
+      - Name: title
+        DataType: varchar(100)
+`, entity, auth.GuestPeek|auth.GuestRead|auth.GuestCreate|auth.GuestUpdate|auth.GuestRefer, auth.UserCRUD)
+	fixture := startDaptinE2E(t, options)
+	admin := fixture.SignupAdmin(t)
+	member := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "grant-member")
+	other := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "grant-other")
+	account := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "user_account", "email", "grant-member@test.local")
+	group := accessGroupsE2ECreateUsergroup(t, fixture.Client, fixture.URL, admin, "grant-team")
+	secondGroup := accessGroupsE2ECreateUsergroup(t, fixture.Client, fixture.URL, admin, "grant-other-team")
+	doc := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, entity, map[string]interface{}{"title": "One"})
+	second := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, entity, map[string]interface{}{"title": "Two"})
+
+	request := func(method, path, token string, payload interface{}, status int) interface{} {
+		t.Helper()
+		return accessGroupsE2ERequestJSON(t, fixture.Client, method, fixture.URL+"/api/"+path, token, payload, status)
+	}
+	identifier := func(kind, id string, attrs map[string]interface{}) map[string]interface{} {
+		entry := map[string]interface{}{"type": kind, "id": id}
+		if attrs != nil {
+			entry["attributes"] = attrs
+		}
+		return map[string]interface{}{"data": []interface{}{entry}}
+	}
+	checkGrant := func(document, groupID string, want auth.AuthPermission) {
+		t.Helper()
+		rows := accessGroupsE2EDataArray(t, request(http.MethodGet, entity+"/"+document+"/usergroup_id", admin, nil, http.StatusOK))
+		for _, row := range rows {
+			attrs := row.(map[string]interface{})["attributes"].(map[string]interface{})
+			if attrs["relation_reference_id"] == groupID {
+				if attrs["permission"] != float64(want) {
+					t.Errorf("grant for group %s on %s = %v, want %d", groupID, document, attrs["permission"], want)
+				}
+				return
+			}
+		}
+		t.Errorf("grant for group %s on %s is absent", groupID, document)
+	}
+
+	viewer := auth.GroupPeek | auth.GroupRead
+	editor := viewer | auth.GroupUpdate
+	forward := entity + "/" + doc + "/relationships/usergroup_id"
+	reverse := "usergroup/" + group + "/relationships/" + entity + "_id"
+	request(http.MethodPost, "user_account/"+account+"/relationships/usergroup_id", admin, identifier("usergroup", group, nil), http.StatusNoContent)
+	request(http.MethodPatch, forward, admin, identifier("usergroup", group, map[string]interface{}{"permission": viewer}), http.StatusNotFound)
+	request(http.MethodPost, forward, admin, identifier("usergroup", group, map[string]interface{}{"permission": viewer}), http.StatusNoContent)
+	request(http.MethodPost, forward, admin, identifier("usergroup", secondGroup, map[string]interface{}{"permission": editor}), http.StatusNoContent)
+	request(http.MethodPost, reverse, admin, identifier(entity, second, map[string]interface{}{"permission": viewer}), http.StatusNoContent)
+	request(http.MethodGet, "grant_probe_grant_probe_id_has_usergroup_usergroup_id", admin, nil, http.StatusNotFound)
+	checkGrant(doc, group, viewer)
+	request(http.MethodGet, entity+"/"+doc, member, nil, http.StatusOK)
+	request(http.MethodGet, entity+"/"+doc, other, nil, http.StatusForbidden)
+	updateTitle := accessGroupsE2ERecordPayload(entity, doc, map[string]interface{}{"title": "Edited"})
+	request(http.MethodPatch, entity+"/"+doc, member, updateTitle, http.StatusForbidden)
+
+	grant := identifier(entity, doc, map[string]interface{}{"permission": editor, "expected_permission": viewer})
+	request(http.MethodPatch, reverse, other, grant, http.StatusForbidden)
+	checkGrant(doc, group, viewer)
+	request(http.MethodPatch, reverse, admin, grant, http.StatusNoContent)
+	request(http.MethodPatch, reverse, admin, grant, http.StatusConflict)
+	checkGrant(doc, group, editor)
+	checkGrant(doc, secondGroup, editor)
+	checkGrant(second, group, viewer)
+	request(http.MethodPatch, entity+"/"+doc, member, updateTitle, http.StatusOK)
+	request(http.MethodPatch, forward, member, identifier("usergroup", group, map[string]interface{}{"permission": auth.GroupCRUD}), http.StatusForbidden)
+	request(http.MethodPatch, forward, admin, identifier("usergroup", group, map[string]interface{}{"permission": 0}), http.StatusNoContent)
+	checkGrant(doc, group, auth.None)
+	request(http.MethodGet, entity+"/"+doc, member, nil, http.StatusForbidden)
+	request(http.MethodGet, entity+"/"+second, member, nil, http.StatusOK)
+	request(http.MethodDelete, forward, admin, identifier("usergroup", group, nil), http.StatusNoContent)
+	rows := accessGroupsE2EDataArray(t, request(http.MethodGet, forward, admin, nil, http.StatusOK))
+	if len(rows) != 1 || rows[0].(map[string]interface{})["id"] != secondGroup {
+		t.Fatalf("revocation changed unrelated links: %#v", rows)
+	}
+
+	owned := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, other, entity, map[string]interface{}{"title": "Owned by non-admin"})
+	ownedLink := entity + "/" + owned + "/relationships/usergroup_id"
+	viewerGrant := identifier("usergroup", group, map[string]interface{}{"permission": viewer})
+	groupTable := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "world", "table_name", "usergroup")
+	request(http.MethodPatch, "world/"+groupTable, admin, accessGroupsE2ERecordPayload("world", groupTable,
+		map[string]interface{}{"permission": auth.GuestPeek | auth.GuestRefer}), http.StatusOK)
+	request(http.MethodPatch, "usergroup/"+group, admin, accessGroupsE2ERecordPayload("usergroup", group,
+		map[string]interface{}{"permission": auth.GuestPeek}), http.StatusOK)
+	request(http.MethodPost, ownedLink, other, viewerGrant, http.StatusForbidden)
+	request(http.MethodPatch, "usergroup/"+group, admin, accessGroupsE2ERecordPayload("usergroup", group,
+		map[string]interface{}{"permission": auth.GuestPeek | auth.GuestRefer}), http.StatusOK)
+	request(http.MethodPost, ownedLink, other, viewerGrant, http.StatusNoContent)
+	checkGrant(owned, group, viewer)
+}
+
+func TestRelationshipLinkFieldsRealE2E(t *testing.T) {
+	requireRealE2E(t)
+	t.Run("sqlite", func(t *testing.T) {
+		testRelationshipLinkFields(t, transportE2EDaptinOptions{})
+	})
+	t.Run("postgres", func(t *testing.T) {
+		if os.Getenv("DAPTIN_E2E_MAIL_POSTGRES_BIN") == "" {
+			t.Skip("set DAPTIN_E2E_MAIL_POSTGRES_BIN to run on disposable PostgreSQL")
+		}
+		testRelationshipLinkFields(t, mailProtocolDatabase(t))
+	})
+}
+
+func testRelationshipLinkFields(t *testing.T, options transportE2EDaptinOptions) {
+	const join = "link_note_link_note_id_has_link_tag_link_tag_id"
+	options.schema = `Tables:
+  - TableName: link_note
+    Columns:
+      - {Name: title, ColumnType: label, DataType: varchar(100)}
+  - TableName: link_tag
+    Columns:
+      - {Name: title, ColumnType: label, DataType: varchar(100)}
+Relations:
+  - Subject: link_note
+    Object: link_tag
+    Relation: has_many
+    Columns:
+      - {Name: marker, ColumnName: marker, ColumnType: label, DataType: varchar(100)}
+Actions:
+  - Name: seed_note_link
+    OnType: link_note
+    InstanceOptional: true
+    InFields:
+      - {Name: note_ref, ColumnType: label}
+      - {Name: tag_ref, ColumnType: label}
+    OutFields:
+      - Type: ` + join + `
+        Method: POST
+        Attributes:
+          link_note_id: ~note_ref
+          link_tag_id: ~tag_ref
+          marker: seed
+  - Name: read_note_link
+    OnType: link_note
+    InstanceOptional: true
+    InFields:
+      - {Name: link_ref, ColumnType: label}
+    OutFields:
+      - Type: ` + join + `
+        Method: GET_BY_ID
+        Attributes:
+          reference_id: ~link_ref
+`
+	fixture := startDaptinE2E(t, options)
+	admin := fixture.SignupAdmin(t)
+	create := func(kind, title string) string {
+		t.Helper()
+		return accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, kind, map[string]interface{}{"title": title})
+	}
+	note := create("link_note", "Note")
+	first := create("link_tag", "First")
+	second := create("link_tag", "Second")
+	third := create("link_tag", "Third")
+	forward := "/api/link_note/" + note + "/relationships/link_tag_id"
+	reverse := "/api/link_tag/" + first + "/relationships/link_note_id"
+	entry := func(kind, id, field, value string) map[string]interface{} {
+		return map[string]interface{}{"type": kind, "id": id, "attributes": map[string]interface{}{field: value}}
+	}
+	patch := func(path, token string, status int, entries ...map[string]interface{}) {
+		t.Helper()
+		accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch, fixture.URL+path, token,
+			map[string]interface{}{"data": entries}, status)
+	}
+	action := func(name string, attributes map[string]interface{}) interface{} {
+		t.Helper()
+		return accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/link_note/"+name,
+			admin, map[string]interface{}{"attributes": attributes}, http.StatusOK)
+	}
+	linkIDs := map[string]string{}
+	for _, tag := range []string{first, second} {
+		response := action("seed_note_link", map[string]interface{}{"note_ref": note, "tag_ref": tag})
+		id, ok := accessGroupsE2EFindString(response, "reference_id")
+		if !ok {
+			t.Fatalf("seed action returned no link ID: %#v", response)
+		}
+		linkIDs[tag] = id
+	}
+	check := func(want map[string]string) {
+		t.Helper()
+		for tag, value := range want {
+			response := action("read_note_link", map[string]interface{}{"link_ref": linkIDs[tag]})
+			if got, _ := accessGroupsE2EFindString(response, "marker"); got != value {
+				t.Errorf("persisted link field for %s = %q, want %q", tag, got, value)
+			}
+		}
+	}
+	patch(reverse, admin, http.StatusNoContent, entry("link_note", note, "marker", "reverse update"))
+	check(map[string]string{first: "reverse update", second: "seed"})
+	patch(forward, admin, http.StatusNoContent, entry("link_tag", second, "marker", "forward update"))
+	want := map[string]string{first: "reverse update", second: "forward update"}
+	check(want)
+	patch(forward, "", http.StatusForbidden, entry("link_tag", first, "marker", "denied"))
+	patch(forward, admin, http.StatusUnprocessableEntity, entry("link_tag", first, "marker", "invalid"),
+		entry("link_tag", second, "reference_id", first))
+	missing := "00000000-0000-4000-8000-000000000001"
+	patch(forward, admin, http.StatusNotFound, entry("link_tag", first, "marker", "rolled back"), entry("link_tag", missing, "marker", "invalid"))
+	check(want)
+	patch(forward, admin, http.StatusNoContent, entry("link_tag", third, "marker", "added"))
+	response := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodGet,
+		fixture.URL+"/api/link_note/"+note+"/link_tag_id", admin, nil, http.StatusOK)
+	var ids []string
+	for _, entry := range accessGroupsE2EDataArray(t, response) {
+		row := entry.(map[string]interface{})
+		id := row["id"].(string)
+		ids = append(ids, id)
+		if id == third && row["attributes"].(map[string]interface{})["marker"] != "added" {
+			t.Errorf("new link did not store the supplied field: %#v", row)
+		}
+	}
+	expected := []string{first, second, third}
+	slices.Sort(ids)
+	slices.Sort(expected)
+	if !slices.Equal(ids, expected) {
+		t.Fatalf("linked identifiers = %v, want %v", ids, expected)
+	}
+	check(want)
 }

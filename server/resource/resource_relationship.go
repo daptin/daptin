@@ -182,18 +182,23 @@ func (dbResource *DbResource) MutateRelationship(id string, reference jsonapi.Re
 		return api2go.NewHTTPError(nil, "relationship not found", http.StatusNotFound)
 	}
 	many := reference.Relationship == jsonapi.ToManyRelationship
+	joinBacked := relation.GetRelation() == "has_many" || relation.GetRelation() == "has_many_and_belongs_to_many"
 	method := req.PlainRequest.Method
 	if !many && method != http.MethodPatch {
 		return api2go.NewHTTPError(nil, "use PATCH on a to-one relationship", http.StatusMethodNotAllowed)
 	}
 	invalidData := api2go.NewHTTPError(nil, "invalid relationship data", http.StatusBadRequest)
-	var entries []jsonapi.RelationshipData
+	type relationshipEntry struct {
+		jsonapi.RelationshipData
+		Attributes map[string]stdjson.RawMessage `json:"attributes"`
+	}
+	var entries []relationshipEntry
 	if many {
 		if err := stdjson.Unmarshal(body, &entries); err != nil || entries == nil {
 			return invalidData
 		}
 	} else {
-		var entry *jsonapi.RelationshipData
+		var entry *relationshipEntry
 		if err := stdjson.Unmarshal(body, &entry); err != nil {
 			return invalidData
 		}
@@ -204,6 +209,7 @@ func (dbResource *DbResource) MutateRelationship(id string, reference jsonapi.Re
 	ids := make([]string, 0, len(entries))
 	values := make([]map[string]interface{}, 0, len(entries))
 	seen := make(map[string]bool, len(entries))
+	var grant, expectedGrant stdjson.RawMessage
 	for _, entry := range entries {
 		if entry.Type != reference.Type {
 			return api2go.NewHTTPError(nil, "resource type does not match relationship", http.StatusConflict)
@@ -213,9 +219,31 @@ func (dbResource *DbResource) MutateRelationship(id string, reference jsonapi.Re
 			return invalidData
 		}
 		normalized := ref.String()
+		if len(entry.Attributes) > 0 && (seen[normalized] || !joinBacked || method == http.MethodDelete) {
+			return invalidData
+		}
 		if !seen[normalized] {
+			value := map[string]interface{}{"id": normalized, "reference_id": normalized, reference.Name: normalized}
+			attributes := make(map[string]interface{}, len(entry.Attributes))
+			for name, raw := range entry.Attributes {
+				switch name {
+				case "permission":
+					grant = raw
+				case "expected_permission":
+					expectedGrant = raw
+				default:
+					var item interface{}
+					if err := stdjson.Unmarshal(raw, &item); err != nil {
+						return api2go.NewHTTPError(nil, "invalid link field: "+name, http.StatusUnprocessableEntity)
+					}
+					attributes[name] = item
+				}
+			}
+			if len(attributes) > 0 {
+				value["attributes"] = attributes
+			}
 			ids = append(ids, normalized)
-			values = append(values, map[string]interface{}{"id": normalized, "reference_id": normalized, reference.Name: normalized})
+			values = append(values, value)
 			seen[normalized] = true
 		}
 	}
@@ -235,6 +263,34 @@ func (dbResource *DbResource) MutateRelationship(id string, reference jsonapi.Re
 	}
 	defer tx.Rollback()
 
+	if grant != nil || expectedGrant != nil {
+		if len(entries) != 1 || values[0]["attributes"] != nil || (method != http.MethodPatch && method != http.MethodPost) ||
+			relation.GetRelation() != "has_many" || relation.GetObject() != "usergroup" ||
+			relation.GetObjectName() != "usergroup_id" || relation.GetSubjectName() != relation.GetSubject()+"_id" ||
+			relation.GetSubject() == USER_ACCOUNT_TABLE_NAME {
+			return api2go.NewHTTPError(nil, "permission requires a single resource sharing link", http.StatusBadRequest)
+		}
+		var mask *int64
+		const groupRights = auth.GroupCRUD | auth.GroupExecute
+		if err := stdjson.Unmarshal(grant, &mask); err != nil || mask == nil || auth.AuthPermission(*mask)&^groupRights != 0 {
+			return api2go.NewHTTPError(nil, "permission must be an integer containing only group rights", http.StatusUnprocessableEntity)
+		}
+		var expected *int64
+		if expectedGrant != nil {
+			if err := stdjson.Unmarshal(expectedGrant, &expected); err != nil || expected == nil || *expected < 0 {
+				return api2go.NewHTTPError(nil, "invalid expected permission", http.StatusUnprocessableEntity)
+			}
+		}
+		subject, object := daptinid.DaptinReferenceId(parentID), daptinid.InterfaceToDIR(ids[0])
+		if !forward {
+			subject, object = object, subject
+		}
+		if err := dbResource.setRelationshipGrant(relation, subject, object, *mask, expected, req, tx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+
 	parent, err := dbResource.GetReferenceIdToObjectWithTransaction(dbResource.model.GetName(), daptinid.DaptinReferenceId(parentID), tx)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && parent == nil) {
 		return api2go.NewHTTPError(nil, "parent resource not found", http.StatusNotFound)
@@ -253,13 +309,125 @@ func (dbResource *DbResource) MutateRelationship(id string, reference jsonapi.Re
 			return api2go.NewHTTPError(nil, "relationship is required", http.StatusUnprocessableEntity)
 		}
 		model.SetAttributes(map[string]interface{}{"reference_id": parentID, reference.Name: target})
-	} else {
+	} else if !many || method != http.MethodPatch || len(values) > 0 {
 		model.SetAttributes(map[string]interface{}{"reference_id": parentID, reference.Name: values})
 	}
-	if _, err := dbResource.UpdateWithTransaction(model, req, tx); err != nil {
+	linkageName := ""
+	if many && method != http.MethodDelete {
+		linkageName = reference.Name
+	}
+	if _, err := dbResource.updateWithTransaction(model, req, tx, dbResource.ms.BeforeUpdate, dbResource.ms.AfterUpdate,
+		func(obj interface{}, req api2go.Request, tx *sqlx.Tx) (map[string]interface{}, error) {
+			return dbResource.updateResource(obj, req, tx, linkageName)
+		}); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// applyLinkAttributes validates fields on the dedicated linkage routes and
+// retains the existing attribute handling for regular record updates.
+func applyLinkAttributes(relation api2go.TableRelation, item map[string]interface{}, linkage, forward bool) (bool, error) {
+	attributes, _ := item["attributes"].(map[string]interface{})
+	delete(item, "attributes")
+	hasColumns := false
+	for name, value := range attributes {
+		if linkage && !writableRelationshipColumn(relation, name) {
+			return false, api2go.NewHTTPError(nil, "unknown or read-only link field: "+name, http.StatusUnprocessableEntity)
+		}
+		if value == nil {
+			if linkage {
+				return false, api2go.NewHTTPError(nil, "invalid link field: "+name, http.StatusUnprocessableEntity)
+			}
+			continue
+		}
+		if name == "reference_id" || (!linkage && forward && !declaredRelationshipColumn(relation, name, true)) {
+			continue
+		}
+		item[name] = value
+		hasColumns = true
+	}
+	return hasColumns, nil
+}
+
+func writableRelationshipColumn(relation api2go.TableRelation, name string) bool {
+	switch name {
+	case "", "id", "reference_id", "permission", "expected_permission", "version", "created_at", "updated_at", "__type",
+		USER_ACCOUNT_ID_COLUMN, auth.AuthVersionColumn, relation.GetSubjectName(), relation.GetObjectName():
+		return false
+	}
+	return declaredRelationshipColumn(relation, name, false)
+}
+
+func declaredRelationshipColumn(relation api2go.TableRelation, name string, allowDisplayName bool) bool {
+	for _, col := range relation.Columns {
+		if name == col.ColumnName || ((allowDisplayName || col.ColumnName == "") && name == col.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// setRelationshipGrant authorizes sharing on the resource side of the link,
+// regardless of which endpoint names the relationship.
+func (dbResource *DbResource) setRelationshipGrant(relation api2go.TableRelation, subject, group daptinid.DaptinReferenceId,
+	mask int64, expected *int64, req api2go.Request, tx *sqlx.Tx) error {
+	user, _ := req.PlainRequest.Context().Value("user").(*auth.SessionUser)
+	if user == nil || user.UserReferenceId == daptinid.NullReferenceId {
+		return api2go.NewHTTPError(nil, "sharing denied", http.StatusForbidden)
+	}
+	resource := dbResource.Cruds[relation.GetSubject()]
+	groups := dbResource.Cruds["usergroup"]
+	join := dbResource.Cruds[relation.GetJoinTableName()]
+	if err := resource.lockRowByWhereWithTransaction(tx, goqu.Ex{"reference_id": subject[:]}); err != nil {
+		return err
+	}
+	subjectID, err := GetReferenceIdToIdWithTransaction(relation.GetSubject(), subject, tx)
+	if err != nil {
+		return relationshipTargetLookupError(err)
+	}
+	groupID, err := GetReferenceIdToIdWithTransaction("usergroup", group, tx)
+	if err != nil {
+		return relationshipTargetLookupError(err)
+	}
+	if !IsAdminWithTransaction(user, tx) {
+		row := resource.GetObjectPermissionByIdWithTransaction(relation.GetSubject(), subjectID, tx)
+		table := resource.GetTablePermission(relation.GetSubject(), tx)
+		groupTable := groups.GetTablePermission("usergroup", tx)
+		groupRow := getUsergroupPermission(group, tx)
+		admin := dbResource.AdministratorGroupId
+		if row.UserId != user.UserReferenceId || !row.CanUpdate(user.UserReferenceId, nil, admin) ||
+			!table.CanUpdate(user.UserReferenceId, user.Groups, admin) ||
+			!groupTable.CanRefer(user.UserReferenceId, user.Groups, admin) || !groupRow.CanRefer(user.UserReferenceId, user.Groups, admin) {
+			return api2go.NewHTTPError(nil, "sharing denied", http.StatusForbidden)
+		}
+	}
+	links, err := relationshipLinks(relation, subjectID, groupID, tx)
+	if err != nil {
+		return err
+	}
+	if len(links) > 1 {
+		return api2go.NewHTTPError(nil, "ambiguous sharing link", http.StatusConflict)
+	}
+	if expected != nil && (len(links) == 0 || links[0]["permission"] != *expected) {
+		return api2go.NewHTTPError(nil, "sharing permission changed", http.StatusConflict)
+	}
+	if len(links) == 0 {
+		if req.PlainRequest.Method != http.MethodPost {
+			return api2go.NewHTTPError(nil, "sharing link not found", http.StatusNotFound)
+		}
+		attributes := map[string]interface{}{relation.GetSubjectName(): subject.String(), relation.GetObjectName(): group.String()}
+		create := func(obj interface{}, req api2go.Request, tx *sqlx.Tx) (api2go.Responder, error) {
+			return join.createWithTransaction(obj, req, tx,
+				lifecycleInterceptors(join.ms.BeforeCreate), lifecycleInterceptors(join.ms.AfterCreate),
+				func(obj interface{}, req api2go.Request, tx *sqlx.Tx) (map[string]interface{}, error) {
+					return join.createWithoutFilter(obj, req, tx, mask, func(string, daptinid.DaptinReferenceId) bool { return true })
+				})
+		}
+		return join.writeRelationshipLink(nil, attributes, req, tx, create, join.updateAfterAuthorizationWithTransaction)
+	}
+	return join.writeRelationshipLink(links[0], map[string]interface{}{"permission": mask}, req, tx,
+		nil, join.updateAfterAuthorizationWithTransaction)
 }
 
 // relationshipLinks finds association rows by the schema's two endpoints.
@@ -282,25 +450,39 @@ func (dbResource *DbResource) saveRelationshipLink(relation api2go.TableRelation
 	request := (&http.Request{URL: req.PlainRequest.URL}).WithContext(req.PlainRequest.Context())
 	req = api2go.Request{PlainRequest: request}
 	if len(links) == 0 {
+		return dbResource.writeRelationshipLink(nil, attributes, req, tx, create, dbResource.UpdateWithTransaction)
+	}
+	if !hasColumns {
+		return nil
+	}
+	attributes[relation.GetSubjectName()] = subjectID
+	attributes[relation.GetObjectName()] = objectID
+	return dbResource.writeRelationshipLink(links[0], attributes, req, tx, create, dbResource.UpdateWithTransaction)
+}
+
+// writeRelationshipLink applies a prepared link through the resource lifecycle.
+// Each caller supplies the entry points for its authorization boundary.
+func (dbResource *DbResource) writeRelationshipLink(existing, attributes map[string]interface{}, req api2go.Request, tx *sqlx.Tx,
+	create, update func(interface{}, api2go.Request, *sqlx.Tx) (api2go.Responder, error)) error {
+	request := req.PlainRequest.WithContext(req.PlainRequest.Context())
+	req.PlainRequest = request
+	if existing == nil {
 		request.Method = http.MethodPost
 		model := api2go.NewApi2GoModel(dbResource.model.GetName(), nil, int64(auth.DEFAULT_PERMISSION), nil)
 		model.SetAttributes(attributes)
 		_, err := create(model, req, tx)
 		return err
 	}
-	if hasColumns {
-		attributes[relation.GetSubjectName()] = subjectID
-		attributes[relation.GetObjectName()] = objectID
-		links[0]["reference_id"] = daptinid.InterfaceToDIR(links[0]["reference_id"])
-		model := api2go.NewApi2GoModelWithData(dbResource.model.GetName(), nil, int64(auth.DEFAULT_PERMISSION), nil, links[0])
-		model.SetAttributes(attributes)
-		if model.IsDirty() {
-			request.Method = http.MethodPatch
-			_, err := dbResource.UpdateWithTransaction(model, req, tx)
-			return err
-		}
+
+	existing["reference_id"] = daptinid.InterfaceToDIR(existing["reference_id"])
+	model := api2go.NewApi2GoModelWithData(dbResource.model.GetName(), nil, int64(auth.DEFAULT_PERMISSION), nil, existing)
+	model.SetAttributes(attributes)
+	if !model.IsDirty() {
+		return nil
 	}
-	return nil
+	request.Method = http.MethodPatch
+	_, err := update(model, req, tx)
+	return err
 }
 
 func (dbResource *DbResource) deleteRelationshipLinks(links []map[string]interface{}, req api2go.Request, tx *sqlx.Tx) error {

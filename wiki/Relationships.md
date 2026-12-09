@@ -4,6 +4,10 @@ Define connections between tables to create linked data structures.
 
 **Related**: [[Core-Concepts|Core Concepts]] | [[Schema-Definition|Schema Definition]] | [[CRUD-Operations|CRUD Operations]]
 
+**Relationship writes** — [Add, edit, or remove links](#write-a-link),
+[update custom link fields](#update-custom-link-fields), or
+[set one group's grant on a resource](#set-a-resources-group-grant).
+
 ---
 
 ## Relationship Types
@@ -359,7 +363,7 @@ Send a JSON:API document with top-level `data` to
 
 | Request | To-one linkage | To-many linkage |
 |---|---|---|
-| PATCH | Set the identifier object, or send `null` to clear a nullable link. | Replace the entire set. Send `[]` to clear it. |
+| PATCH | Set the identifier object, or send `null` to clear a nullable link. | Add or update the supplied links and retain other links. An empty list leaves the set as it was. |
 | POST | | Add the supplied identifiers and retain all existing links. |
 | DELETE | | Remove the supplied identifiers and retain every other link. |
 
@@ -367,6 +371,10 @@ Successful mutations return `204 No Content`. Adding a link that is already
 present or deleting a link that is already absent leaves the link set unchanged.
 Deleting a link never deletes either resource. A required foreign key prevents a
 clear or unlink that would leave a child without its parent.
+
+To replace a whole to-many set, PATCH the parent resource with the complete
+list under `data.attributes.{relationship_name}`. Use `DELETE` on the relationship
+URL to remove selected links.
 
 ```http
 POST /api/product/PRODUCT_ID/relationships/categories
@@ -380,6 +388,23 @@ To move a single invoice to another customer, PATCH
 `{"data":{"type":"customer","id":"NEW_CUSTOMER_ID"}}`. For a reverse
 `belongs_to` collection, POST on the new parent's linkage URL reassigns the
 specified children, subject to their own Update permissions.
+
+### Update custom link fields
+
+For a join-backed relationship that declares custom `Columns` in the schema,
+include the fields to set in each linked identifier's `attributes`. This works
+from either endpoint. Declare the stored field name as `ColumnName` in the
+schema. Omitted links and fields keep their current values. The request
+accepts non-null values for declared custom fields and rejects unknown or
+read-only fields. For the link's permission mask, use
+[the group grant operation](#set-a-resources-group-grant).
+
+```http
+PATCH /api/article/ARTICLE_ID/relationships/tag_id
+Content-Type: application/vnd.api+json
+
+{"data":[{"type":"tag","id":"TAG_ID","attributes":{"label":"Featured"}}]}
+```
 
 ### Authorize a link
 
@@ -410,6 +435,37 @@ with an identity that can see both records.
 
 To choose explicit permission bits for schema-managed grants, use
 `DefaultGroups` or `AccessGroups`. See [[Permissions#share-with-a-group|Share with a Group]].
+
+### Set a resource's group grant
+
+Send one resource identifier with `attributes.permission` to set the permission
+on its sharing link. PATCH edits an existing link and returns `404` if it is
+absent. POST creates the link with the supplied mask or updates its existing
+mask. Both return `204` on success and preserve every other link and mask.
+This applies to the resource's `usergroup_id` relationship and its inverse on
+`usergroup`. Account membership continues to use identifier-only requests.
+
+```http
+PATCH /api/document/DOCUMENT_ID/relationships/usergroup_id
+Content-Type: application/vnd.api+json
+
+{"data":[{"type":"usergroup","id":"GROUP_ID","attributes":{"permission":49152}}]}
+```
+
+The mask accepts Group permission bits only. An administrator can manage the
+grant. A resource owner can manage it with Update access to the resource and
+its table and Refer access to the group and its table. Member access still
+depends on the resource's table permissions and any other grants.
+
+Read the stored mask from `GET /api/document/DOCUMENT_ID/usergroup_id` by
+matching `attributes.relation_reference_id` to the group ID. To apply a change
+only while the stored mask matches that read, send it as
+`attributes.expected_permission` alongside the new mask. An absent link or a
+different mask returns `409` with this precondition. Without it, the operation
+sets the supplied mask. Readback requires permission to see the relationship.
+
+Set the mask to `0` to clear this link's grant, or send an identifier-only
+DELETE to remove the link under the regular unlink permissions.
 
 ---
 

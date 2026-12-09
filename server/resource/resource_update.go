@@ -40,7 +40,12 @@ func (versionConflictError) Is(target error) bool { return target == ErrVersionC
 // - 202 Accepted: Processing is delayed, return nothing
 // - 204 No Content: Update was successful, no fields were changed by the server, return nothing
 func (dbResource *DbResource) UpdateWithoutFilters(obj interface{}, req api2go.Request, updateTransaction *sqlx.Tx) (result map[string]interface{}, err error) {
-	return dbResource.updateWithoutFilters(obj, req, updateTransaction, func(namespace string, referenceID daptinid.DaptinReferenceId) bool {
+	return dbResource.updateResource(obj, req, updateTransaction, "")
+}
+
+func (dbResource *DbResource) updateResource(obj interface{}, req api2go.Request, updateTransaction *sqlx.Tx,
+	linkageName string) (map[string]interface{}, error) {
+	return dbResource.updateWithoutFilters(obj, req, updateTransaction, linkageName, func(namespace string, referenceID daptinid.DaptinReferenceId) bool {
 		permission := getRowPermissionByReference(namespace, referenceID, nil, updateTransaction)
 		user, _ := req.PlainRequest.Context().Value("user").(*auth.SessionUser)
 		if user == nil {
@@ -53,12 +58,12 @@ func (dbResource *DbResource) UpdateWithoutFilters(obj interface{}, req api2go.R
 
 func (dbResource *DbResource) updateWithoutFiltersAfterAuthorization(obj interface{}, req api2go.Request,
 	updateTransaction *sqlx.Tx) (map[string]interface{}, error) {
-	return dbResource.updateWithoutFilters(obj, req, updateTransaction,
+	return dbResource.updateWithoutFilters(obj, req, updateTransaction, "",
 		func(string, daptinid.DaptinReferenceId) bool { return true })
 }
 
 func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.Request, updateTransaction *sqlx.Tx,
-	canRefer func(string, daptinid.DaptinReferenceId) bool) (result map[string]interface{}, err error) {
+	linkageName string, canRefer func(string, daptinid.DaptinReferenceId) bool) (result map[string]interface{}, err error) {
 	defer func() {
 		if err != nil {
 			err = normalizeDatabaseConstraintError(err)
@@ -96,7 +101,7 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 	}
 
 	allChanges := data.GetChanges()
-	if req.PlainRequest.Method != http.MethodPost {
+	if linkageName == "" && req.PlainRequest.Method != http.MethodPost {
 		if err := dbResource.prepareRelationshipReplacements(&data, allChanges, idInt, updateTransaction); err != nil {
 			return nil, err
 		}
@@ -661,34 +666,9 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 					delete(item, "type")
 					delete(item, "reference_id")
 
-					attributes, ok := item["attributes"]
-					hasColumns := false
-					if ok {
-						attributesMap, mapOk := attributes.(map[string]interface{})
-						if mapOk {
-							for key, val := range attributesMap {
-
-								isJoinTableColumn := false
-								for _, col := range rel.Columns {
-									if col.Name == key {
-										isJoinTableColumn = true
-										break
-									}
-								}
-								if !isJoinTableColumn {
-									//log.Infof("Attribute [%v] is not a join table column in [%v]", key, rel.GetJoinTableName())
-									continue
-								}
-								log.Infof("Attribute [%v] is a join table column in [%v] value change from [%v] => [%v]", key, rel.GetJoinTableName(), item[key], val)
-
-								if val == nil || key == "reference_id" {
-									continue
-								}
-								item[key] = val
-								hasColumns = true
-							}
-						}
-						delete(item, "attributes")
+					hasColumns, err := applyLinkAttributes(rel, item, linkageName == rel.GetObjectName(), true)
+					if err != nil {
+						return nil, err
 					}
 
 					subjectId := data.GetColumnOriginalValue("id")
@@ -765,20 +745,9 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 					delete(item, "type")
 					delete(item, "reference_id")
 
-					attributes, ok := item["attributes"]
-					hasColumns := false
-					if ok {
-						attributesMap, mapOk := attributes.(map[string]interface{})
-						if mapOk {
-							for key, val := range attributesMap {
-								if val == nil || key == "reference_id" {
-									continue
-								}
-								item[key] = val
-								hasColumns = true
-							}
-						}
-						delete(item, "attributes")
+					hasColumns, err := applyLinkAttributes(rel, item, linkageName == rel.GetSubjectName(), false)
+					if err != nil {
+						return nil, err
 					}
 
 					subjectId, err := GetReferenceIdToIdWithTransaction(rel.GetSubject(),

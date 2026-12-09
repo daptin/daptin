@@ -152,9 +152,9 @@ curl -X POST http://localhost:6336/api/usergroup \
 
 ### Add User to Group
 
-In the dashboard, open the account and use **Groups → Add Group**. This creates
-membership. To configure what that group may do to another resource, edit the
-other resource's **Groups** tab; see [[Permissions#share-with-a-group]].
+In the dashboard, open the account and use **Groups → Add Group** to create the
+membership. To configure what the group may do to a particular resource, use
+[[Relationships#set-a-resources-group-grant|Set a resource's group grant]].
 
 To add a membership through the API, POST to the account's linkage URL
 with the group's public reference ID.
@@ -358,7 +358,7 @@ curl http://localhost:6336/api/user_account \
 |---------|----------|
 | **403 on signup** | Admin exists, signup disabled. Ask admin to create account. |
 | **Invalid password** | Check email/password. Passwords are case-sensitive. |
-| **Can't add user to group** | Use the account’s Groups tab or parent relationship PATCH; verify public reference IDs and authorization |
+| **Can't add user to group** | Use the account’s Groups tab or parent relationship POST and verify the public reference IDs and authorization |
 | **403 on password reset** | Guest users cannot trigger password reset. Admin must initiate. |
 | **Password reset email not received** | SMTP not configured. See [[SMTP-Server|SMTP Server]]. |
 | **OTP "no reference id"** | `register_otp` requires `user_account_id` in attributes. |
