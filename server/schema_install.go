@@ -1,12 +1,9 @@
 package server
 
 import (
-	jsonstd "encoding/json"
 	"fmt"
 	"sort"
-	"strconv"
 
-	"github.com/daptin/daptin/server/auth"
 	"github.com/daptin/daptin/server/resource"
 	"github.com/daptin/daptin/server/table_info"
 	"github.com/jmoiron/sqlx"
@@ -16,7 +13,7 @@ import (
 // Physical schema changes and runtime construction remain startup responsibilities.
 func schemaInstaller(cruds map[string]*resource.DbResource, configStore *resource.ConfigStore) func(string, []byte, *sqlx.Tx) error {
 	return func(name string, body []byte, tx *sqlx.Tx) error {
-		config, err := parseSchemaDocument(name, body)
+		config, decodedWorlds, err := validateSchemaUpload(name, body, tx)
 		if err != nil {
 			return err
 		}
@@ -27,10 +24,6 @@ func schemaInstaller(cruds map[string]*resource.DbResource, configStore *resourc
 				return fmt.Errorf("import entity %s is unavailable; restart after installing its schema, then use the data import action", item.Entity)
 			}
 		}
-		worlds, err := resource.GetWorldTableMapBy("table_name", tx)
-		if err != nil {
-			return err
-		}
 		affected := make(map[string]bool)
 		for _, table := range config.Tables {
 			affected[table.TableName] = true
@@ -40,34 +33,15 @@ func schemaInstaller(cruds map[string]*resource.DbResource, configStore *resourc
 			affected[relation.Object] = true
 		}
 		names := make([]string, 0, len(affected))
-		for name := range affected {
-			names = append(names, name)
+		for affectedName := range affected {
+			names = append(names, affectedName)
 		}
 		sort.Strings(names)
 		existing := make([]table_info.TableInfo, 0, len(names))
-		for _, name := range names {
-			row := worlds[name]
-			if row == nil {
+		for _, affectedName := range names {
+			table, ok := decodedWorlds[affectedName]
+			if !ok {
 				continue
-			}
-			var table table_info.TableInfo
-			if err := jsonstd.Unmarshal([]byte(resource.StringOrEmpty(row["world_schema_json"])), &table); err != nil {
-				return err
-			}
-			permission, err := resource.ResourceRowInt64(row["permission"])
-			if err != nil {
-				return err
-			}
-			table.Permission = auth.AuthPermission(permission)
-			table.TableName = resource.StringOrEmpty(row["table_name"])
-			table.Icon = resource.StringOrEmpty(row["icon"])
-			table.DefaultOrder = resource.StringOrEmpty(row["default_order"])
-			for column, target := range map[string]*bool{"is_top_level": &table.IsTopLevel, "is_hidden": &table.IsHidden, "is_join_table": &table.IsJoinTable, "is_state_tracking_enabled": &table.IsStateTrackingEnabled} {
-				value, err := strconv.ParseBool(fmt.Sprint(row[column]))
-				if err != nil {
-					return fmt.Errorf("read world.%s for %s: %w", column, name, err)
-				}
-				*target = value
 			}
 			existing = append(existing, table)
 		}

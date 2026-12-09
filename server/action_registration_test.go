@@ -23,26 +23,29 @@ func TestRuntimeCollectsActionPerformersThroughOneFactory(t *testing.T) {
 			case *ast.SelectorExpr:
 				name = value.Sel.Name
 			}
-			if strings.HasSuffix(name, "ActionPerformer") {
-				t.Error("construct action performers inside GetActionPerformers, not the runtime")
+			if strings.HasSuffix(name, "ActionPerformer") || strings.HasSuffix(name, "Action") {
+				t.Error("construct action performers inside getActionPerformers, not the runtime")
 			}
 		}
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
-		if function, ok := call.Fun.(*ast.SelectorExpr); ok && function.Sel.Name == "GetActionPerformers" {
-			if owner, ok := function.X.(*ast.Ident); ok && owner.Name == "action_provider" {
+		if function, ok := call.Fun.(*ast.Ident); ok {
+			if function.Name == "getActionPerformers" {
 				factories++
+			}
+			if strings.HasPrefix(function.Name, "new") && strings.HasSuffix(function.Name, "Performer") {
+				t.Error("construct action performers inside getActionPerformers, not the runtime")
 			}
 		}
 		if function, ok := call.Fun.(*ast.SelectorExpr); ok && (function.Sel.Name == "Performers" ||
 			strings.HasPrefix(function.Sel.Name, "New") && strings.HasSuffix(function.Sel.Name, "Performer")) {
-			t.Error("construct action performers inside GetActionPerformers, not the runtime")
+			t.Error("construct action performers inside getActionPerformers, not the runtime")
 		}
 		if function, ok := call.Fun.(*ast.Ident); ok && function.Name == "append" && len(call.Args) > 0 {
 			if list, ok := call.Args[0].(*ast.Ident); ok && list.Name == "actionPerformers" {
-				t.Error("runtime action performers must be collected inside GetActionPerformers")
+				t.Error("runtime action performers must be collected inside getActionPerformers")
 			}
 		}
 		return true

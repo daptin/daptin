@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/artpar/api2go-adapter/gingonic"
 	"github.com/buraksezer/olric"
-	"github.com/daptin/daptin/server/action_provider"
 	"github.com/daptin/daptin/server/actions"
 	"github.com/daptin/daptin/server/agent"
 	"github.com/daptin/daptin/server/dbresourceinterface"
@@ -631,9 +630,9 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	if err != nil {
 		return nil, fmt.Errorf("initialize agent service: %w", err)
 	}
-	actionPerformers := action_provider.GetActionPerformers(
+	actionPerformers := getActionPerformers(
 		&initConfig, configStore, cruds, mailDaemon, hostSwitch, certificateManager,
-		integrationRuntimeInstanceID, llmGateway, requestRestart, schemaInstaller(cruds, configStore),
+		integrationRuntimeInstanceID, llmGateway, requestRestart,
 		func() interface{} { return mailStatus.snapshot() }, agentService,
 	)
 	initConfig.ActionPerformers = actionPerformers

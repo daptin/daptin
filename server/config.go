@@ -4,22 +4,82 @@ import (
 	json1 "encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/fsm"
 	"github.com/daptin/daptin/server/resource"
 	"github.com/daptin/daptin/server/rootpojo"
 	"github.com/daptin/daptin/server/table_info"
+	"github.com/daptin/daptin/server/task"
 	yaml2 "github.com/ghodss/yaml"
 	"github.com/gobuffalo/flect"
 	log "github.com/sirupsen/logrus"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 )
 
-//import "github.com/daptin/daptin/datastore"
+// actionIdentity keys an action by the table it runs on and its name.
+type actionIdentity struct{ onType, name string }
+
+// actionSet appends actions while letting a later definition with the same
+// identity replace an earlier one without broadening its execute grant.
+type actionSet struct {
+	actions []actionresponse.Action
+	indexes map[actionIdentity]int
+}
+
+func (set *actionSet) add(actions []actionresponse.Action) {
+	if set.indexes == nil {
+		set.indexes = make(map[actionIdentity]int)
+	}
+	for _, action := range actions {
+		key := actionIdentity{action.OnType, action.Name}
+		index, exists := set.indexes[key]
+		if !exists {
+			set.indexes[key] = len(set.actions)
+			set.actions = append(set.actions, action)
+			continue
+		}
+
+		previous := set.actions[index]
+		// Replacing the definition must not broaden an omitted execute grant.
+		if action.Permission == nil {
+			action.Permission = previous.Permission
+		}
+		groups := slices.Clone(previous.AccessGroups)
+		for _, group := range action.AccessGroups {
+			match := slices.IndexFunc(groups, func(existing table_info.DefaultGroupBinding) bool {
+				return existing.Name == group.Name
+			})
+			if match == -1 {
+				groups = append(groups, group)
+			} else {
+				groups[match] = group
+			}
+		}
+		action.AccessGroups = groups
+		set.actions[index] = action
+	}
+}
+
+func baseCmsConfig() resource.CmsConfig {
+	systemActions := &actionSet{}
+	systemActions.add(resource.SystemActions)
+	return resource.CmsConfig{
+		Tables:                   append([]table_info.TableInfo(nil), resource.StandardTables...),
+		Relations:                make([]api2go.TableRelation, 0),
+		Imports:                  make([]rootpojo.DataFileImport, 0),
+		EnableGraphQL:            false,
+		Tasks:                    append([]task.Task(nil), resource.StandardTasks...),
+		Actions:                  append([]actionresponse.Action(nil), systemActions.actions...),
+		StateMachineDescriptions: append([]fsm.LoopbookFsmDescription(nil), resource.SystemSmds...),
+		Streams:                  append([]resource.StreamContract(nil), resource.StandardStreams...),
+		ExchangeContracts:        append([]resource.ExchangeContract(nil), resource.SystemExchanges...),
+	}
+}
 
 // Load local schema files through the same parser as transactional uploads.
 func LoadConfigFiles() (resource.CmsConfig, []error) {
@@ -33,57 +93,9 @@ func loadStartupConfigFiles() (resource.CmsConfig, map[[2]string]struct{}, []err
 	var err error
 
 	errs := make([]error, 0)
-	var globalInitConfig resource.CmsConfig
-	globalInitConfig = resource.CmsConfig{
-		Tables:                   make([]table_info.TableInfo, 0),
-		Relations:                make([]api2go.TableRelation, 0),
-		Imports:                  make([]rootpojo.DataFileImport, 0),
-		EnableGraphQL:            false,
-		Actions:                  make([]actionresponse.Action, 0),
-		StateMachineDescriptions: make([]fsm.LoopbookFsmDescription, 0),
-		Streams:                  make([]resource.StreamContract, 0),
-		//Marketplaces:             make([]resource.Marketplace, 0),
-	}
-
-	globalInitConfig.Tables = append(globalInitConfig.Tables, resource.StandardTables...)
-	globalInitConfig.Tasks = append(globalInitConfig.Tasks, resource.StandardTasks...)
-	type actionIdentity struct{ onType, name string }
-	actionIndexes := make(map[actionIdentity]int)
-	addActions := func(actions []actionresponse.Action) {
-		for _, action := range actions {
-			key := actionIdentity{action.OnType, action.Name}
-			index, exists := actionIndexes[key]
-			if !exists {
-				actionIndexes[key] = len(globalInitConfig.Actions)
-				globalInitConfig.Actions = append(globalInitConfig.Actions, action)
-				continue
-			}
-
-			previous := globalInitConfig.Actions[index]
-			// Replacing the definition must not broaden an omitted execute grant.
-			if action.Permission == nil {
-				action.Permission = previous.Permission
-			}
-			groups := slices.Clone(previous.AccessGroups)
-			for _, group := range action.AccessGroups {
-				match := slices.IndexFunc(groups, func(existing table_info.DefaultGroupBinding) bool {
-					return existing.Name == group.Name
-				})
-				if match == -1 {
-					groups = append(groups, group)
-				} else {
-					groups[match] = group
-				}
-			}
-			action.AccessGroups = groups
-			globalInitConfig.Actions[index] = action
-		}
-	}
-	addActions(resource.SystemActions)
-	globalInitConfig.Streams = append(globalInitConfig.Streams, resource.StandardStreams...)
-	//globalInitConfig.Marketplaces = append(globalInitConfig.Marketplaces, resource.StandardMarketplaces...)
-	globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, resource.SystemSmds...)
-	globalInitConfig.ExchangeContracts = append(globalInitConfig.ExchangeContracts, resource.SystemExchanges...)
+	globalInitConfig := baseCmsConfig()
+	actions := actionSet{}
+	actions.add(globalInitConfig.Actions)
 
 	schemaPath, specifiedSchemaPath := os.LookupEnv("DAPTIN_SCHEMA_FOLDER")
 
@@ -149,7 +161,8 @@ func loadStartupConfigFiles() (resource.CmsConfig, map[[2]string]struct{}, []err
 		for _, action := range initConfig.Actions {
 			explicitActions[[2]string{action.OnType, action.Name}] = struct{}{}
 		}
-		addActions(initConfig.Actions)
+		actions.add(initConfig.Actions)
+		globalInitConfig.Actions = actions.actions
 		globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, initConfig.StateMachineDescriptions...)
 		globalInitConfig.ExchangeContracts = append(globalInitConfig.ExchangeContracts, initConfig.ExchangeContracts...)
 
@@ -185,90 +198,6 @@ func fatalSchemaEventError(errs []error) error {
 		var handlerErr eventHandlerSchemaError
 		if errors.As(err, &handlerErr) {
 			return err
-		}
-	}
-	return nil
-}
-
-// normalizeSchemaTableColumns establishes the database/runtime identity of
-// every schema column before the table is copied into the global config or
-// merged with a built-in table. YAML schemas historically allowed either Name
-// or ColumnName, so both forms remain supported.
-func normalizeSchemaTableColumns(table *table_info.TableInfo) error {
-	seen := make(map[string]struct{}, len(table.Columns))
-	for i := range table.Columns {
-		column := &table.Columns[i]
-		column.Name = strings.TrimSpace(column.Name)
-		column.ColumnName = strings.TrimSpace(column.ColumnName)
-		if column.Name == "" && column.ColumnName == "" {
-			return fmt.Errorf("table %s contains column %d without Name or ColumnName", table.TableName, i)
-		}
-		if column.ColumnName == "" {
-			column.ColumnName = column.Name
-		}
-		column.ColumnName = flect.Underscore(column.ColumnName)
-		if column.ColumnName == "" {
-			return fmt.Errorf("table %s contains column %d with an invalid name", table.TableName, i)
-		}
-		if column.Name == "" {
-			column.Name = column.ColumnName
-		}
-		if _, exists := seen[column.ColumnName]; exists {
-			return fmt.Errorf("table %s contains duplicate column %s after normalization", table.TableName, column.ColumnName)
-		}
-		seen[column.ColumnName] = struct{}{}
-	}
-	return nil
-}
-
-func validateSchemaEventHandlers(table table_info.TableInfo) error {
-	for index, handler := range table.EventHandlers {
-		stage, operation, ok := strings.Cut(handler.Event, ":")
-		if !ok || (stage != "before" && stage != "after") ||
-			(operation != "create" && operation != "update" && operation != "delete") {
-			return fmt.Errorf("table %s EventHandlers[%d] has invalid event %q", table.TableName, index, handler.Event)
-		}
-		if handler.Attributes == nil {
-			return fmt.Errorf("table %s EventHandlers[%d] has no Attributes", table.TableName, index)
-		}
-		switch handler.Handler {
-		case "validation":
-			condition, ok := handler.Attributes["Condition"].(string)
-			if stage != "before" || !ok || strings.TrimSpace(condition) == "" {
-				return fmt.Errorf("table %s EventHandlers[%d] requires a before event and validation Condition", table.TableName, index)
-			}
-		case "conformation":
-			if stage != "before" || len(handler.Attributes) == 0 {
-				return fmt.Errorf("table %s EventHandlers[%d] requires a before event and conformation fields", table.TableName, index)
-			}
-		case "js":
-			script, ok := handler.Attributes["Script"].(string)
-			if stage != "before" || !ok || strings.TrimSpace(script) == "" {
-				return fmt.Errorf("table %s EventHandlers[%d] requires a before event and Script", table.TableName, index)
-			}
-		case "action.execute":
-			action, actionOK := handler.Attributes["ActionName"].(string)
-			entity, entityOK := handler.Attributes["EntityName"].(string)
-			if stage != "after" || !actionOK || !entityOK || strings.TrimSpace(action) == "" || strings.TrimSpace(entity) == "" {
-				return fmt.Errorf("table %s EventHandlers[%d] requires an after event, ActionName and EntityName", table.TableName, index)
-			}
-		case "http.post", "async.http.post":
-			url, ok := handler.Attributes["Url"].(string)
-			if stage != "after" || !ok || strings.TrimSpace(url) == "" {
-				return fmt.Errorf("table %s EventHandlers[%d] requires an after event and Url", table.TableName, index)
-			}
-			if headers := handler.Attributes["Headers"]; headers != nil {
-				if _, ok := headers.(map[string]interface{}); !ok {
-					return fmt.Errorf("table %s EventHandlers[%d] Headers must be an object", table.TableName, index)
-				}
-			}
-			if body := handler.Attributes["Body"]; body != nil {
-				if _, ok := body.(map[string]interface{}); !ok {
-					return fmt.Errorf("table %s EventHandlers[%d] Body must be an object", table.TableName, index)
-				}
-			}
-		default:
-			return fmt.Errorf("table %s EventHandlers[%d] has unsupported Handler %q", table.TableName, index, handler.Handler)
 		}
 	}
 	return nil
@@ -318,28 +247,40 @@ func schemaEventExchanges(table table_info.TableInfo) []resource.ExchangeContrac
 	return exchanges
 }
 
-// parseSchemaDocument is shared by startup files and transactional uploads.
+// parseSchemaDocument loads a startup schema document.
 func parseSchemaDocument(fileName string, body []byte) (resource.CmsConfig, error) {
-	var initConfig resource.CmsConfig
+	body, raw, err := readSchemaDocument(fileName, body)
+	if err != nil {
+		return resource.CmsConfig{}, err
+	}
+	return decodeSchemaDocument(fileName, body, raw)
+}
+
+func readSchemaDocument(fileName string, body []byte) ([]byte, map[string]interface{}, error) {
 	switch strings.ToLower(filepath.Ext(fileName)) {
 	case ".yaml", ".yml":
 		var err error
 		body, err = yaml2.YAMLToJSON(body)
 		if err != nil {
-			return initConfig, err
+			return nil, nil, err
 		}
 	case ".json":
 	default:
-		return initConfig, fmt.Errorf("unsupported schema format: %s", filepath.Ext(fileName))
+		return nil, nil, fmt.Errorf("unsupported schema format: %s", filepath.Ext(fileName))
 	}
 	if strings.TrimSpace(string(body)) == "null" {
-		return initConfig, fmt.Errorf("schema must be an object")
-	}
-	if err := json1.Unmarshal(body, &initConfig); err != nil {
-		return initConfig, err
+		return nil, nil, fmt.Errorf("schema must be an object")
 	}
 	var initConfigRaw map[string]interface{}
 	if err := json1.Unmarshal(body, &initConfigRaw); err != nil {
+		return nil, nil, err
+	}
+	return body, initConfigRaw, nil
+}
+
+func decodeSchemaDocument(fileName string, body []byte, initConfigRaw map[string]interface{}) (resource.CmsConfig, error) {
+	var initConfig resource.CmsConfig
+	if err := json1.Unmarshal(body, &initConfig); err != nil {
 		return initConfig, err
 	}
 	for _, item := range initConfig.Imports {

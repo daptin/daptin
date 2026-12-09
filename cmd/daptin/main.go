@@ -236,9 +236,18 @@ func main() {
 	var olricConfigEnv = flag.String("olric_env", "local", "env value for olric: local/lan/wan, default: lan")
 	var shutdownTimeout = flag.Duration("shutdown_timeout", 30*time.Second, "maximum time allowed for graceful shutdown")
 	var shutdownReadinessDelay = flag.Duration("shutdown_readiness_delay", 2*time.Second, "time allowed for readiness changes to reach upstream proxies")
+	var validateSchema = flag.Bool("validate_schema", false, "validate schema configuration and exit without opening the database or listeners")
 
 	envy.Parse("DAPTIN") // looks for DAPTIN_PORT, DAPTIN_DASHBOARD, DAPTIN_DB_TYPE, DAPTIN_RUNTIME
 	flag.Parse()
+	if *validateSchema {
+		gin.SetMode(gin.ReleaseMode)
+		if err := validateSchemaCLI(flag.Args()); err != nil {
+			fmt.Fprintf(os.Stderr, "schema validation failed: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if *shutdownTimeout <= 0 || *shutdownReadinessDelay < 0 {
 		log.Fatal("shutdown_timeout must be positive and shutdown_readiness_delay cannot be negative")
 	}
@@ -780,6 +789,25 @@ func resolveOlricPeers(seed string, membershipPort int, selfAddr string) []strin
 		return peers
 	}
 	return nil
+}
+
+func validateSchemaCLI(paths []string) error {
+	if len(paths) > 0 {
+		docs := make([]server.SchemaDocument, 0, len(paths))
+		for _, path := range paths {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return fmt.Errorf("read schema file %s: %w", path, err)
+			}
+			docs = append(docs, server.SchemaDocument{Name: path, Body: body})
+		}
+		return server.ValidateSchemaDocuments(docs, nil)
+	}
+	schemaFolder, specified := os.LookupEnv("DAPTIN_SCHEMA_FOLDER")
+	if specified && strings.TrimSpace(schemaFolder) != "" {
+		return server.ValidateSchemaFolder(schemaFolder)
+	}
+	return server.ValidateSchemaFolder(".")
 }
 
 func CreateKeyPairFromTLSCertificate(backendHostnameCertificate *resource.TLSCertificate) (tls.Certificate, error) {
