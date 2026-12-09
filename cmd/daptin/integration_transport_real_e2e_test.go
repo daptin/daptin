@@ -240,6 +240,10 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 	var upstreamCalls atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		upstreamCalls.Add(1)
+		if request.URL.Path != "/v1/allowed" {
+			http.NotFound(w, request)
+			return
+		}
 		transportE2EWriteJSON(w, map[string]interface{}{"ok": true})
 	}))
 	defer upstream.Close()
@@ -263,7 +267,7 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/credential/"+credentialReference, adminToken,
 		accessGroupsE2ERecordPayload("credential", credentialReference, map[string]interface{}{"user_account_id": userReference}), http.StatusOK)
 	providerName := "authorization.example"
-	integrationReference := transportE2ECreateIntegration(t, client, baseURL, adminToken, providerName, transportE2EBaseSpec(
+	spec := transportE2EBaseSpec(
 		"Authorization integration", upstream.URL, map[string]interface{}{
 			"/allowed": map[string]interface{}{
 				"get": map[string]interface{}{
@@ -272,7 +276,14 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 				},
 			},
 		},
-	))
+	)
+	spec["servers"] = []map[string]interface{}{{
+		"url": upstream.URL + "/{version}",
+		"variables": map[string]interface{}{
+			"version": map[string]interface{}{"default": "v1", "enum": []string{"v1", "v2"}},
+		},
+	}}
+	integrationReference := transportE2ECreateIntegration(t, client, baseURL, adminToken, providerName, spec)
 	transportE2EInstallIntegration(t, client, baseURL, adminToken, integrationReference)
 
 	worldReference := accessGroupsE2EFindResourceID(t, client, baseURL, adminToken, "world", "table_name", "integration")
@@ -304,7 +315,7 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 	daptinProcess = startTransportE2EDaptin(t, port, httpsPort, baseURL, options)
 
 	graphQLPayload := map[string]interface{}{
-		"query": fmt.Sprintf(`mutation { executeInvokeOnAuthorizationexample(credential_id: %q) { ResponseType Payload } }`, credentialReference),
+		"query": fmt.Sprintf(`mutation { executeInvokeOnAuthorizationExample(credential_id: %q) { ResponseType Payload } }`, credentialReference),
 	}
 	deniedGraphQL := transportE2EPostJSON(t, client, baseURL+"/graphql", userToken, graphQLPayload)
 	if !transportE2EGraphQLHasErrors(deniedGraphQL) || upstreamCalls.Load() != 1 {
@@ -316,7 +327,7 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 	if transportE2EGraphQLHasErrors(allowedGraphQL) || upstreamCalls.Load() != 2 {
 		t.Fatalf("allowed GraphQL integration execution: response=%#v upstream=%d", allowedGraphQL, upstreamCalls.Load())
 	}
-	const operation = "data.executeInvokeOnAuthorizationexample."
+	const operation = "data.executeInvokeOnAuthorizationExample."
 	ok, _ := transportE2EPath(allowedGraphQL, operation+"0.Payload.ok")
 	status, _ := transportE2EPath(allowedGraphQL, operation+"1.Payload")
 	if ok != true || status != float64(http.StatusOK) {
@@ -406,7 +417,7 @@ func TestIntegrationSwitchedUserCredentialRealE2E(t *testing.T) {
 		"attributes": forgedRuntimeInput,
 	})
 	graphQLResponse := transportE2EPostJSON(t, client, baseURL+"/graphql", callerToken, map[string]interface{}{
-		"query": fmt.Sprintf(`mutation { executeInvokeOnAuthorizationexample(credential_id: %q) { ResponseType } }`, serviceCredentialReference),
+		"query": fmt.Sprintf(`mutation { executeInvokeOnAuthorizationExample(credential_id: %q) { ResponseType } }`, serviceCredentialReference),
 	})
 	if directStatus < http.StatusBadRequest || generatedActionStatus < http.StatusBadRequest || !transportE2EGraphQLHasErrors(graphQLResponse) {
 		t.Fatalf("direct cross-user credential execution was not rejected: REST=%d action=%d GraphQL=%#v", directStatus, generatedActionStatus, graphQLResponse)

@@ -601,6 +601,14 @@ curl -X POST "http://localhost:6336/action/integration/install_integration" \
 5. Makes the installed operations available as generated actions
 6. Refreshes provider-scoped operation mappings in memory without requiring a server restart
 
+OpenAPI server URL variables use the defaults in the installed specification.
+For a different upstream, update the integration specification and run
+`install_integration` again. HTTP operations follow redirects within the
+configured server origin.
+
+After upgrading, reinstall integrations that used server URL variables to
+remove the old required fields from their generated action schemas.
+
 ---
 
 ## Discover Integration Operations

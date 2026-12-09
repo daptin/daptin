@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/artpar/api2go/v2"
@@ -120,6 +121,92 @@ func TestIntegrationServerPrecedence(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Fatalf("server = %q, %v; want %q", got, err, tc.want)
 		}
+	}
+}
+
+func TestIntegrationServerVariableDefaults(t *testing.T) {
+	server := &openapi3.Server{
+		URL: "{scheme}://{host}/api/{version}",
+		Variables: openapi3.ServerVariables{
+			"scheme":  {Default: "https", Enum: []string{"https"}},
+			"host":    {Default: "provider.example"},
+			"version": {Default: "v1", Enum: []string{"v1", "v2"}},
+		},
+	}
+	router := &openapi3.T{Servers: openapi3.Servers{server}}
+	base, err := selectedIntegrationServerBaseURL(router, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := integrationOperationURL(base, "/items/{item}", map[string]interface{}{
+		"host": "alternate.example", "version": "v2", "item": "a/b?#c",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://provider.example/api/v1/items/a%2Fb%3F%23c"; target.String() != want {
+		t.Fatalf("target = %q, want %q", target, want)
+	}
+
+	for _, variable := range []*openapi3.ServerVariable{
+		nil,
+		{},
+		{Default: "v3", Enum: []string{"v1", "v2"}},
+	} {
+		server.Variables["version"] = variable
+		if _, err := selectedIntegrationServerBaseURL(router, nil, nil); err == nil {
+			t.Errorf("accepted invalid server variable: %#v", variable)
+		}
+	}
+}
+
+func TestIntegrationHTTPRedirectStaysOnConfiguredOrigin(t *testing.T) {
+	var otherOriginCalls atomic.Int64
+	otherOrigin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherOriginCalls.Add(1)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer otherOrigin.Close()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/same":
+			http.Redirect(w, r, "/result", http.StatusFound)
+		case "/different":
+			http.Redirect(w, r, otherOrigin.URL+"/result", http.StatusFound)
+		default:
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		}
+	}))
+	defer upstream.Close()
+
+	operation := &openapi3.Operation{OperationID: "read"}
+	performer := &integrationActionPerformer{
+		integration: resource.Integration{Name: "provider.example"},
+		router: &openapi3.T{
+			Servers: openapi3.Servers{{URL: upstream.URL}},
+			Paths: openapi3.NewPaths(
+				openapi3.WithPath("/same", &openapi3.PathItem{Get: operation}),
+				openapi3.WithPath("/different", &openapi3.PathItem{Get: operation}),
+			),
+		},
+		commandMap: map[string]*openapi3.Operation{"read": operation},
+		pathMap:    map[string]string{"read": "/same"},
+		methodMap:  map[string]string{"read": "get"},
+		runtimeState: func(*sqlx.Tx) (string, bool, error) {
+			return "provider.example", true, nil
+		},
+	}
+	outcome := actionresponse.Outcome{Method: "read"}
+	response, _, errs := performer.DoAction(outcome, nil, nil)
+	if len(errs) > 0 || response == nil || response.StatusCode() != http.StatusOK {
+		t.Fatalf("same-origin redirect failed: response=%v errors=%v", response, errs)
+	}
+
+	performer.pathMap["read"] = "/different"
+	_, _, errs = performer.DoAction(outcome, nil, nil)
+	if len(errs) != 1 || otherOriginCalls.Load() != 0 {
+		t.Fatalf("cross-origin redirect: errors=%v unexpected upstream calls=%d", errs, otherOriginCalls.Load())
 	}
 }
 

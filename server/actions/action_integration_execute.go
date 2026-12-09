@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -151,27 +152,16 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 	if transportConfig.UpstreamPath != "" {
 		requestPath = transportConfig.UpstreamPath
 	}
-	requestURL := integrationOperationURL(basePath, requestPath)
-
-	matches, err := GetParametersNames(requestURL)
-
-	if err != nil {
-		return nil, nil, []error{err}
-	}
-
-	for _, matc := range matches {
-		value, valid := inFieldMap[matc].(string)
-		if !valid || strings.TrimSpace(value) == "" {
-			log.Errorf("No value found for key: %s", matc)
-			return nil, nil, []error{api2go.NewHTTPError(nil, fmt.Sprintf("missing integration parameter: %s", matc), http.StatusBadRequest)}
+	var requestURL *url.URL
+	if transportConfig.Transport != integrationTransportGRPC {
+		requestURL, err = integrationOperationURL(basePath, requestPath, inFieldMap)
+		if err != nil {
+			return nil, nil, []error{err}
 		}
-
-		requestURL = strings.Replace(requestURL, "{"+matc+"}", value, -1)
+		if transportConfig.Transport != integrationTransportWebSocket && requestURL.Scheme != "http" && requestURL.Scheme != "https" {
+			return nil, nil, []error{errors.New("HTTP integration requires an HTTP(S) server URL")}
+		}
 	}
-
-	urlValue, err := resource.EvaluateString(requestURL, inFieldMap)
-	resource.CheckErr(err, "Error while evaluating action url [%s]", requestURL)
-	requestURL = urlValue.(string)
 
 	headers := make(http.Header)
 	query := make(url.Values)
@@ -294,6 +284,9 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 	for key, value := range transportAuth.QueryParams {
 		query.Add(key, fmt.Sprint(value))
 	}
+	if requestURL != nil && headers.Get("Host") != "" && !strings.EqualFold(headers.Get("Host"), requestURL.Host) {
+		return nil, nil, []error{api2go.NewHTTPError(nil, "integration Host header must match the configured server", http.StatusBadRequest)}
+	}
 	if len(formValues) > 0 && method != http.MethodGet {
 		if body != nil {
 			for key, value := range formValues {
@@ -356,7 +349,7 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 
 	switch transportConfig.Transport {
 	case integrationTransportWebSocket:
-		res, statusCode, err := executeWebSocketIntegrationTransport(workContext, requestURL, operation, transportConfig, inFieldMap, transportAuth)
+		res, statusCode, err := executeWebSocketIntegrationTransport(workContext, requestURL.String(), operation, transportConfig, inFieldMap, transportAuth)
 		if transaction != nil && d.cruds["world"] != nil {
 			newTransaction, beginErr := d.cruds["world"].Connection().Beginx()
 			if beginErr != nil {
@@ -393,7 +386,7 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 		}, nil
 	}
 
-	upstreamRequest, err := http.NewRequestWithContext(workContext, method, requestURL, bytes.NewReader(body))
+	upstreamRequest, err := http.NewRequestWithContext(workContext, method, requestURL.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, []error{integrationHTTPUpstreamError(err, "integration upstream unavailable")}
 	}
@@ -407,11 +400,11 @@ func (d *integrationActionPerformer) DoAction(request actionresponse.Outcome, in
 		headers.Set("Content-Type", contentType)
 	}
 	upstreamRequest.Header = headers
-	if host := headers.Get("Host"); host != "" {
-		upstreamRequest.Host = host
-	}
+	upstreamRequest.Header.Del("Host")
 
-	resp, err := http.DefaultClient.Do(upstreamRequest)
+	client := *http.DefaultClient
+	client.CheckRedirect = checkIntegrationRedirect
+	resp, err := client.Do(upstreamRequest)
 	if err != nil {
 		return nil, nil, []error{integrationHTTPUpstreamError(err, "integration upstream unavailable")}
 	}
@@ -687,16 +680,35 @@ func selectedIntegrationServerBaseURL(router *openapi3.T, pathItem *openapi3.Pat
 	if len(servers) == 0 || servers[0] == nil {
 		return "", errors.New("integration operation has no server")
 	}
-	basePath := servers[0].URL
+	server := servers[0]
 	// prefer https path over http paths
-	if len(servers) > 1 && strings.Index(basePath, "https://") != 0 {
+	if !strings.HasPrefix(server.URL, "https://") {
 		for _, apiServer := range servers[1:] {
 			if apiServer != nil && strings.HasPrefix(apiServer.URL, "https://") {
-				basePath = apiServer.URL
+				server = apiServer
 			}
 		}
 	}
-	return strings.TrimSuffix(basePath, "/"), nil
+	names, err := server.ParameterNames()
+	if err != nil {
+		return "", fmt.Errorf("invalid integration server template: %w", err)
+	}
+	var replacements []string
+	for _, name := range names {
+		variable := server.Variables[name]
+		if variable == nil || variable.Default == "" {
+			return "", fmt.Errorf("integration server variable %q requires a default", name)
+		}
+		if variable.Enum != nil && !slices.Contains(variable.Enum, variable.Default) {
+			return "", fmt.Errorf("integration server variable %q default is outside its enum", name)
+		}
+		replacements = append(replacements, "{"+name+"}", variable.Default)
+	}
+	basePath := strings.NewReplacer(replacements...).Replace(server.URL)
+	if basePath == "" || strings.ContainsAny(basePath, "{}") {
+		return "", errors.New("invalid integration server URL")
+	}
+	return basePath, nil
 }
 
 func createIntegrationMultipartBody(media *openapi3.MediaType, values map[string]interface{}) ([]byte, string, error) {
@@ -805,14 +817,76 @@ func createIntegrationMultipartBody(media *openapi3.MediaType, values map[string
 	return body.Bytes(), writer.FormDataContentType(), nil
 }
 
-func integrationOperationURL(basePath string, requestPath string) string {
-	if requestPath == "" {
-		return basePath
+func integrationOperationURL(basePath, requestPath string, input map[string]interface{}) (*url.URL, error) {
+	base, err := url.Parse(basePath)
+	if err != nil || base.Scheme == "" || base.Hostname() == "" || base.User != nil || base.Fragment != "" || base.Opaque != "" {
+		return nil, errors.New("invalid integration server URL")
 	}
-	if requestPath[0] != '/' {
+	if requestPath != "" && !strings.HasPrefix(requestPath, "/") {
 		requestPath = "/" + requestPath
 	}
-	return basePath + requestPath
+
+	requestPath, requestQuery, hasQuery := strings.Cut(requestPath, "?")
+	if integrationURLParameter.MatchString(requestQuery) {
+		return nil, errors.New("integration URL templates require query parameters to be declared separately")
+	}
+	var inputErr error
+	requestPath = integrationURLParameter.ReplaceAllStringFunc(requestPath, func(placeholder string) string {
+		name := placeholder[1 : len(placeholder)-1]
+		value, valid := input[name].(string)
+		if !valid || strings.TrimSpace(value) == "" {
+			inputErr = api2go.NewHTTPError(nil, fmt.Sprintf("missing integration parameter: %s", name), http.StatusBadRequest)
+			return ""
+		}
+		return url.PathEscape(value)
+	})
+	if inputErr != nil {
+		return nil, inputErr
+	}
+
+	targetURL := base.Scheme + "://" + base.Host + strings.TrimSuffix(base.EscapedPath(), "/") + requestPath
+	if hasQuery {
+		targetURL += "?" + requestQuery
+	}
+	target, err := url.Parse(targetURL)
+	if err != nil || target.Fragment != "" || !sameIntegrationOrigin(base, target) {
+		return nil, errors.New("invalid integration operation URL")
+	}
+	if target.RawQuery == "" {
+		target.RawQuery = base.RawQuery
+	} else if base.RawQuery != "" {
+		target.RawQuery = base.RawQuery + "&" + target.RawQuery
+	}
+	target.ForceQuery = target.ForceQuery || base.ForceQuery
+	return target, nil
+}
+
+func sameIntegrationOrigin(base, target *url.URL) bool {
+	port := func(u *url.URL) string {
+		if explicit := u.Port(); explicit != "" {
+			return explicit
+		}
+		switch u.Scheme {
+		case "http", "ws":
+			return "80"
+		case "https", "wss":
+			return "443"
+		default:
+			return ""
+		}
+	}
+	return target.User == nil && target.Opaque == "" &&
+		base.Scheme == target.Scheme && strings.EqualFold(base.Hostname(), target.Hostname()) && port(base) == port(target)
+}
+
+func checkIntegrationRedirect(request *http.Request, via []*http.Request) error {
+	if !sameIntegrationOrigin(via[0].URL, request.URL) {
+		return errors.New("integration redirect changed the upstream origin")
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
 func createGraphQLIntegrationRequestBody(
@@ -1575,14 +1649,11 @@ func mergeStringBoolMaps(target map[string]bool, source map[string]bool) {
 	}
 }
 
+var integrationURLParameter = regexp.MustCompile(`\{([^}]+)\}`)
+
 func GetParametersNames(s string) ([]string, error) {
 	ret := make([]string, 0)
-	templateVar, err := regexp.Compile(`\{([^}]+)\}`)
-	if err != nil {
-		return ret, err
-	}
-
-	matches := templateVar.FindAllStringSubmatch(s, -1)
+	matches := integrationURLParameter.FindAllStringSubmatch(s, -1)
 
 	for _, match := range matches {
 		ret = append(ret, match[1])

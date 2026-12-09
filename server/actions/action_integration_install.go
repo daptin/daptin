@@ -160,14 +160,13 @@ func (d *integrationInstallationPerformer) DoAction(request actionresponse.Outco
 	for commandId, command := range commandMap {
 
 		path := pathMap[commandId]
-		host, err := selectedIntegrationServerBaseURL(router, router.Paths.Find(path), command)
-		if err != nil {
+		if _, err := selectedIntegrationServerBaseURL(router, router.Paths.Find(path), command); err != nil {
 			return nil, nil, []error{fmt.Errorf("integration operation [%s]: %w", commandId, err)}
 		}
 
-		params, err := GetParametersNames(host + path)
+		params, err := GetParametersNames(path)
 		if err != nil {
-			log.Errorf("Failed to get parameter names from [%v] == %v", host+path, err)
+			log.Errorf("Failed to get parameter names from [%v] == %v", path, err)
 			return nil, nil, []error{err}
 		}
 		cols := make([]api2go.ColumnInfo, 0)
@@ -258,7 +257,7 @@ func (d *integrationInstallationPerformer) DoAction(request actionresponse.Outco
 					bodyParameterNames, err = GetBodyParameterNamesFromSchemaRef(ModeRequest, command.RequestBody.Value.Required, bodyMedia.Schema)
 					if err != nil {
 						err = fmt.Errorf("install_integration failed for %v operation %s %s %s: %w", integration["name"], commandId, strings.ToUpper(methodMap[commandId]), path, err)
-						log.Errorf("Failed to get parameter names from body [%v] == %v", host+path, err)
+						log.Error(err)
 						return nil, nil, []error{err}
 					}
 				}
