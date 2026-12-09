@@ -4,22 +4,82 @@ import (
 	json1 "encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
 	"github.com/daptin/daptin/server/fsm"
 	"github.com/daptin/daptin/server/resource"
 	"github.com/daptin/daptin/server/rootpojo"
 	"github.com/daptin/daptin/server/table_info"
+	"github.com/daptin/daptin/server/task"
 	yaml2 "github.com/ghodss/yaml"
 	"github.com/gobuffalo/flect"
 	log "github.com/sirupsen/logrus"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 )
 
-//import "github.com/daptin/daptin/datastore"
+// actionIdentity keys an action by the table it runs on and its name.
+type actionIdentity struct{ onType, name string }
+
+// actionSet appends actions while letting a later definition with the same
+// identity replace an earlier one without broadening its execute grant.
+type actionSet struct {
+	actions []actionresponse.Action
+	indexes map[actionIdentity]int
+}
+
+func (set *actionSet) add(actions []actionresponse.Action) {
+	if set.indexes == nil {
+		set.indexes = make(map[actionIdentity]int)
+	}
+	for _, action := range actions {
+		key := actionIdentity{action.OnType, action.Name}
+		index, exists := set.indexes[key]
+		if !exists {
+			set.indexes[key] = len(set.actions)
+			set.actions = append(set.actions, action)
+			continue
+		}
+
+		previous := set.actions[index]
+		// Replacing the definition must not broaden an omitted execute grant.
+		if action.Permission == nil {
+			action.Permission = previous.Permission
+		}
+		groups := slices.Clone(previous.AccessGroups)
+		for _, group := range action.AccessGroups {
+			match := slices.IndexFunc(groups, func(existing table_info.DefaultGroupBinding) bool {
+				return existing.Name == group.Name
+			})
+			if match == -1 {
+				groups = append(groups, group)
+			} else {
+				groups[match] = group
+			}
+		}
+		action.AccessGroups = groups
+		set.actions[index] = action
+	}
+}
+
+func baseCmsConfig() resource.CmsConfig {
+	systemActions := &actionSet{}
+	systemActions.add(resource.SystemActions)
+	return resource.CmsConfig{
+		Tables:                   append([]table_info.TableInfo(nil), resource.StandardTables...),
+		Relations:                make([]api2go.TableRelation, 0),
+		Imports:                  make([]rootpojo.DataFileImport, 0),
+		EnableGraphQL:            false,
+		Tasks:                    append([]task.Task(nil), resource.StandardTasks...),
+		Actions:                  append([]actionresponse.Action(nil), systemActions.actions...),
+		StateMachineDescriptions: append([]fsm.LoopbookFsmDescription(nil), resource.SystemSmds...),
+		Streams:                  append([]resource.StreamContract(nil), resource.StandardStreams...),
+		ExchangeContracts:        append([]resource.ExchangeContract(nil), resource.SystemExchanges...),
+	}
+}
 
 // Load local schema files through the same parser as transactional uploads.
 func LoadConfigFiles() (resource.CmsConfig, []error) {
@@ -33,57 +93,9 @@ func loadStartupConfigFiles() (resource.CmsConfig, map[[2]string]struct{}, []err
 	var err error
 
 	errs := make([]error, 0)
-	var globalInitConfig resource.CmsConfig
-	globalInitConfig = resource.CmsConfig{
-		Tables:                   make([]table_info.TableInfo, 0),
-		Relations:                make([]api2go.TableRelation, 0),
-		Imports:                  make([]rootpojo.DataFileImport, 0),
-		EnableGraphQL:            false,
-		Actions:                  make([]actionresponse.Action, 0),
-		StateMachineDescriptions: make([]fsm.LoopbookFsmDescription, 0),
-		Streams:                  make([]resource.StreamContract, 0),
-		//Marketplaces:             make([]resource.Marketplace, 0),
-	}
-
-	globalInitConfig.Tables = append(globalInitConfig.Tables, resource.StandardTables...)
-	globalInitConfig.Tasks = append(globalInitConfig.Tasks, resource.StandardTasks...)
-	type actionIdentity struct{ onType, name string }
-	actionIndexes := make(map[actionIdentity]int)
-	addActions := func(actions []actionresponse.Action) {
-		for _, action := range actions {
-			key := actionIdentity{action.OnType, action.Name}
-			index, exists := actionIndexes[key]
-			if !exists {
-				actionIndexes[key] = len(globalInitConfig.Actions)
-				globalInitConfig.Actions = append(globalInitConfig.Actions, action)
-				continue
-			}
-
-			previous := globalInitConfig.Actions[index]
-			// Replacing the definition must not broaden an omitted execute grant.
-			if action.Permission == nil {
-				action.Permission = previous.Permission
-			}
-			groups := slices.Clone(previous.AccessGroups)
-			for _, group := range action.AccessGroups {
-				match := slices.IndexFunc(groups, func(existing table_info.DefaultGroupBinding) bool {
-					return existing.Name == group.Name
-				})
-				if match == -1 {
-					groups = append(groups, group)
-				} else {
-					groups[match] = group
-				}
-			}
-			action.AccessGroups = groups
-			globalInitConfig.Actions[index] = action
-		}
-	}
-	addActions(resource.SystemActions)
-	globalInitConfig.Streams = append(globalInitConfig.Streams, resource.StandardStreams...)
-	//globalInitConfig.Marketplaces = append(globalInitConfig.Marketplaces, resource.StandardMarketplaces...)
-	globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, resource.SystemSmds...)
-	globalInitConfig.ExchangeContracts = append(globalInitConfig.ExchangeContracts, resource.SystemExchanges...)
+	globalInitConfig := baseCmsConfig()
+	actions := actionSet{}
+	actions.add(globalInitConfig.Actions)
 
 	schemaPath, specifiedSchemaPath := os.LookupEnv("DAPTIN_SCHEMA_FOLDER")
 
@@ -149,7 +161,8 @@ func loadStartupConfigFiles() (resource.CmsConfig, map[[2]string]struct{}, []err
 		for _, action := range initConfig.Actions {
 			explicitActions[[2]string{action.OnType, action.Name}] = struct{}{}
 		}
-		addActions(initConfig.Actions)
+		actions.add(initConfig.Actions)
+		globalInitConfig.Actions = actions.actions
 		globalInitConfig.StateMachineDescriptions = append(globalInitConfig.StateMachineDescriptions, initConfig.StateMachineDescriptions...)
 		globalInitConfig.ExchangeContracts = append(globalInitConfig.ExchangeContracts, initConfig.ExchangeContracts...)
 
@@ -187,6 +200,124 @@ func fatalSchemaEventError(errs []error) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func lookupRawField(raw map[string]interface{}, candidates ...string) (interface{}, bool) {
+	for _, key := range candidates {
+		if val, ok := raw[key]; ok {
+			return val, true
+		}
+	}
+	for k, val := range raw {
+		for _, candidate := range candidates {
+			if strings.EqualFold(k, candidate) {
+				return val, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func validateRawColumnOptions(fileName, scope string, rawColumns []interface{}) error {
+	for j, rawColValue := range rawColumns {
+		rawCol, ok := rawColValue.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		colName := fmt.Sprintf("#%d", j)
+		if v, ok := lookupRawField(rawCol, "ColumnName", "column_name"); ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				colName = flect.Underscore(strings.TrimSpace(s))
+			}
+		} else if v, ok := lookupRawField(rawCol, "Name", "name"); ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				colName = flect.Underscore(strings.TrimSpace(s))
+			}
+		}
+
+		colType := ""
+		if v, ok := lookupRawField(rawCol, "ColumnType", "column_type"); ok {
+			if s, ok := v.(string); ok {
+				colType = strings.TrimSpace(s)
+			}
+		}
+
+		rawOptions, hasOptions := lookupRawField(rawCol, "Options", "options")
+		if !hasOptions || rawOptions == nil {
+			continue
+		}
+		optionsSlice, ok := rawOptions.([]interface{})
+		if !ok {
+			return fmt.Errorf("schema file %s: %s column %s: enum Options must be a list of objects with a non-empty string Value", fileName, scope, colName)
+		}
+		isEnum := strings.EqualFold(colType, "enum")
+		for k, elem := range optionsSlice {
+			optMap, ok := elem.(map[string]interface{})
+			if !ok {
+				return fmt.Errorf("schema file %s: %s column %s: enum Options[%d] must be an object with a non-empty string Value", fileName, scope, colName, k)
+			}
+			if isEnum {
+				val, hasVal := lookupRawField(optMap, "Value", "value")
+				valStr, ok := val.(string)
+				if !hasVal || !ok || strings.TrimSpace(valStr) == "" {
+					return fmt.Errorf("schema file %s: %s column %s: enum Options[%d] must be an object with a non-empty string Value", fileName, scope, colName, k)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateRawSchemaOptions(fileName string, raw map[string]interface{}) error {
+	if rawTablesVal, ok := lookupRawField(raw, "Tables", "tables"); ok {
+		if rawTables, ok := rawTablesVal.([]interface{}); ok {
+			for i, rawTableVal := range rawTables {
+				rawTable, ok := rawTableVal.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				tableName := fmt.Sprintf("#%d", i)
+				if v, ok := lookupRawField(rawTable, "TableName", "table_name"); ok {
+					if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+						tableName = flect.Underscore(strings.TrimSpace(s))
+					}
+				}
+				if rawColsVal, ok := lookupRawField(rawTable, "Columns", "columns"); ok {
+					if rawCols, ok := rawColsVal.([]interface{}); ok {
+						if err := validateRawColumnOptions(fileName, "table "+tableName, rawCols); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if rawActionsVal, ok := lookupRawField(raw, "Actions", "actions"); ok {
+		if rawActions, ok := rawActionsVal.([]interface{}); ok {
+			for i, rawActionVal := range rawActions {
+				rawAction, ok := rawActionVal.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				actionName := fmt.Sprintf("#%d", i)
+				if v, ok := lookupRawField(rawAction, "Name", "name"); ok {
+					if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+						actionName = strings.TrimSpace(s)
+					}
+				}
+				if rawFieldsVal, ok := lookupRawField(rawAction, "InFields", "in_fields"); ok {
+					if rawFields, ok := rawFieldsVal.([]interface{}); ok {
+						if err := validateRawColumnOptions(fileName, "action "+actionName, rawFields); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -320,6 +451,14 @@ func schemaEventExchanges(table table_info.TableInfo) []resource.ExchangeContrac
 
 // parseSchemaDocument is shared by startup files and transactional uploads.
 func parseSchemaDocument(fileName string, body []byte) (resource.CmsConfig, error) {
+	return decodeSchemaDocument(fileName, body, nil)
+}
+
+func parseSchemaUpload(fileName string, body []byte) (resource.CmsConfig, error) {
+	return decodeSchemaDocument(fileName, body, validateRawSchemaOptions)
+}
+
+func decodeSchemaDocument(fileName string, body []byte, check func(string, map[string]interface{}) error) (resource.CmsConfig, error) {
 	var initConfig resource.CmsConfig
 	switch strings.ToLower(filepath.Ext(fileName)) {
 	case ".yaml", ".yml":
@@ -335,11 +474,16 @@ func parseSchemaDocument(fileName string, body []byte) (resource.CmsConfig, erro
 	if strings.TrimSpace(string(body)) == "null" {
 		return initConfig, fmt.Errorf("schema must be an object")
 	}
-	if err := json1.Unmarshal(body, &initConfig); err != nil {
-		return initConfig, err
-	}
 	var initConfigRaw map[string]interface{}
 	if err := json1.Unmarshal(body, &initConfigRaw); err != nil {
+		return initConfig, err
+	}
+	if check != nil {
+		if err := check(fileName, initConfigRaw); err != nil {
+			return initConfig, err
+		}
+	}
+	if err := json1.Unmarshal(body, &initConfig); err != nil {
 		return initConfig, err
 	}
 	for _, item := range initConfig.Imports {

@@ -1448,6 +1448,31 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
+		Name:             "validate_system_schema",
+		Permission:       &adminOnlyActionPermission,
+		AccessGroups:     adminOnlyActionAccessGroups,
+		Label:            "Validate schema",
+		OnType:           "world",
+		InstanceOptional: true,
+		InFields: []api2go.ColumnInfo{
+			{
+				Name:       "Schema file",
+				ColumnName: "schema_file",
+				ColumnType: "file.json|yaml|yml",
+				IsNullable: false,
+			},
+		},
+		OutFields: []actionresponse.Outcome{
+			{
+				Type:   "system_json_schema_validate",
+				Method: "EXECUTE",
+				Attributes: map[string]interface{}{
+					"json_schema": "~schema_file",
+				},
+			},
+		},
+	},
+	{
 		Name:             "upload_xls_to_system_schema",
 		Label:            "Upload xls to entity",
 		OnType:           "world",

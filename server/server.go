@@ -633,7 +633,10 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	}
 	actionPerformers := action_provider.GetActionPerformers(
 		&initConfig, configStore, cruds, mailDaemon, hostSwitch, certificateManager,
-		integrationRuntimeInstanceID, llmGateway, requestRestart, schemaInstaller(cruds, configStore),
+		integrationRuntimeInstanceID, llmGateway, requestRestart, schemaInstaller(cruds, configStore), func(name string, body []byte, tx *sqlx.Tx) error {
+			_, _, err := validateSchemaUpload(name, body, tx)
+			return err
+		},
 		func() interface{} { return mailStatus.snapshot() }, agentService,
 	)
 	initConfig.ActionPerformers = actionPerformers
