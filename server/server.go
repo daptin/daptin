@@ -633,12 +633,10 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	}
 	actionPerformers := action_provider.GetActionPerformers(
 		&initConfig, configStore, cruds, mailDaemon, hostSwitch, certificateManager,
-		integrationRuntimeInstanceID, llmGateway, requestRestart, schemaInstaller(cruds, configStore), func(name string, body []byte, tx *sqlx.Tx) error {
-			_, _, err := validateSchemaUpload(name, body, tx)
-			return err
-		},
+		integrationRuntimeInstanceID, llmGateway, requestRestart, schemaInstaller(cruds, configStore),
 		func() interface{} { return mailStatus.snapshot() }, agentService,
 	)
+	actionPerformers = append(actionPerformers, schemaValidationAction{})
 	initConfig.ActionPerformers = actionPerformers
 	transaction, err = db.Beginx()
 	encryptionSecret, _ := configStore.GetConfigValueFor("encryption.secret", "backend", transaction)

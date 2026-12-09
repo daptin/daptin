@@ -15,7 +15,7 @@ import (
 func GetActionPerformers(initConfig *resource.CmsConfig, configStore *resource.ConfigStore,
 	cruds map[string]*resource.DbResource, mailDaemon *guerrilla.Daemon,
 	hostSwitch hostswitch.HostSwitch, certificateManager *resource.CertificateManager, integrationRuntimeInstanceID string,
-	llmGateway *llm.Gateway, requestRestart func(*sqlx.Tx) error, installSchema, validateSchema func(string, []byte, *sqlx.Tx) error,
+	llmGateway *llm.Gateway, requestRestart func(*sqlx.Tx) error, installSchema func(string, []byte, *sqlx.Tx) error,
 	mailStatusSnapshot func() interface{}, agentService *agent.Service) []actionresponse.ActionPerformerInterface {
 	log.Tracef("GetActionPerformers")
 	transaction, err := cruds["world"].Connection().Beginx()
@@ -27,7 +27,7 @@ func GetActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 
 	performers := make([]actionresponse.ActionPerformerInterface, 0)
 	performers = append(performers, actions.NewDocumentActionPerformers()...)
-	performers = append(performers, resource.NewSchemaUploadAction(installSchema, cruds["world"]), resource.NewSchemaValidationAction(validateSchema))
+	performers = append(performers, resource.NewSchemaUploadAction(installSchema, cruds["world"]))
 	performers = append(performers, resource.NewRequireCurrentMembershipAction())
 	performers = append(performers, resource.NewCalendarShareAction(cruds))
 	for _, name := range []string{"set_calendar", "slots", "reserve", "lookup_attempt", "fence_attempt", "status", "cancel", "reschedule"} {

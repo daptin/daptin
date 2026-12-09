@@ -27,41 +27,39 @@ func (p *schemaUploadAction) DoAction(_ actionresponse.Outcome, input map[string
 	if err := p.world.lockRowByWhereWithTransaction(tx, goqu.Ex{"table_name": "world"}); err != nil {
 		return nil, nil, []error{err}
 	}
-	if err := processSchemaFiles(input, tx, p.install); err != nil {
+	files, err := DecodeSchemaUploadFiles(input)
+	if err != nil {
 		return nil, nil, []error{err}
+	}
+	for _, file := range files {
+		if err := p.install(file.Name, file.Body, tx); err != nil {
+			return nil, nil, []error{err}
+		}
 	}
 	return nil, []actionresponse.ActionResponse{NewActionResponse("client.notify", map[string]interface{}{"type": "success", "title": "Schema uploaded", "message": "Definitions installed. Invoke restart_daptin to reload runtimes across the cluster."})}, nil
 }
 
-type schemaValidationAction struct {
-	validate func(string, []byte, *sqlx.Tx) error
+// SchemaUploadFile holds a decoded file from a schema action.
+type SchemaUploadFile struct {
+	Name string
+	Body []byte
 }
 
-func NewSchemaValidationAction(validate func(string, []byte, *sqlx.Tx) error) actionresponse.ActionPerformerInterface {
-	return &schemaValidationAction{validate}
-}
-func (*schemaValidationAction) Name() string { return "system_json_schema_validate" }
-func (p *schemaValidationAction) DoAction(_ actionresponse.Outcome, input map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
-	err := processSchemaFiles(input, tx, p.validate)
-	messages := []string{}
-	if err != nil {
-		messages = append(messages, err.Error())
-	}
-	return nil, []actionresponse.ActionResponse{NewActionResponse("schema.validation", map[string]interface{}{"valid": err == nil, "errors": messages})}, nil
-}
-func processSchemaFiles(input map[string]interface{}, tx *sqlx.Tx, process func(string, []byte, *sqlx.Tx) error) error {
+// DecodeSchemaUploadFiles reads the file input shared by schema upload and validation.
+func DecodeSchemaUploadFiles(input map[string]interface{}) ([]SchemaUploadFile, error) {
 	files, ok := input["json_schema"].([]interface{})
 	if !ok || len(files) == 0 {
-		return errors.New("schema files required")
+		return nil, errors.New("schema files required")
 	}
+	decoded := make([]SchemaUploadFile, 0, len(files))
 	for _, raw := range files {
 		file, ok := raw.(map[string]interface{})
 		if !ok {
-			return errors.New("invalid schema file")
+			return nil, errors.New("invalid schema file")
 		}
 		name, _ := file["name"].(string)
 		if name == "" {
-			return errors.New("schema filename required")
+			return nil, errors.New("schema filename required")
 		}
 		contents, _ := file["file"].(string)
 		if contents == "" {
@@ -72,11 +70,9 @@ func processSchemaFiles(input map[string]interface{}, tx *sqlx.Tx, process func(
 		}
 		body, err := base64.StdEncoding.DecodeString(contents)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := process(name, body, tx); err != nil {
-			return err
-		}
+		decoded = append(decoded, SchemaUploadFile{Name: name, Body: body})
 	}
-	return nil
+	return decoded, nil
 }
