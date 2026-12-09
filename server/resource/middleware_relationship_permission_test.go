@@ -13,7 +13,7 @@ import (
 	"github.com/daptin/daptin/server/table_info"
 )
 
-func TestObjectMutationPermissionsIgnoreQuery(t *testing.T) {
+func TestObjectMutationPermissionsUseExplicitRelationshipOperation(t *testing.T) {
 	dm, cleanup := testOlric(t, "relationship-query-permissions")
 	defer cleanup()
 	restore := swapOlricCache(dm)
@@ -48,28 +48,38 @@ func TestObjectMutationPermissionsIgnoreQuery(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, method := range []string{http.MethodPatch, http.MethodPut, http.MethodDelete} {
-			for _, target := range []string{
-				"/api/permission_probe/" + rowID.String(),
-				"/api/permission_probe/" + rowID.String() + "?x=/relationships/",
-				"/api/permission_probe/" + rowID.String() + "?/relationships/",
-				"/api/permission_probe/" + rowID.String() + "/relationships/usergroup_id",
-				"nil_url",
+			recordPath := "/api/permission_probe/" + rowID.String()
+			for _, operation := range []struct {
+				name   string
+				path   string
+				target *DbResource
+			}{
+				{name: "record", path: recordPath},
+				{name: "query_value", path: recordPath + "?x=/relationships/"},
+				{name: "query_key", path: recordPath + "?/relationships/"},
+				{name: "relationship_path_only", path: recordPath + "/relationships/usergroup_id"},
+				{name: "no_url"},
+				{name: "relationship_mutation", target: crud},
+				{name: "different_resource", target: &DbResource{}},
 			} {
-				t.Run(grants.name+"/"+method+"/"+target, func(t *testing.T) {
+				t.Run(grants.name+"/"+method+"/"+operation.name, func(t *testing.T) {
 					var requestURL *url.URL
-					if target != "nil_url" {
+					if operation.path != "" {
 						var err error
-						requestURL, err = url.Parse(target)
+						requestURL, err = url.Parse(operation.path)
 						if err != nil {
 							t.Fatal(err)
 						}
 					}
 					req := (&http.Request{Method: method, URL: requestURL}).WithContext(context.WithValue(context.Background(), "user", &auth.SessionUser{UserReferenceId: user}))
+					if operation.target != nil {
+						req = operation.target.relationshipMutationRequest(req)
+					}
 					allowed := grants.bits&auth.UserUpdate != 0
 					if method == http.MethodDelete {
 						allowed = grants.bits&auth.UserDelete != 0
 					}
-					if requestURL != nil && requestURL.Path == "/api/permission_probe/"+rowID.String()+"/relationships/usergroup_id" {
+					if operation.target == crud {
 						allowed = grants.bits&auth.UserPeek != 0
 					}
 					result, err := checker.InterceptBefore(crud, &api2go.Request{PlainRequest: req}, rows, nil)

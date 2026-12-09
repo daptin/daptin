@@ -666,7 +666,8 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 					delete(item, "type")
 					delete(item, "reference_id")
 
-					hasColumns, err := applyLinkAttributes(rel, item, linkageName == rel.GetObjectName(), true)
+					linkage := linkageName == rel.GetObjectName()
+					hasColumns, err := applyLinkAttributes(rel, item, linkage, true)
 					if err != nil {
 						return nil, err
 					}
@@ -678,7 +679,11 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 					}
 
 					join := dbResource.Cruds[rel.GetJoinTableName()]
-					if err := join.saveRelationshipLink(rel, subjectId, objectId, item, hasColumns, req, updateTransaction, join.CreateWithTransaction); err != nil {
+					linkRequest := req
+					if linkage {
+						linkRequest.PlainRequest = join.relationshipMutationRequest(req.PlainRequest)
+					}
+					if err := join.saveRelationshipLink(rel, subjectId, objectId, item, hasColumns, linkRequest, updateTransaction, join.CreateWithTransaction); err != nil {
 						return nil, err
 					}
 
@@ -745,7 +750,8 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 					delete(item, "type")
 					delete(item, "reference_id")
 
-					hasColumns, err := applyLinkAttributes(rel, item, linkageName == rel.GetSubjectName(), false)
+					linkage := linkageName == rel.GetSubjectName()
+					hasColumns, err := applyLinkAttributes(rel, item, linkage, false)
 					if err != nil {
 						return nil, err
 					}
@@ -757,7 +763,11 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 					}
 					objectId := idInt
 					join := dbResource.Cruds[rel.GetJoinTableName()]
-					if err := join.saveRelationshipLink(rel, subjectId, objectId, item, hasColumns, req, updateTransaction, join.CreateWithTransaction); err != nil {
+					linkRequest := req
+					if linkage {
+						linkRequest.PlainRequest = join.relationshipMutationRequest(req.PlainRequest)
+					}
+					if err := join.saveRelationshipLink(rel, subjectId, objectId, item, hasColumns, linkRequest, updateTransaction, join.CreateWithTransaction); err != nil {
 						return nil, err
 					}
 

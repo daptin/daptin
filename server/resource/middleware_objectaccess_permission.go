@@ -148,6 +148,7 @@ func (pc *ObjectAccessPermissionChecker) InterceptBefore(dr *DbResource, req *ap
 		return results, nil
 	}
 
+	relationshipMutation := req.PlainRequest.Method != "GET" && dr.isRelationshipMutation(req.PlainRequest)
 	returnMap := make([]map[string]interface{}, 0)
 
 	notIncludedMapCache := make(map[daptinid.DaptinReferenceId]bool)
@@ -207,7 +208,7 @@ func (pc *ObjectAccessPermissionChecker) InterceptBefore(dr *DbResource, req *ap
 
 			}
 		} else if req.PlainRequest.Method == "PUT" || req.PlainRequest.Method == "PATCH" {
-			if req.PlainRequest.URL != nil && strings.Index(req.PlainRequest.URL.Path, "/relationships/") > -1 {
+			if relationshipMutation {
 				if permission.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, dr.AdministratorGroupId) {
 					returnMap = append(returnMap, result)
 					includedMapCache[referenceId] = true
@@ -226,7 +227,7 @@ func (pc *ObjectAccessPermissionChecker) InterceptBefore(dr *DbResource, req *ap
 
 			}
 		} else if req.PlainRequest.Method == "DELETE" {
-			if req.PlainRequest.URL != nil && strings.Index(req.PlainRequest.URL.Path, "/relationships/") > -1 {
+			if relationshipMutation {
 				if permission.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, dr.AdministratorGroupId) {
 					returnMap = append(returnMap, result)
 					includedMapCache[referenceId] = true

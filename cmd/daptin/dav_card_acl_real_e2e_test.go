@@ -452,6 +452,54 @@ func TestDAVCardCreateAndMetadataTablePermissionsRealE2E(t *testing.T) {
 	runDAVCardCreateAndMetadataTablePermissionsRealE2E(t, "sqlite3", filepath.Join(t.TempDir(), "table-writes.db"))
 }
 
+func TestDAVCollectionNamesRespectTableCreateRealE2E(t *testing.T) {
+	requireRealE2E(t)
+	grant := auth.GroupPeek | auth.GroupRefer
+	schema := davCardACLTestSchema(grant, auth.GroupCRUD) + fmt.Sprintf(`  - TableName: collection
+    DefaultPermission: %d
+    AccessGroups:
+      - Name: users
+        Permission: %d
+`, auth.UserCRUD|auth.UserExecute, grant)
+	options := transportE2EDaptinOptions{
+		databaseType: "sqlite3", connectionString: filepath.Join(t.TempDir(), "collection-permissions.db"), schema: schema,
+	}
+	f := startDaptinE2E(t, options)
+	admin := f.SignupAdmin(t)
+	ftpE2ESetConfig(t, f.Client, f.URL, admin, "caldav.enable", "true")
+	f.Process.stopProcess()
+	f = startDaptinE2E(t, options)
+	owner := accessGroupsE2ESignupSigninUser(t, f.Client, f.URL, admin, "dav-collection-owner")
+	ownerID := accessGroupsE2EFindResourceID(t, f.Client, f.URL, admin, "user_account", "email", "dav-collection-owner@test.local")
+
+	for _, collection := range []struct {
+		table  string
+		method string
+		home   string
+	}{
+		{"address_book", "MKCOL", "/carddav/" + ownerID + "/addressbooks/"},
+		{"collection", "MKCALENDAR", "/caldav/" + ownerID + "/calendars/"},
+	} {
+		t.Run(collection.method, func(t *testing.T) {
+			create := func(name string, want int) {
+				t.Helper()
+				davE2EExpect(t, davE2ERequest(f.Client, collection.method, f.URL+collection.home+name+"/", owner, "", "", nil), want)
+			}
+			create("team", http.StatusForbidden)
+			create("relationships", http.StatusForbidden)
+			accessGroupsE2EAssertListCount(t, f.Client, f.URL, admin, collection.table, 0)
+
+			worldID := accessGroupsE2EFindResourceID(t, f.Client, f.URL, admin, "world", "table_name", collection.table)
+			accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/world/"+worldID, admin,
+				accessGroupsE2ERecordPayload("world", worldID, map[string]interface{}{
+					"permission": int64(auth.UserCRUD | auth.GuestCreate),
+				}), http.StatusOK)
+			create("relationships", http.StatusCreated)
+			accessGroupsE2EFindResourceID(t, f.Client, f.URL, admin, collection.table, "name", "relationships")
+		})
+	}
+}
+
 func TestDAVCardCreateAndMetadataTablePermissionsPostgresRealE2E(t *testing.T) {
 	requireRealE2E(t)
 	dsn := os.Getenv("DAPTIN_TEST_POSTGRES_DSN")

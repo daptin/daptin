@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"context"
 	"database/sql"
 	stdjson "encoding/json"
 	"errors"
@@ -16,6 +17,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
+
+type relationshipMutationKey struct{}
+
+// Scope linkage permissions to the resource being mutated.
+func (dbResource *DbResource) relationshipMutationRequest(req *http.Request) *http.Request {
+	return req.WithContext(context.WithValue(req.Context(), relationshipMutationKey{}, dbResource))
+}
+
+func (dbResource *DbResource) isRelationshipMutation(req *http.Request) bool {
+	target, _ := req.Context().Value(relationshipMutationKey{}).(*DbResource)
+	return target == dbResource
+}
 
 // FindRelationship reads linkage through the parent resource's relation
 // metadata. Both the parent check and related row lookup use the normal
@@ -316,8 +329,10 @@ func (dbResource *DbResource) MutateRelationship(id string, reference jsonapi.Re
 	if many && method != http.MethodDelete {
 		linkageName = reference.Name
 	}
-	if _, err := dbResource.updateWithTransaction(model, req, tx, dbResource.ms.BeforeUpdate, dbResource.ms.AfterUpdate,
-		func(obj interface{}, req api2go.Request, tx *sqlx.Tx) (map[string]interface{}, error) {
+	middlewareRequest := req
+	middlewareRequest.PlainRequest = dbResource.relationshipMutationRequest(req.PlainRequest)
+	if _, err := dbResource.updateWithTransaction(model, middlewareRequest, tx, dbResource.ms.BeforeUpdate, dbResource.ms.AfterUpdate,
+		func(obj interface{}, _ api2go.Request, tx *sqlx.Tx) (map[string]interface{}, error) {
 			return dbResource.updateResource(obj, req, tx, linkageName)
 		}); err != nil {
 		return err

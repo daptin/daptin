@@ -718,7 +718,8 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 						Method: "POST",
 						URL:    ur,
 					}
-					pr = pr.WithContext(req.PlainRequest.Context())
+					join := dbResource.Cruds[rel.GetJoinTableName()]
+					pr = join.relationshipMutationRequest(pr.WithContext(req.PlainRequest.Context()))
 
 					if len(joinReferenceId) > 0 {
 
@@ -727,7 +728,7 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 							modl.SetID(string(joinReferenceId[0][:]))
 							pr.Method = "PATCH"
 
-							_, err = dbResource.Cruds[rel.GetJoinTableName()].UpdateWithTransaction(modl, api2go.Request{
+							_, err = join.UpdateWithTransaction(modl, api2go.Request{
 								PlainRequest: pr,
 							}, createTransaction)
 							if err != nil {
@@ -741,7 +742,7 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 					} else {
 
 						log.Infof("[620] Creating new join table row properties: %v - %v", rel.GetJoinTableName(), modl.GetAttributes())
-						_, err := dbResource.Cruds[rel.GetJoinTableName()].CreateWithTransaction(modl, api2go.Request{
+						_, err := join.CreateWithTransaction(modl, api2go.Request{
 							PlainRequest: pr,
 						}, createTransaction)
 						CheckErr(err, "[624] Failed to update and insert join table row")
@@ -929,7 +930,8 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 						Method: "POST",
 						URL:    ur,
 					}
-					pr = pr.WithContext(req.PlainRequest.Context())
+					join := dbResource.Cruds[rel.GetJoinTableName()]
+					pr = join.relationshipMutationRequest(pr.WithContext(req.PlainRequest.Context()))
 
 					if len(joinRow) > 0 {
 
@@ -937,7 +939,7 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 							log.Infof("[804] Updating existing join table row properties: %v", joinRow[0]["reference_id"])
 							pr.Method = "PATCH"
 
-							_, err = dbResource.Cruds[rel.GetJoinTableName()].UpdateWithTransaction(modl, api2go.Request{
+							_, err = join.UpdateWithTransaction(modl, api2go.Request{
 								PlainRequest: pr,
 							}, createTransaction)
 							if err != nil {
@@ -951,7 +953,7 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 					} else {
 
 						log.Infof("[902] Creating new join table row properties: %v - %v", rel.GetJoinTableName(), modl.GetAttributes())
-						_, err := dbResource.Cruds[rel.GetJoinTableName()].CreateWithTransaction(modl, api2go.Request{
+						_, err := join.CreateWithTransaction(modl, api2go.Request{
 							PlainRequest: pr,
 						}, createTransaction)
 						CheckErr(err, "[895] Failed to update and insert join table row")

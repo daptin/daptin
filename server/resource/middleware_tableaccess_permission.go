@@ -5,7 +5,6 @@ import (
 	"github.com/artpar/api2go/v2"
 	"github.com/jmoiron/sqlx"
 	log "github.com/sirupsen/logrus"
-	"strings"
 
 	//log "github.com/sirupsen/logrus"
 	//"github.com/Masterminds/squirrel"
@@ -104,7 +103,7 @@ func (pc *TableAccessPermissionChecker) InterceptBefore(dr *DbResource, req *api
 			return nil, api2go.NewHTTPError(fmt.Errorf(errorMsgFormat, "table", dr.tableInfo.TableName, req.PlainRequest.Method, sessionUser.UserReferenceId), pc.String(), 403)
 		}
 	} else if req.PlainRequest.Method == "PUT" || req.PlainRequest.Method == "PATCH" {
-		if req.PlainRequest.URL != nil && strings.Index(req.PlainRequest.URL.Path, "/relationships/") > -1 {
+		if dr.isRelationshipMutation(req.PlainRequest) {
 			if !tableOwnership.CanRefer(sessionUser.UserReferenceId, sessionUser.Groups, dr.AdministratorGroupId) ||
 				!tableOwnership.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, dr.AdministratorGroupId) {
 				log.Tracef("TableAccessPermissionChecker.InterceptBefore[%v] Disallowed: [%v]", tableOwnership, sessionUser)
@@ -118,7 +117,7 @@ func (pc *TableAccessPermissionChecker) InterceptBefore(dr *DbResource, req *api
 		}
 
 	} else if req.PlainRequest.Method == "POST" {
-		if req.PlainRequest.URL != nil && strings.Index(req.PlainRequest.URL.Path, "/relationships/") > -1 {
+		if dr.isRelationshipMutation(req.PlainRequest) {
 			if !tableOwnership.CanRefer(sessionUser.UserReferenceId, sessionUser.Groups, dr.AdministratorGroupId) ||
 				!tableOwnership.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, dr.AdministratorGroupId) {
 				log.Tracef("TableAccessPermissionChecker.InterceptBefore[%v] Disallowed: [%v]", tableOwnership, sessionUser)
@@ -131,7 +130,7 @@ func (pc *TableAccessPermissionChecker) InterceptBefore(dr *DbResource, req *api
 			}
 		}
 	} else if req.PlainRequest.Method == "DELETE" {
-		if req.PlainRequest.URL != nil && strings.Index(req.PlainRequest.URL.Path, "/relationships/") > -1 {
+		if dr.isRelationshipMutation(req.PlainRequest) {
 			if !tableOwnership.CanRefer(sessionUser.UserReferenceId, sessionUser.Groups, dr.AdministratorGroupId) ||
 				!tableOwnership.CanPeek(sessionUser.UserReferenceId, sessionUser.Groups, dr.AdministratorGroupId) {
 				log.Tracef("TableAccessPermissionChecker.InterceptBefore[%v] Disallowed: [%v]", tableOwnership, sessionUser)
