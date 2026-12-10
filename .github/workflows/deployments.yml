@@ -1,14 +1,6 @@
 name: deployment-assets
 
 on:
-  pull_request:
-    paths:
-      - Dockerfile
-      - .dockerignore
-      - docker-compose.yml
-      - .env.example
-      - kubernetes/**
-      - .github/workflows/deployments.yml
   push:
     branches:
       - master
