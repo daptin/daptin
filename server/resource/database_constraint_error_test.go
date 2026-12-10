@@ -19,16 +19,22 @@ func TestNormalizeDatabaseConstraintError(t *testing.T) {
 		err     error
 		status  int
 		title   string
+		code    string
+		pointer string
 		private string
 	}{
-		{name: "sqlite unique", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintUnique}, status: http.StatusConflict, title: uniqueConstraintMessage},
-		{name: "sqlite primary key", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintPrimaryKey}, status: http.StatusConflict, title: uniqueConstraintMessage},
-		{name: "sqlite not null", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintNotNull}, status: http.StatusUnprocessableEntity, title: requiredValueMessage},
-		{name: "postgres unique", err: &pq.Error{Code: postgresUniqueViolation, Message: "private postgres detail"}, status: http.StatusConflict, title: uniqueConstraintMessage, private: "private postgres detail"},
-		{name: "postgres not null", err: &pq.Error{Code: postgresNotNullViolation, Message: "private postgres detail"}, status: http.StatusUnprocessableEntity, title: requiredValueMessage, private: "private postgres detail"},
-		{name: "mysql unique", err: &mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "private mysql detail"}, status: http.StatusConflict, title: uniqueConstraintMessage, private: "private mysql detail"},
-		{name: "mysql null", err: &mysql.MySQLError{Number: mysqlColumnCannotBeNull, Message: "private mysql detail"}, status: http.StatusUnprocessableEntity, title: requiredValueMessage, private: "private mysql detail"},
-		{name: "mysql missing default", err: &mysql.MySQLError{Number: mysqlNoDefaultForField, Message: "private mysql detail"}, status: http.StatusUnprocessableEntity, title: requiredValueMessage, private: "private mysql detail"},
+		// A sqlite3.Error built in a test carries no driver message (its err field is
+		// private), so these cases assert the mapping without a pointer. The real
+		// message path is covered by TestQualifiedColumn and by the E2E test in
+		// cmd/daptin/constraint_errors_real_e2e_test.go.
+		{name: "sqlite unique", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintUnique}, status: http.StatusConflict, title: uniqueConstraintMessage, code: uniqueConstraintCode},
+		{name: "sqlite primary key", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintPrimaryKey}, status: http.StatusConflict, title: uniqueConstraintMessage, code: uniqueConstraintCode},
+		{name: "sqlite not null", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintNotNull}, status: http.StatusUnprocessableEntity, title: requiredValueMessage, code: requiredValueCode},
+		{name: "postgres unique", err: &pq.Error{Code: postgresUniqueViolation, Column: "sku", Message: "private postgres detail"}, status: http.StatusConflict, title: uniqueConstraintMessage, code: uniqueConstraintCode, pointer: "/data/attributes/sku", private: "private postgres detail"},
+		{name: "postgres not null", err: &pq.Error{Code: postgresNotNullViolation, Column: "unguarded", Message: "private postgres detail"}, status: http.StatusUnprocessableEntity, title: requiredValueMessage, code: requiredValueCode, pointer: "/data/attributes/unguarded", private: "private postgres detail"},
+		{name: "mysql unique", err: &mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "private mysql detail: Duplicate entry 'SKU1' for key 'constraint_probe.sku'"}, status: http.StatusConflict, title: uniqueConstraintMessage, code: uniqueConstraintCode, pointer: "/data/attributes/sku", private: "private mysql detail"},
+		{name: "mysql null", err: &mysql.MySQLError{Number: mysqlColumnCannotBeNull, Message: "private mysql detail: Column 'unguarded' cannot be null"}, status: http.StatusUnprocessableEntity, title: requiredValueMessage, code: requiredValueCode, pointer: "/data/attributes/unguarded", private: "private mysql detail"},
+		{name: "mysql missing default", err: &mysql.MySQLError{Number: mysqlNoDefaultForField, Message: "private mysql detail: Field 'unguarded' doesn't have a default value"}, status: http.StatusUnprocessableEntity, title: requiredValueMessage, code: requiredValueCode, pointer: "/data/attributes/unguarded", private: "private mysql detail"},
 	}
 
 	for _, test := range tests {
@@ -44,8 +50,22 @@ func TestNormalizeDatabaseConstraintError(t *testing.T) {
 			if len(httpErr.Errors) != 1 || httpErr.Errors[0].Title != test.title {
 				t.Fatalf("public errors = %#v, want title %q", httpErr.Errors, test.title)
 			}
+			public := httpErr.Errors[0]
+			if public.Code != test.code {
+				t.Fatalf("code = %q, want %q", public.Code, test.code)
+			}
+			gotPointer := ""
+			if public.Source != nil {
+				gotPointer = public.Source.Pointer
+			}
+			if gotPointer != test.pointer {
+				t.Fatalf("source pointer = %q, want %q", gotPointer, test.pointer)
+			}
 			if test.private != "" && strings.Contains(mapped.Error(), test.private) {
 				t.Fatalf("mapped error leaked database detail: %v", mapped)
+			}
+			if public.Detail != "" && test.private != "" && strings.Contains(public.Detail, test.private) {
+				t.Fatalf("public detail leaked database detail: %v", public.Detail)
 			}
 		})
 	}
@@ -55,5 +75,48 @@ func TestNormalizeDatabaseConstraintErrorPreservesUnknownError(t *testing.T) {
 	original := errors.New("database unavailable")
 	if got := normalizeDatabaseConstraintError(original); got != original {
 		t.Fatalf("unknown error changed from %v to %v", original, got)
+	}
+}
+
+func TestNormalizeDatabaseConstraintErrorIgnoresOtherSqliteConstraints(t *testing.T) {
+	original := sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintForeignKey}
+	if got := normalizeDatabaseConstraintError(original); got != error(original) {
+		t.Fatalf("foreign key error = %v, want it unchanged", got)
+	}
+}
+
+func TestQualifiedColumn(t *testing.T) {
+	tests := map[string]string{
+		"UNIQUE constraint failed: constraint_probe.sku":          "sku",
+		"NOT NULL constraint failed: constraint_probe.unguarded":  "unguarded",
+		"UNIQUE constraint failed: probe.sku, probe.name":         "sku",
+		"UNIQUE constraint failed: main.constraint_probe.sku":     "sku",
+		"NOT NULL constraint failed: constraint_probe.`odd name`": "odd name",
+		"FOREIGN KEY constraint failed":                           "",
+		"database is locked":                                      "",
+	}
+	for message, want := range tests {
+		if got := qualifiedColumn(message); got != want {
+			t.Fatalf("qualifiedColumn(%q) = %q, want %q", message, got, want)
+		}
+	}
+}
+
+func TestQuotedColumn(t *testing.T) {
+	tests := []struct {
+		message string
+		marker  string
+		want    string
+	}{
+		{"Duplicate entry 'SKU1' for key 'constraint_probe.sku'", "for key ", "sku"},
+		{"Duplicate entry 'SKU1' for key 'sku'", "for key ", "sku"},
+		{"Column 'unguarded' cannot be null", "Column ", "unguarded"},
+		{"Field 'unguarded' doesn't have a default value", "Field ", "unguarded"},
+		{"no quotes here", "for key ", ""},
+	}
+	for _, test := range tests {
+		if got := quotedColumn(test.message, test.marker); got != test.want {
+			t.Fatalf("quotedColumn(%q, %q) = %q, want %q", test.message, test.marker, got, test.want)
+		}
 	}
 }

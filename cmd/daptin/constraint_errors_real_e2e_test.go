@@ -76,6 +76,7 @@ func TestConstraintErrorsRealE2E(t *testing.T) {
 	databaseRequired := accessGroupsE2ERequestJSON(t, client, http.MethodPost, resourceURL, adminToken,
 		constraintE2EPayload("First", "SKU1", ""), http.StatusUnprocessableEntity)
 	assertConstraintE2EError(t, databaseRequired, requiredValueMessageForE2E, "NOT NULL constraint failed")
+	assertConstraintE2EReference(t, databaseRequired, requiredValueCodeForE2E, "/data/attributes/unguarded")
 
 	conformationE2EPostResource(t, client, resourceURL, adminToken,
 		constraintE2EPayload("First", "SKU1", "value"), process)
@@ -83,6 +84,7 @@ func TestConstraintErrorsRealE2E(t *testing.T) {
 	duplicate := accessGroupsE2ERequestJSON(t, client, http.MethodPost, resourceURL, adminToken,
 		constraintE2EPayload("Duplicate", "SKU1", "value"), http.StatusConflict)
 	assertConstraintE2EError(t, duplicate, uniqueConstraintMessageForE2E, "UNIQUE constraint failed")
+	assertConstraintE2EReference(t, duplicate, uniqueConstraintCodeForE2E, "/data/attributes/sku")
 
 	second := conformationE2EPostResource(t, client, resourceURL, adminToken,
 		constraintE2EPayload("Second", "SKU2", "value"), process)
@@ -102,6 +104,8 @@ func TestConstraintErrorsRealE2E(t *testing.T) {
 const (
 	uniqueConstraintMessageForE2E = "unique constraint violated"
 	requiredValueMessageForE2E    = "required value missing"
+	uniqueConstraintCodeForE2E    = "unique_constraint"
+	requiredValueCodeForE2E       = "required_value"
 )
 
 func constraintE2EPayload(name string, sku string, unguarded string) map[string]interface{} {
@@ -134,6 +138,34 @@ func assertConstraintE2EError(t *testing.T, response interface{}, wantTitle stri
 		t.Fatalf("error title = %q, want it to contain %q", title, wantTitle)
 	}
 	assertConstraintE2ENotLeaked(t, response, forbidden)
+}
+
+// assertConstraintE2EReference checks the machine code and the column pointer a
+// client can branch on, so it does not have to read the database message.
+func assertConstraintE2EReference(t *testing.T, response interface{}, wantCode string, wantPointer string) {
+	t.Helper()
+	document, ok := response.(map[string]interface{})
+	if !ok {
+		t.Fatalf("error response is not an object: %#v", response)
+	}
+	errorsList, ok := document["errors"].([]interface{})
+	if !ok || len(errorsList) == 0 {
+		t.Fatalf("error response has no JSON:API errors: %#v", response)
+	}
+	first, ok := errorsList[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("first JSON:API error is invalid: %#v", response)
+	}
+	if code, _ := first["code"].(string); code != wantCode {
+		t.Fatalf("error code = %q, want %q", code, wantCode)
+	}
+	source, ok := first["source"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("error source is missing: %#v", first)
+	}
+	if pointer, _ := source["pointer"].(string); pointer != wantPointer {
+		t.Fatalf("error source pointer = %q, want %q", pointer, wantPointer)
+	}
 }
 
 func assertConstraintE2EPublicMessage(t *testing.T, response interface{}, want string, forbidden string) {
