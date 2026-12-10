@@ -119,7 +119,9 @@ func constraintE2EPayload(name string, sku string, unguarded string) map[string]
 	return accessGroupsE2ERecordPayload("constraint_probe", "", attributes)
 }
 
-func assertConstraintE2EError(t *testing.T, response interface{}, wantTitle string, forbidden string) {
+// constraintE2EFirstError returns the first JSON:API error of a response, so the
+// helpers below share one decode path.
+func constraintE2EFirstError(t *testing.T, response interface{}) map[string]interface{} {
 	t.Helper()
 	document, ok := response.(map[string]interface{})
 	if !ok {
@@ -133,6 +135,12 @@ func assertConstraintE2EError(t *testing.T, response interface{}, wantTitle stri
 	if !ok {
 		t.Fatalf("first JSON:API error is invalid: %#v", response)
 	}
+	return first
+}
+
+func assertConstraintE2EError(t *testing.T, response interface{}, wantTitle string, forbidden string) {
+	t.Helper()
+	first := constraintE2EFirstError(t, response)
 	title, _ := first["title"].(string)
 	if !strings.Contains(title, wantTitle) {
 		t.Fatalf("error title = %q, want it to contain %q", title, wantTitle)
@@ -144,18 +152,7 @@ func assertConstraintE2EError(t *testing.T, response interface{}, wantTitle stri
 // client can branch on, so it does not have to read the database message.
 func assertConstraintE2EReference(t *testing.T, response interface{}, wantCode string, wantPointer string) {
 	t.Helper()
-	document, ok := response.(map[string]interface{})
-	if !ok {
-		t.Fatalf("error response is not an object: %#v", response)
-	}
-	errorsList, ok := document["errors"].([]interface{})
-	if !ok || len(errorsList) == 0 {
-		t.Fatalf("error response has no JSON:API errors: %#v", response)
-	}
-	first, ok := errorsList[0].(map[string]interface{})
-	if !ok {
-		t.Fatalf("first JSON:API error is invalid: %#v", response)
-	}
+	first := constraintE2EFirstError(t, response)
 	if code, _ := first["code"].(string); code != wantCode {
 		t.Fatalf("error code = %q, want %q", code, wantCode)
 	}
