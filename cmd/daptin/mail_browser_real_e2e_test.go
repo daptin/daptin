@@ -425,19 +425,19 @@ func TestMailBrowserReadRevocationRealE2E(t *testing.T) {
 		call("message", "delete", alice, message, http.StatusConflict)
 	})
 
-	// Two readable messages that share an internal date still get one stable
-	// latest pick, and an empty readable mailbox reports no latest metadata.
+	// A shared internal date and duplicate UID still yield one latest message.
+	// An empty readable mailbox reports no latest metadata.
 	tieBoxRef := seed("mail_box", map[string]interface{}{"name": "Tie", "subscribed": true, "uidvalidity": 3, "nextuid": 44, "attributes": "", "flags": "", "permanent_flags": "\\Seen", "mail_account_id": accountRef})
-	tieSeed := func(uid int, messageID string) string {
+	tieSeed := func(messageID string) string {
 		return seed("mail", map[string]interface{}{
 			"mail_box_id": tieBoxRef, "mail": base64.StdEncoding.EncodeToString([]byte(raw)), "message_id": messageID, "mail_id": messageID,
 			"from_address": "sender@example.test", "internal_date": internalDate, "to_address": "mail-alice@browser.test", "reply_to_address": "sender@example.test", "sender_address": "sender@example.test",
 			"subject": "Tie fixture " + messageID, "body": "Private body", "spam_score": 0, "hash": messageID, "content_type": "multipart/mixed", "recipient": "mail-alice@browser.test", "has_attachment": true,
-			"ip_addr": "127.0.0.1", "return_path": "sender@example.test", "is_tls": false, "seen": false, "recent": true, "deleted": false, "uid": uid, "spam": false, "size": len(raw), "flags": "",
+			"ip_addr": "127.0.0.1", "return_path": "sender@example.test", "is_tls": false, "seen": false, "recent": true, "deleted": false, "uid": 42, "spam": false, "size": len(raw), "flags": "",
 		})
 	}
-	tieSeed(42, "<tie1@test>")
-	secondRef := tieSeed(43, "<tie2@test>")
+	tieSeed("<tie1@test>")
+	secondRef := tieSeed("<tie2@test>")
 	archiveRef := seed("mail_box", map[string]interface{}{"name": "Archive", "subscribed": true, "uidvalidity": 2, "nextuid": 1, "attributes": "", "flags": "", "permanent_flags": "\\Seen", "mail_account_id": accountRef})
 	statusResponse := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, mailboxStatusURL, alice, statusPayload, http.StatusOK)
 	statusRows := statusResponse.([]interface{})[0].(map[string]interface{})["Attributes"].(map[string]interface{})["data"].([]interface{})

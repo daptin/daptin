@@ -170,12 +170,6 @@ func (d *mailboxStatusActionPerformer) listMailboxes(queries []resource.Query, p
 	return total, boxes, nil
 }
 
-// latestMailSort names only public columns: the mail list rejects private ones
-// such as id with a 400. internal_date alone is not unique, so created_at and
-// then uid break the tie within one mailbox and keep the pick stable across
-// calls that share an internal date.
-var latestMailSort = []string{"-internal_date", "-created_at", "-uid"}
-
 func (d *mailboxStatusActionPerformer) latestMailMetadata(mailBoxReferenceID daptinid.DaptinReferenceId,
 	sessionUser *auth.SessionUser, tx *sqlx.Tx) (map[string]interface{}, error) {
 	encoded, err := json.Marshal([]resource.Query{
@@ -192,8 +186,9 @@ func (d *mailboxStatusActionPerformer) latestMailMetadata(mailBoxReferenceID dap
 		QueryParams: map[string][]string{
 			"query":      {string(encoded)},
 			"page[size]": {"1"},
-			"sort":       latestMailSort,
-			"fields":     {"reference_id,subject,from_address,internal_date,message_id,seen,recent,uid"},
+			// Use the unique public reference when the dates and UID all tie.
+			"sort":   {"-internal_date", "-created_at", "-uid", "-reference_id"},
+			"fields": {"reference_id,subject,from_address,internal_date,message_id,seen,recent,uid"},
 		},
 	}
 	_, responder, err := d.cruds["mail"].PaginatedFindAllWithTransaction(request, tx)
