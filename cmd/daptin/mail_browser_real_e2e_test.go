@@ -32,9 +32,10 @@ func TestMailBrowserReadRevocationRealE2E(t *testing.T) {
 	accountRef := seed("mail_account", map[string]interface{}{"username": "mail-alice@browser.test", "password": "fixture-password", "password_md5": "fixture-password", "mail_server_id": serverRef})
 	boxRef := seed("mail_box", map[string]interface{}{"name": "INBOX", "subscribed": true, "uidvalidity": 1, "nextuid": 43, "attributes": "", "flags": "", "permanent_flags": "\\Seen", "mail_account_id": accountRef})
 	raw := "From: sender@example.test\r\nContent-Type: multipart/mixed; boundary=p\r\n\r\n--p\r\nContent-Type: text/plain\r\n\r\nPrivate body\r\n--p\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=proof.txt\r\nContent-Transfer-Encoding: base64\r\n\r\ncHJvb2Y=\r\n--p--\r\n"
+	internalDate := time.Now().UTC().Format(time.RFC3339)
 	messageRef := seed("mail", map[string]interface{}{
 		"mail_box_id": boxRef, "mail": base64.StdEncoding.EncodeToString([]byte(raw)), "message_id": "<browser@test>", "mail_id": "browser",
-		"from_address": "sender@example.test", "internal_date": time.Now().UTC().Format(time.RFC3339), "to_address": "mail-alice@browser.test", "reply_to_address": "sender@example.test", "sender_address": "sender@example.test",
+		"from_address": "sender@example.test", "internal_date": internalDate, "to_address": "mail-alice@browser.test", "reply_to_address": "sender@example.test", "sender_address": "sender@example.test",
 		"subject": "Private fixture", "body": "Private body", "spam_score": 0, "hash": "browser", "content_type": "multipart/mixed", "recipient": "mail-alice@browser.test", "has_attachment": true,
 		"ip_addr": "127.0.0.1", "return_path": "sender@example.test", "is_tls": false, "seen": false, "recent": true, "deleted": false, "uid": 42, "spam": false, "size": len(raw), "flags": "",
 	})
@@ -423,5 +424,53 @@ func TestMailBrowserReadRevocationRealE2E(t *testing.T) {
 		precondition()
 		call("message", "delete", alice, message, http.StatusConflict)
 	})
+
+	// Two readable messages that share an internal date still get one stable
+	// latest pick, and an empty readable mailbox reports no latest metadata.
+	tieBoxRef := seed("mail_box", map[string]interface{}{"name": "Tie", "subscribed": true, "uidvalidity": 3, "nextuid": 44, "attributes": "", "flags": "", "permanent_flags": "\\Seen", "mail_account_id": accountRef})
+	tieSeed := func(uid int, messageID string) string {
+		return seed("mail", map[string]interface{}{
+			"mail_box_id": tieBoxRef, "mail": base64.StdEncoding.EncodeToString([]byte(raw)), "message_id": messageID, "mail_id": messageID,
+			"from_address": "sender@example.test", "internal_date": internalDate, "to_address": "mail-alice@browser.test", "reply_to_address": "sender@example.test", "sender_address": "sender@example.test",
+			"subject": "Tie fixture " + messageID, "body": "Private body", "spam_score": 0, "hash": messageID, "content_type": "multipart/mixed", "recipient": "mail-alice@browser.test", "has_attachment": true,
+			"ip_addr": "127.0.0.1", "return_path": "sender@example.test", "is_tls": false, "seen": false, "recent": true, "deleted": false, "uid": uid, "spam": false, "size": len(raw), "flags": "",
+		})
+	}
+	tieSeed(42, "<tie1@test>")
+	secondRef := tieSeed(43, "<tie2@test>")
+	archiveRef := seed("mail_box", map[string]interface{}{"name": "Archive", "subscribed": true, "uidvalidity": 2, "nextuid": 1, "attributes": "", "flags": "", "permanent_flags": "\\Seen", "mail_account_id": accountRef})
+	statusResponse := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, mailboxStatusURL, alice, statusPayload, http.StatusOK)
+	statusRows := statusResponse.([]interface{})[0].(map[string]interface{})["Attributes"].(map[string]interface{})["data"].([]interface{})
+	rowsByBox := make(map[string]map[string]interface{}, len(statusRows))
+	for _, value := range statusRows {
+		row := value.(map[string]interface{})
+		if box, ok := row["mail_box_id"].(string); ok {
+			rowsByBox[box] = row
+		}
+	}
+	tieStatus, ok := rowsByBox[tieBoxRef]
+	if !ok {
+		t.Fatalf("mailbox status lost the readable tie mailbox: %#v", statusRows)
+	}
+	if tieStatus["messages"] != float64(2) {
+		t.Fatalf("mailbox status counted %#v messages, want 2", tieStatus["messages"])
+	}
+	latest, ok := tieStatus["latest_message"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("mailbox status omitted the latest message: %#v", tieStatus)
+	}
+	if latest["reference_id"] != secondRef {
+		t.Fatalf("latest message = %#v, want the message created last (%s)", latest["reference_id"], secondRef)
+	}
+	archiveStatus, ok := rowsByBox[archiveRef]
+	if !ok {
+		t.Fatalf("mailbox status omitted the empty readable mailbox: %#v", statusRows)
+	}
+	if archiveStatus["messages"] != float64(0) || archiveStatus["unseen"] != float64(0) {
+		t.Fatalf("empty mailbox reported counts: %#v", archiveStatus)
+	}
+	if _, present := archiveStatus["latest_message"]; present {
+		t.Fatalf("empty mailbox reported latest-message metadata: %#v", archiveStatus)
+	}
 
 }
