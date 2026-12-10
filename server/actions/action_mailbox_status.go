@@ -186,8 +186,9 @@ func (d *mailboxStatusActionPerformer) latestMailMetadata(mailBoxReferenceID dap
 		QueryParams: map[string][]string{
 			"query":      {string(encoded)},
 			"page[size]": {"1"},
-			"sort":       {"-internal_date", "-id"},
-			"fields":     {"reference_id,subject,from_address,internal_date,message_id,seen,recent,uid"},
+			// Use the unique public reference when the dates and UID all tie.
+			"sort":   {"-internal_date", "-created_at", "-uid", "-reference_id"},
+			"fields": {"reference_id,subject,from_address,internal_date,message_id,seen,recent,uid"},
 		},
 	}
 	_, responder, err := d.cruds["mail"].PaginatedFindAllWithTransaction(request, tx)
