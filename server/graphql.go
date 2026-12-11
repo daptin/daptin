@@ -1015,7 +1015,9 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 
 					response, err := resources[action.OnType].HandleActionRequest(actionRequest, req, transaction)
 					if err != nil {
-						return response, err
+						// A constraint the write broke carries a code and a field;
+						// keep them in the GraphQL error (hive/daptin#353 review).
+						return response, withConstraintExtensions(err)
 					}
 					if err := transaction.Commit(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 						return nil, fmt.Errorf("commit action transaction: %w", err)

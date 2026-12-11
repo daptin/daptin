@@ -63,7 +63,7 @@ Actions:
 `
 
 func TestConstraintErrorsRealE2E(t *testing.T) {
-	fixture := startDaptinE2E(t, transportE2EDaptinOptions{schema: constraintErrorsRealE2ESchema})
+	fixture := startDaptinE2E(t, transportE2EDaptinOptions{schema: "EnableGraphQL: true\n" + constraintErrorsRealE2ESchema})
 	baseURL, client, process := fixture.URL, fixture.Client, fixture.Process
 	waitForConstraintE2EResource(t, baseURL, process)
 	adminToken := fixture.SignupAdmin(t)
@@ -100,6 +100,42 @@ func TestConstraintErrorsRealE2E(t *testing.T) {
 			"name": "Action duplicate", "sku": "SKU1", "unguarded": "value",
 		}}, http.StatusConflict)
 	assertConstraintE2EPublicMessage(t, actionDuplicate, uniqueConstraintMessageForE2E, "UNIQUE constraint failed")
+
+	// The same action through GraphQL keeps the code and the field in
+	// errors[0].extensions; before, the resolver returned the bare error and
+	// the extensions were absent (daptin#353 review).
+	graphAction := transportE2EPostJSON(t, client, baseURL+"/graphql", adminToken, map[string]interface{}{
+		"query": `mutation { executeCreateConstraintProbeOnConstraintProbe(name: "Graph duplicate", sku: "SKU1", unguarded: "value") { ResponseType } }`,
+	})
+	assertConstraintE2EGraphQLExtensions(t, graphAction, uniqueConstraintCodeForE2E, "sku")
+}
+
+// assertConstraintE2EGraphQLExtensions reads errors[0].extensions from a
+// GraphQL response and checks the constraint code and field it carries.
+func assertConstraintE2EGraphQLExtensions(t *testing.T, response interface{}, code string, field string) {
+	t.Helper()
+	body, ok := response.(map[string]interface{})
+	if !ok {
+		t.Fatalf("GraphQL response is %T, want an object: %#v", response, response)
+	}
+	errorsList, ok := body["errors"].([]interface{})
+	if !ok || len(errorsList) == 0 {
+		t.Fatalf("GraphQL response has no errors: %#v", body)
+	}
+	first, ok := errorsList[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("GraphQL error is %T, want an object", errorsList[0])
+	}
+	extensions, ok := first["extensions"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("GraphQL error has no extensions: %#v", first)
+	}
+	if got, _ := extensions["code"].(string); got != code {
+		t.Fatalf("extensions.code = %q, want %q", got, code)
+	}
+	if got, _ := extensions["field"].(string); got != field {
+		t.Fatalf("extensions.field = %q, want %q", got, field)
+	}
 }
 
 const (
