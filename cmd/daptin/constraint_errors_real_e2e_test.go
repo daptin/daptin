@@ -76,7 +76,8 @@ func TestConstraintErrorsRealE2E(t *testing.T) {
 	databaseRequired := accessGroupsE2ERequestJSON(t, client, http.MethodPost, resourceURL, adminToken,
 		constraintE2EPayload("First", "SKU1", ""), http.StatusUnprocessableEntity)
 	assertConstraintE2EError(t, databaseRequired, requiredValueMessageForE2E, "NOT NULL constraint failed")
-	assertConstraintE2EReference(t, databaseRequired, requiredValueCodeForE2E, "/data/attributes/unguarded")
+	assertConstraintE2EReference(t, databaseRequired, requiredValueCodeForE2E, "/data/attributes")
+	assertConstraintE2EField(t, databaseRequired, "unguarded")
 
 	conformationE2EPostResource(t, client, resourceURL, adminToken,
 		constraintE2EPayload("First", "SKU1", "value"), process)
@@ -162,6 +163,20 @@ func assertConstraintE2EReference(t *testing.T, response interface{}, wantCode s
 	}
 	if pointer, _ := source["pointer"].(string); pointer != wantPointer {
 		t.Fatalf("error source pointer = %q, want %q", pointer, wantPointer)
+	}
+}
+
+// assertConstraintE2EField checks the field name the required-value error
+// carries in its metadata; the pointer names the attributes object instead.
+func assertConstraintE2EField(t *testing.T, response interface{}, want string) {
+	t.Helper()
+	first := constraintE2EFirstError(t, response)
+	meta, ok := first["meta"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("error meta is missing: %#v", first)
+	}
+	if field, _ := meta["field"].(string); field != want {
+		t.Fatalf("error meta field = %q, want %q", field, want)
 	}
 }
 

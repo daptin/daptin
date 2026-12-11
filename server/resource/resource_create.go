@@ -58,7 +58,7 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 	initialPermission int64, canRefer func(string, daptinid.DaptinReferenceId) bool) (result map[string]interface{}, err error) {
 	defer func() {
 		if err != nil {
-			err = normalizeDatabaseConstraintError(err)
+			err = normalizeDatabaseConstraintError(err, columnNames(dbResource.model.GetColumns()))
 		}
 	}()
 

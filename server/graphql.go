@@ -220,7 +220,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 			if responder != nil && responder.Result() != nil {
 				return responder.Result().(api2go.Api2GoModel).GetAttributes(), err
 			}
-			return nil, err
+			return nil, withConstraintExtensions(err)
 		},
 		TypeResolve: func(p graphql.ResolveTypeParams) *graphql.Object {
 			log.Printf("Type resolve query: %v", p)
@@ -249,7 +249,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					}
 					payload, err := stdjson.Marshal(response.Attributes)
 					if err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 					return stdjson.RawMessage(payload), nil
 				},
@@ -657,7 +657,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					transaction, err := resources[table.TableName].Connection().Beginx()
 					if err != nil {
 						resource.CheckErr(err, "Failed to begin transaction [548]")
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 
 					defer transaction.Commit()
@@ -777,7 +777,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 				Resolve: func(params graphql.ResolveParams) (interface{}, error) {
 					attributes := graphqlMutationAttributes(table, params.Args, false)
 					if err := validateGraphQLRelationshipAttributes(table, attributes); err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 					obj := api2go.NewApi2GoModelWithData(table.TableName, table.Columns, int64(table.DefaultPermission), table.Relations, attributes)
 
@@ -795,14 +795,14 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					}
 					transaction, err := resources[table.TableName].BeginResourceMutation(&req)
 					if err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 					defer transaction.Rollback()
 
 					created, err := resources[table.TableName].CreateWithTransaction(obj, req, transaction)
 
 					if err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 					err = transaction.Commit()
 
@@ -860,7 +860,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 
 					transaction, err := resources[table.TableName].BeginResourceMutation(&req)
 					if err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 					defer func() {
 						err = transaction.Rollback()
@@ -873,7 +873,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 						referenceId, nil, transaction)
 					log.Tracef("Completed mutationFields GetSingleRowByReferenceIdWithTransaction")
 					if err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 
 					log.Printf("Get row permission before update: %v", existingObj)
@@ -887,7 +887,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 
 					args := graphqlMutationAttributes(table, params.Args, true)
 					if err := validateGraphQLRelationshipAttributes(table, args); err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 					deleteKeys := make([]string, 0)
 					for k := range args {
@@ -907,7 +907,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 
 					if err != nil {
 						log.Printf("Failed to update resource: %v", err)
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 					err = transaction.Commit()
 
@@ -940,7 +940,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 
 					transaction, err := resources[table.TableName].BeginResourceMutation(&req)
 					if err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 					defer transaction.Rollback()
 
@@ -951,11 +951,11 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					deleted, err := resources[table.TableName].DeleteWithTransaction(daptinid.DaptinReferenceId(parsedReferenceID), req, transaction)
 
 					if err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 					err = transaction.Commit()
 					if err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 
 					if deleted == nil || deleted.Result() == nil {
@@ -1009,7 +1009,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 
 					transaction, err := resources[action.OnType].BeginResourceMutation(&req)
 					if err != nil {
-						return nil, err
+						return nil, withConstraintExtensions(err)
 					}
 					defer transaction.Rollback()
 
@@ -1287,4 +1287,27 @@ func actionGraphQLInput(args map[string]interface{}, inputArgs []graphqlActionAr
 		}
 	}
 	return input
+}
+
+// constraintResponseError carries a constraint error's machine code and field
+// into a GraphQL response, where graphql-go reads Extensions().
+type constraintResponseError struct {
+	err        error
+	extensions map[string]interface{}
+}
+
+func (e constraintResponseError) Error() string { return e.err.Error() }
+
+func (e constraintResponseError) Extensions() map[string]interface{} { return e.extensions }
+
+func withConstraintExtensions(err error) error {
+	code, field, ok := resource.ConstraintField(err)
+	if !ok {
+		return err
+	}
+	extensions := map[string]interface{}{"code": code}
+	if field != "" {
+		extensions["field"] = field
+	}
+	return constraintResponseError{err: err, extensions: extensions}
 }

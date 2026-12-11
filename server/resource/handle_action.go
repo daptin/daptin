@@ -219,17 +219,26 @@ func CreatePostActionHandler(initConfig *CmsConfig,
 				if len(httpErr.Errors) > 0 && httpErr.Errors[0].Title != "" {
 					message = httpErr.Errors[0].Title
 				}
+				// A constraint error keeps its machine code and field in the
+				// action response, as it does in the JSON:API error object.
+				constraintAttributes := map[string]interface{}{
+					"message": message,
+					"title":   "failed",
+					"type":    "error",
+				}
+				if code, field, ok := ConstraintField(err); ok {
+					constraintAttributes["code"] = code
+					if field != "" {
+						constraintAttributes["field"] = field
+					}
+				}
 				if len(responses) > 0 {
 					ginContext.AbortWithStatusJSON(httpErr.Status(), responses)
 				} else {
 					ginContext.AbortWithStatusJSON(httpErr.Status(), []actionresponse.ActionResponse{
 						{
 							ResponseType: "client.notify",
-							Attributes: map[string]interface{}{
-								"message": message,
-								"title":   "failed",
-								"type":    "error",
-							},
+							Attributes:   constraintAttributes,
 						},
 					})
 
