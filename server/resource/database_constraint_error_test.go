@@ -13,6 +13,19 @@ import (
 	"github.com/mattn/go-sqlite3"
 )
 
+// probeColumns is the schema the unit tests write against. `sku` and `region`
+// carry a single-column unique index, as they do in the E2E fixture.
+func probeColumns(names ...string) []api2go.ColumnInfo {
+	columns := make([]api2go.ColumnInfo, 0, len(names))
+	for _, name := range names {
+		columns = append(columns, api2go.ColumnInfo{
+			Name:     name,
+			IsUnique: name == "sku" || name == "region",
+		})
+	}
+	return columns
+}
+
 func TestNormalizeDatabaseConstraintError(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -40,7 +53,7 @@ func TestNormalizeDatabaseConstraintError(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			mapped := normalizeDatabaseConstraintError(fmt.Errorf("execute write: %w", test.err), []string{"sku", "unguarded", "name"})
+			mapped := normalizeDatabaseConstraintError(fmt.Errorf("execute write: %w", test.err), probeColumns("sku", "unguarded", "name"), map[string]interface{}{"sku": "SKU1", "name": "First", "unguarded": "value"})
 			var httpErr api2go.HTTPError
 			if !errors.As(mapped, &httpErr) {
 				t.Fatalf("mapped error = %T %v, want api2go.HTTPError", mapped, mapped)
@@ -111,7 +124,7 @@ func TestQualifiedColumns(t *testing.T) {
 
 func TestRequiredValueNamesTheFieldInMeta(t *testing.T) {
 	// The client may not have sent the member, so the pointer stays on the object.
-	mapped := normalizeDatabaseConstraintError(&pq.Error{Code: postgresNotNullViolation, Column: "unguarded"}, []string{"sku", "unguarded"})
+	mapped := normalizeDatabaseConstraintError(&pq.Error{Code: postgresNotNullViolation, Column: "unguarded"}, probeColumns("sku", "unguarded"))
 	code, field, ok := ConstraintField(mapped)
 	if !ok || code != requiredValueCode || field != "unguarded" {
 		t.Fatalf("ConstraintField = %q, %q, %v; want %q, %q, true", code, field, ok, requiredValueCode, "unguarded")
@@ -122,7 +135,7 @@ func TestCompositeConstraintHasNoPointer(t *testing.T) {
 	// Probe.region was not in the PATCH; a pointer to it would name the wrong field.
 	mapped := normalizeDatabaseConstraintError(
 		fmt.Errorf("execute write: %w", sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintUnique}),
-		[]string{"region", "sku"})
+		probeColumns("region", "sku"))
 	var httpErr api2go.HTTPError
 	if !errors.As(mapped, &httpErr) {
 		t.Fatalf("mapped error = %T, want api2go.HTTPError", mapped)
@@ -148,5 +161,57 @@ func TestQuotedColumn(t *testing.T) {
 		if got := quotedColumn(test.message, test.marker); got != test.want {
 			t.Fatalf("quotedColumn(%q, %q) = %q, want %q", test.message, test.marker, got, test.want)
 		}
+	}
+}
+
+func TestRequiredValuePointerNeedsAttributes(t *testing.T) {
+	// A request without `attributes` has no /data/attributes member, so a pointer
+	// to it does not resolve. /data is always in the document.
+	noDocument := normalizeDatabaseConstraintError(&pq.Error{Code: postgresNotNullViolation, Column: "unguarded"}, probeColumns("sku", "unguarded"))
+	var httpErr api2go.HTTPError
+	if !errors.As(noDocument, &httpErr) {
+		t.Fatalf("mapped error = %T, want api2go.HTTPError", noDocument)
+	}
+	if httpErr.Errors[0].Source == nil || httpErr.Errors[0].Source.Pointer != "/data" {
+		t.Fatalf("pointer without a document = %#v, want /data", httpErr.Errors[0].Source)
+	}
+
+	withDocument := normalizeDatabaseConstraintError(&pq.Error{Code: postgresNotNullViolation, Column: "unguarded"}, probeColumns("sku", "unguarded"), map[string]interface{}{"name": "First"})
+	if !errors.As(withDocument, &httpErr) {
+		t.Fatalf("mapped error = %T, want api2go.HTTPError", withDocument)
+	}
+	if httpErr.Errors[0].Source == nil || httpErr.Errors[0].Source.Pointer != "/data/attributes" {
+		t.Fatalf("pointer with a document = %#v, want /data/attributes", httpErr.Errors[0].Source)
+	}
+}
+
+func TestMysqlKeyNamedAfterPlainColumnHasNoPointer(t *testing.T) {
+	// MySQL names the index, not the column. `nickname` is a column of the table
+	// but carries no index, so a key called `nickname` need not cover it.
+	mapped := normalizeDatabaseConstraintError(
+		&mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "Duplicate entry 'x' for key 'constraint_probe.nickname'"},
+		probeColumns("sku", "nickname"))
+	var httpErr api2go.HTTPError
+	if !errors.As(mapped, &httpErr) {
+		t.Fatalf("mapped error = %T, want api2go.HTTPError", mapped)
+	}
+	if httpErr.Errors[0].Source != nil {
+		t.Fatalf("pointer = %q, want none for a key that is only a column name", httpErr.Errors[0].Source.Pointer)
+	}
+	if _, field, _ := ConstraintField(mapped); field != "" {
+		t.Fatalf("field = %q, want none", field)
+	}
+}
+
+func TestMysqlKeyNamedAfterIndexedColumnKeepsPointer(t *testing.T) {
+	mapped := normalizeDatabaseConstraintError(
+		&mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "Duplicate entry 'x' for key 'constraint_probe.sku'"},
+		probeColumns("sku", "nickname"))
+	var httpErr api2go.HTTPError
+	if !errors.As(mapped, &httpErr) {
+		t.Fatalf("mapped error = %T, want api2go.HTTPError", mapped)
+	}
+	if httpErr.Errors[0].Source == nil || httpErr.Errors[0].Source.Pointer != "/data/attributes/sku" {
+		t.Fatalf("pointer = %#v, want /data/attributes/sku", httpErr.Errors[0].Source)
 	}
 }

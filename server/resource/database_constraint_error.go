@@ -27,6 +27,15 @@ const (
 
 // columnNames is the schema the request was written against. It lets the MySQL
 // duplicate-key path tell a real column from a generated index name.
+// submittedAttributes is the document the client sent, used to decide whether a
+// JSON:API pointer resolves. A caller with no model has no document.
+func submittedAttributes(obj interface{}) map[string]interface{} {
+	if model, ok := obj.(api2go.Api2GoModel); ok {
+		return model.GetAllAsAttributes()
+	}
+	return nil
+}
+
 func columnNames(columns []api2go.ColumnInfo) []string {
 	names := make([]string, 0, len(columns))
 	for _, column := range columns {
@@ -41,18 +50,23 @@ func columnNames(columns []api2go.ColumnInfo) []string {
 // wrapped server-side error while exposing a stable client-facing contract:
 // status, a machine code and, when it resolves to one field of the request, the
 // column that the constraint rejected.
-func normalizeDatabaseConstraintError(err error, columns []string) error {
+func normalizeDatabaseConstraintError(err error, columns []api2go.ColumnInfo, present ...map[string]interface{}) error {
 	if err == nil {
 		return nil
+	}
+	names := columnNames(columns)
+	submitted := map[string]interface{}(nil)
+	if len(present) > 0 {
+		submitted = present[0]
 	}
 
 	var sqliteErr sqlite3.Error
 	if errors.As(err, &sqliteErr) {
 		switch sqliteErr.ExtendedCode {
 		case sqlite3.ErrConstraintUnique, sqlite3.ErrConstraintPrimaryKey:
-			return newDatabaseConstraintHTTPError(err, uniqueConstraintMessage, uniqueConstraintCode, http.StatusConflict, sqliteColumn(sqliteErr, columns))
+			return newDatabaseConstraintHTTPError(err, uniqueConstraintMessage, uniqueConstraintCode, http.StatusConflict, sqliteColumn(sqliteErr, names), submitted)
 		case sqlite3.ErrConstraintNotNull:
-			return newDatabaseConstraintHTTPError(err, requiredValueMessage, requiredValueCode, http.StatusUnprocessableEntity, sqliteColumn(sqliteErr, columns))
+			return newDatabaseConstraintHTTPError(err, requiredValueMessage, requiredValueCode, http.StatusUnprocessableEntity, sqliteColumn(sqliteErr, names), submitted)
 		}
 	}
 
@@ -60,9 +74,9 @@ func normalizeDatabaseConstraintError(err error, columns []string) error {
 	if errors.As(err, &postgresErr) {
 		switch postgresErr.Code {
 		case postgresUniqueViolation:
-			return newDatabaseConstraintHTTPError(err, uniqueConstraintMessage, uniqueConstraintCode, http.StatusConflict, postgresErr.Column)
+			return newDatabaseConstraintHTTPError(err, uniqueConstraintMessage, uniqueConstraintCode, http.StatusConflict, postgresErr.Column, submitted)
 		case postgresNotNullViolation:
-			return newDatabaseConstraintHTTPError(err, requiredValueMessage, requiredValueCode, http.StatusUnprocessableEntity, postgresErr.Column)
+			return newDatabaseConstraintHTTPError(err, requiredValueMessage, requiredValueCode, http.StatusUnprocessableEntity, postgresErr.Column, submitted)
 		}
 	}
 
@@ -70,9 +84,9 @@ func normalizeDatabaseConstraintError(err error, columns []string) error {
 	if errors.As(err, &mysqlErr) {
 		switch mysqlErr.Number {
 		case mysqlDuplicateEntry:
-			return newDatabaseConstraintHTTPError(err, uniqueConstraintMessage, uniqueConstraintCode, http.StatusConflict, mysqlKeyColumn(mysqlErr, columns))
+			return newDatabaseConstraintHTTPError(err, uniqueConstraintMessage, uniqueConstraintCode, http.StatusConflict, mysqlKeyColumn(mysqlErr, singleColumnIndexes(columns)), submitted)
 		case mysqlColumnCannotBeNull, mysqlNoDefaultForField:
-			return newDatabaseConstraintHTTPError(err, requiredValueMessage, requiredValueCode, http.StatusUnprocessableEntity, mysqlFieldColumn(mysqlErr, columns))
+			return newDatabaseConstraintHTTPError(err, requiredValueMessage, requiredValueCode, http.StatusUnprocessableEntity, mysqlFieldColumn(mysqlErr, names), submitted)
 		}
 	}
 
@@ -84,7 +98,7 @@ func normalizeDatabaseConstraintError(err error, columns []string) error {
 // the attributes object, which is always in the request, and names the field in
 // the error metadata: the client may not have sent that member at all, so a
 // pointer to it would not resolve.
-func newDatabaseConstraintHTTPError(err error, message string, code string, status int, column string) api2go.HTTPError {
+func newDatabaseConstraintHTTPError(err error, message string, code string, status int, column string, submitted map[string]interface{}) api2go.HTTPError {
 	log.Errorf("Database constraint violation: %v", err)
 	httpErr := api2go.NewHTTPError(nil, message, status)
 	public := api2go.Error{
@@ -94,7 +108,14 @@ func newDatabaseConstraintHTTPError(err error, message string, code string, stat
 	}
 	switch {
 	case code == requiredValueCode:
-		public.Source = &api2go.ErrorSource{Pointer: "/data/attributes"}
+		// Point at the member only when the request document has one. A PATCH or
+		// POST without `attributes` (or an empty body) has no /data/attributes
+		// member, so a pointer to it would not resolve; /data always exists.
+		pointer := "/data"
+		if len(submitted) > 0 {
+			pointer = "/data/attributes"
+		}
+		public.Source = &api2go.ErrorSource{Pointer: pointer}
 		if column != "" {
 			public.Meta = map[string]interface{}{"field": column}
 		}
@@ -137,11 +158,26 @@ func sqliteColumn(err sqlite3.Error, columns []string) string {
 	return knownColumn(entries[0], columns)
 }
 
-func mysqlKeyColumn(err *mysql.MySQLError, columns []string) string {
+func mysqlKeyColumn(err *mysql.MySQLError, singleIndexes []string) string {
 	// MySQL names the index, not the column: "for key 'constraint_probe.sku'" for
 	// a single-column index, and a generated name such as "u1a2b3c4" for one that
-	// Daptin created. Only a name that resolves to a column of this table counts.
-	return knownColumn(quotedColumn(err.Message, "for key "), columns)
+	// Daptin created. A key name that is only a column name proves nothing: an
+	// index called `sku` can cover another column or several of them. Accept the
+	// name only when the schema says that column carries a single-column index.
+	return knownColumn(quotedColumn(err.Message, "for key "), singleIndexes)
+}
+
+// singleColumnIndexes lists the columns whose schema says they are unique or
+// indexed. An index MySQL names after one of them is that column's own index,
+// because index names are unique per table.
+func singleColumnIndexes(columns []api2go.ColumnInfo) []string {
+	names := make([]string, 0, len(columns))
+	for _, column := range columns {
+		if column.Name != "" && (column.IsUnique || column.IsIndexed) {
+			names = append(names, column.Name)
+		}
+	}
+	return names
 }
 
 func mysqlFieldColumn(err *mysql.MySQLError, columns []string) string {
