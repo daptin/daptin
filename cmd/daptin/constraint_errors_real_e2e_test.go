@@ -63,7 +63,7 @@ Actions:
 `
 
 func TestConstraintErrorsRealE2E(t *testing.T) {
-	fixture := startDaptinE2E(t, transportE2EDaptinOptions{schema: constraintErrorsRealE2ESchema})
+	fixture := startDaptinE2E(t, transportE2EDaptinOptions{schema: "EnableGraphQL: true\n" + constraintErrorsRealE2ESchema})
 	baseURL, client, process := fixture.URL, fixture.Client, fixture.Process
 	waitForConstraintE2EResource(t, baseURL, process)
 	adminToken := fixture.SignupAdmin(t)
@@ -76,6 +76,8 @@ func TestConstraintErrorsRealE2E(t *testing.T) {
 	databaseRequired := accessGroupsE2ERequestJSON(t, client, http.MethodPost, resourceURL, adminToken,
 		constraintE2EPayload("First", "SKU1", ""), http.StatusUnprocessableEntity)
 	assertConstraintE2EError(t, databaseRequired, requiredValueMessageForE2E, "NOT NULL constraint failed")
+	assertConstraintE2EReference(t, databaseRequired, requiredValueCodeForE2E, "/data/attributes")
+	assertConstraintE2EField(t, databaseRequired, "unguarded")
 
 	conformationE2EPostResource(t, client, resourceURL, adminToken,
 		constraintE2EPayload("First", "SKU1", "value"), process)
@@ -83,6 +85,7 @@ func TestConstraintErrorsRealE2E(t *testing.T) {
 	duplicate := accessGroupsE2ERequestJSON(t, client, http.MethodPost, resourceURL, adminToken,
 		constraintE2EPayload("Duplicate", "SKU1", "value"), http.StatusConflict)
 	assertConstraintE2EError(t, duplicate, uniqueConstraintMessageForE2E, "UNIQUE constraint failed")
+	assertConstraintE2EReference(t, duplicate, uniqueConstraintCodeForE2E, "/data/attributes/sku")
 
 	second := conformationE2EPostResource(t, client, resourceURL, adminToken,
 		constraintE2EPayload("Second", "SKU2", "value"), process)
@@ -97,11 +100,49 @@ func TestConstraintErrorsRealE2E(t *testing.T) {
 			"name": "Action duplicate", "sku": "SKU1", "unguarded": "value",
 		}}, http.StatusConflict)
 	assertConstraintE2EPublicMessage(t, actionDuplicate, uniqueConstraintMessageForE2E, "UNIQUE constraint failed")
+
+	// The same action through GraphQL keeps the code and the field in
+	// errors[0].extensions; before, the resolver returned the bare error and
+	// the extensions were absent (daptin#353 review).
+	graphAction := transportE2EPostJSON(t, client, baseURL+"/graphql", adminToken, map[string]interface{}{
+		"query": `mutation { executeCreateConstraintProbeOnConstraintProbe(name: "Graph duplicate", sku: "SKU1", unguarded: "value") { ResponseType } }`,
+	})
+	assertConstraintE2EGraphQLExtensions(t, graphAction, uniqueConstraintCodeForE2E, "sku")
+}
+
+// assertConstraintE2EGraphQLExtensions reads errors[0].extensions from a
+// GraphQL response and checks the constraint code and field it carries.
+func assertConstraintE2EGraphQLExtensions(t *testing.T, response interface{}, code string, field string) {
+	t.Helper()
+	body, ok := response.(map[string]interface{})
+	if !ok {
+		t.Fatalf("GraphQL response is %T, want an object: %#v", response, response)
+	}
+	errorsList, ok := body["errors"].([]interface{})
+	if !ok || len(errorsList) == 0 {
+		t.Fatalf("GraphQL response has no errors: %#v", body)
+	}
+	first, ok := errorsList[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("GraphQL error is %T, want an object", errorsList[0])
+	}
+	extensions, ok := first["extensions"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("GraphQL error has no extensions: %#v", first)
+	}
+	if got, _ := extensions["code"].(string); got != code {
+		t.Fatalf("extensions.code = %q, want %q", got, code)
+	}
+	if got, _ := extensions["field"].(string); got != field {
+		t.Fatalf("extensions.field = %q, want %q", got, field)
+	}
 }
 
 const (
 	uniqueConstraintMessageForE2E = "unique constraint violated"
 	requiredValueMessageForE2E    = "required value missing"
+	uniqueConstraintCodeForE2E    = "unique_constraint"
+	requiredValueCodeForE2E       = "required_value"
 )
 
 func constraintE2EPayload(name string, sku string, unguarded string) map[string]interface{} {
@@ -115,7 +156,9 @@ func constraintE2EPayload(name string, sku string, unguarded string) map[string]
 	return accessGroupsE2ERecordPayload("constraint_probe", "", attributes)
 }
 
-func assertConstraintE2EError(t *testing.T, response interface{}, wantTitle string, forbidden string) {
+// constraintE2EFirstError returns the first JSON:API error of a response, so the
+// helpers below share one decode path.
+func constraintE2EFirstError(t *testing.T, response interface{}) map[string]interface{} {
 	t.Helper()
 	document, ok := response.(map[string]interface{})
 	if !ok {
@@ -129,11 +172,48 @@ func assertConstraintE2EError(t *testing.T, response interface{}, wantTitle stri
 	if !ok {
 		t.Fatalf("first JSON:API error is invalid: %#v", response)
 	}
+	return first
+}
+
+func assertConstraintE2EError(t *testing.T, response interface{}, wantTitle string, forbidden string) {
+	t.Helper()
+	first := constraintE2EFirstError(t, response)
 	title, _ := first["title"].(string)
 	if !strings.Contains(title, wantTitle) {
 		t.Fatalf("error title = %q, want it to contain %q", title, wantTitle)
 	}
 	assertConstraintE2ENotLeaked(t, response, forbidden)
+}
+
+// assertConstraintE2EReference checks the machine code and the column pointer a
+// client can branch on, so it does not have to read the database message.
+func assertConstraintE2EReference(t *testing.T, response interface{}, wantCode string, wantPointer string) {
+	t.Helper()
+	first := constraintE2EFirstError(t, response)
+	if code, _ := first["code"].(string); code != wantCode {
+		t.Fatalf("error code = %q, want %q", code, wantCode)
+	}
+	source, ok := first["source"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("error source is missing: %#v", first)
+	}
+	if pointer, _ := source["pointer"].(string); pointer != wantPointer {
+		t.Fatalf("error source pointer = %q, want %q", pointer, wantPointer)
+	}
+}
+
+// assertConstraintE2EField checks the field name the required-value error
+// carries in its metadata; the pointer names the attributes object instead.
+func assertConstraintE2EField(t *testing.T, response interface{}, want string) {
+	t.Helper()
+	first := constraintE2EFirstError(t, response)
+	meta, ok := first["meta"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("error meta is missing: %#v", first)
+	}
+	if field, _ := meta["field"].(string); field != want {
+		t.Fatalf("error meta field = %q, want %q", field, want)
+	}
 }
 
 func assertConstraintE2EPublicMessage(t *testing.T, response interface{}, want string, forbidden string) {
