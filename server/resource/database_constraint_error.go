@@ -84,7 +84,7 @@ func normalizeDatabaseConstraintError(err error, columns []api2go.ColumnInfo, pr
 	if errors.As(err, &mysqlErr) {
 		switch mysqlErr.Number {
 		case mysqlDuplicateEntry:
-			return newDatabaseConstraintHTTPError(err, uniqueConstraintMessage, uniqueConstraintCode, http.StatusConflict, mysqlKeyColumn(mysqlErr, singleColumnIndexes(columns)), submitted)
+			return newDatabaseConstraintHTTPError(err, uniqueConstraintMessage, uniqueConstraintCode, http.StatusConflict, mysqlKeyColumn(mysqlErr, columns), submitted)
 		case mysqlColumnCannotBeNull, mysqlNoDefaultForField:
 			return newDatabaseConstraintHTTPError(err, requiredValueMessage, requiredValueCode, http.StatusUnprocessableEntity, mysqlFieldColumn(mysqlErr, names), submitted)
 		}
@@ -111,11 +111,10 @@ func newDatabaseConstraintHTTPError(err error, message string, code string, stat
 		// Point at the member only when the request document has one. A PATCH or
 		// POST without `attributes` (or an empty body) has no /data/attributes
 		// member, so a pointer to it would not resolve; /data always exists.
-		pointer := "/data"
-		if len(submitted) > 0 {
-			pointer = "/data/attributes"
-		}
-		public.Source = &api2go.ErrorSource{Pointer: pointer}
+		// /data is in every create and update document. /data/attributes is
+		// not, and the submitted model cannot say whether the client sent it:
+		// its attribute list always holds __type.
+		public.Source = &api2go.ErrorSource{Pointer: "/data"}
 		if column != "" {
 			public.Meta = map[string]interface{}{"field": column}
 		}
@@ -158,26 +157,41 @@ func sqliteColumn(err sqlite3.Error, columns []string) string {
 	return knownColumn(entries[0], columns)
 }
 
-func mysqlKeyColumn(err *mysql.MySQLError, singleIndexes []string) string {
-	// MySQL names the index, not the column: "for key 'constraint_probe.sku'" for
-	// a single-column index, and a generated name such as "u1a2b3c4" for one that
-	// Daptin created. A key name that is only a column name proves nothing: an
-	// index called `sku` can cover another column or several of them. Accept the
-	// name only when the schema says that column carries a single-column index.
-	return knownColumn(quotedColumn(err.Message, "for key "), singleIndexes)
-}
-
-// singleColumnIndexes lists the columns whose schema says they are unique or
-// indexed. An index MySQL names after one of them is that column's own index,
-// because index names are unique per table.
-func singleColumnIndexes(columns []api2go.ColumnInfo) []string {
-	names := make([]string, 0, len(columns))
+// mysqlKeyColumn resolves the index MySQL names to the one column it covers.
+//
+// MySQL reports the index name, not the column: "for key 'constraint_probe.sku'"
+// when the key is named after a column, and "for key 'probe.i1a2b3c4'" for an
+// index Daptin created. A key named after a column proves nothing: a unique key
+// called `sku` may cover `region` as well, and `IsIndexed` builds an ordinary
+// index that cannot raise a duplicate-key error at all.
+//
+// The name itself is the evidence, because a generated name is a hash of the
+// table and the columns it covers. So a column is named only when the key is the
+// name schema creation gives that one column's index. A composite or unknown key
+// names no field, and the client keeps the status and the code alone.
+func mysqlKeyColumn(err *mysql.MySQLError, columns []api2go.ColumnInfo) string {
+	qualified := qualifiedQuotedName(err.Message, "for key ")
+	if qualified == "" {
+		return ""
+	}
+	table := qualified
+	key := qualified
+	if dot := strings.LastIndex(qualified, "."); dot >= 0 {
+		table, key = qualified[:dot], qualified[dot+1:]
+	}
+	var matched []string
 	for _, column := range columns {
-		if column.Name != "" && (column.IsUnique || column.IsIndexed) {
-			names = append(names, column.Name)
+		if column.Name == "" || !column.IsUnique {
+			continue
+		}
+		if compositeIndexName(table, []string{column.Name}) == key {
+			matched = append(matched, column.Name)
 		}
 	}
-	return names
+	if len(matched) == 1 {
+		return matched[0]
+	}
+	return ""
 }
 
 func mysqlFieldColumn(err *mysql.MySQLError, columns []string) string {
@@ -250,4 +264,24 @@ func quotedColumn(message string, marker string) string {
 		name = name[dot+1:]
 	}
 	return name
+}
+
+// qualifiedQuotedName returns the single-quoted name that follows marker with
+// its table prefix kept: "probe.i1a2b3c4" from "for key 'probe.i1a2b3c4'".
+func qualifiedQuotedName(message string, marker string) string {
+	index := strings.Index(message, marker)
+	if index < 0 {
+		return ""
+	}
+	rest := message[index+len(marker):]
+	start := strings.Index(rest, "'")
+	if start < 0 {
+		return ""
+	}
+	rest = rest[start+1:]
+	end := strings.Index(rest, "'")
+	if end < 0 {
+		return ""
+	}
+	return rest[:end]
 }

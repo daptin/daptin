@@ -76,7 +76,7 @@ func TestConstraintErrorsRealE2E(t *testing.T) {
 	databaseRequired := accessGroupsE2ERequestJSON(t, client, http.MethodPost, resourceURL, adminToken,
 		constraintE2EPayload("First", "SKU1", ""), http.StatusUnprocessableEntity)
 	assertConstraintE2EError(t, databaseRequired, requiredValueMessageForE2E, "NOT NULL constraint failed")
-	assertConstraintE2EReference(t, databaseRequired, requiredValueCodeForE2E, "/data/attributes")
+	assertConstraintE2EReference(t, databaseRequired, requiredValueCodeForE2E, "/data")
 	assertConstraintE2EField(t, databaseRequired, "unguarded")
 
 	conformationE2EPostResource(t, client, resourceURL, adminToken,
@@ -203,7 +203,8 @@ func assertConstraintE2EReference(t *testing.T, response interface{}, wantCode s
 }
 
 // assertConstraintE2EField checks the field name the required-value error
-// carries in its metadata; the pointer names the attributes object instead.
+// carries in its metadata; the pointer names the object, because the client may
+// not have sent an attributes member at all.
 func assertConstraintE2EField(t *testing.T, response interface{}, want string) {
 	t.Helper()
 	first := constraintE2EFirstError(t, response)
