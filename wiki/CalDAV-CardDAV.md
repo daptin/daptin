@@ -222,6 +222,52 @@ Conditional object DELETE also checks `If-Match` and `If-None-Match` against
 the current content ETag. A failed condition returns HTTP 412 and leaves the
 object in place.
 
+### Split a recurring event
+
+Use the Daptin action `POST /action/collection/split_series` to change a
+recurring event from a selected occurrence onward. It shortens the existing
+VEVENT series and creates a second series in the same calendar with a new UID.
+Both writes, their DAV sync entries, and any scheduling outbox entries commit
+together. The resulting calendar objects use ordinary iCalendar and are visible
+to CalDAV clients through their normal GET and REPORT requests.
+[RFC 5545 recurrence identifiers](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.8.4.4)
+
+Send the following attributes in the usual action request body.
+
+| Attribute | Value |
+| --- | --- |
+| `calendar_reference_id` | Public reference of the `collection`. |
+| `event_reference_id` | Public reference of the source `calendar` event. |
+| `source_etag` | Exact quoted strong ETag returned by CalDAV for the source. |
+| `recurrence_id` | Original occurrence identifier in iCalendar form. Use the original slot, including for a rescheduled occurrence, rather than its displayed start time. For a local DATE-TIME use the source master's timezone. |
+| `successor_name` | A new filename in the same calendar, such as `weekly-v2.ics`. |
+| `successor_ical` | One complete VCALENDAR string, with a new UID and the desired cadence beginning at or after the split point. |
+| `operation_id` | A UUID generated once for this edit. |
+
+The caller needs permission to execute `split_series`, to read the source, and
+to update and create events in the calendar. To delegate action execution, grant
+`GroupExecute` to the intended group through the
+[action access group](Permissions.md#schema-provisioning-table-and-action-accessgroups).
+The original series keeps its UID, recurrence dates, and
+overrides before the selected slot. Supply the desired later recurrence dates
+and exceptions in the successor, including any edit to the selected slot. The
+action preserves timezone definitions and can reuse them across both objects.
+It rejects later detached overrides, ranged overrides, managed attachments,
+and cloud-backed calendar content. Choose a split point after the
+first occurrence. For a change to the entire series, update its master with a
+conditional CalDAV PUT.
+
+On success the `calendar.split_series` response returns `operation_id`,
+`source`, and `successor`. Both objects include a public `reference_id`, a
+CalDAV `href`, and their ETag at the time of the split. Retry a lost response
+with the same operation ID and input to get the saved result. Reusing the ID
+with different input returns HTTP 409. A new operation with a stale source
+ETag or an occupied successor path returns HTTP 412. If a competing SQLite
+write returns HTTP 503, retry with the same operation ID.
+
+The atomic split is a Daptin action. Clients using standard CalDAV alone
+continue to use individual conditional writes for edits they initiate.
+
 ## Collection metadata
 
 CalDAV `PROPPATCH` updates `DAV:displayname`,

@@ -680,6 +680,15 @@ Create a new site from cloud store.
 
 **Action Performer:** `cloudstore.site.create`
 
+## Calendar Actions
+
+### split_series
+
+`POST /action/collection/split_series` shortens an existing recurring event
+and creates a successor in the same calendar in one transaction. Use the same
+operation ID and input to recover the result after a lost response.
+[Request and CalDAV behavior](CalDAV-CardDAV.md#split-a-recurring-event)
+
 ## Site Actions
 
 Site action paths are relative to the site's configured storage path. Paths

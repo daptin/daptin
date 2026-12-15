@@ -23,6 +23,7 @@ import (
 	"github.com/artpar/api2go/v2"
 	guerrillamail "github.com/artpar/go-guerrilla/mail"
 	daptinid "github.com/daptin/daptin/server/id"
+	"github.com/daptin/go-webdav"
 	"github.com/doug-martin/goqu/v9"
 	"github.com/emersion/go-ical"
 	"github.com/emersion/go-msgauth/dkim"
@@ -55,6 +56,10 @@ func (b *DaptinDAVBackend) scheduleCalendarChange(collection map[string]interfac
 		return err
 	}
 	if err := b.validateSchedulingWrite(collection, eventRef, sender, previous, current, tx); err != nil {
+		var schedulingErr *schedulingHTTPError
+		if errors.As(err, &schedulingErr) {
+			return webdav.NewHTTPError(schedulingErr.Status(), err)
+		}
 		return err
 	}
 	for key, old := range oldEvents {

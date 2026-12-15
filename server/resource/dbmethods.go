@@ -2403,6 +2403,25 @@ func (dbResource *DbResource) GetReferenceIdToObjectColumnWithTransaction(typeNa
 	return results[0][columnToSelect], err
 }
 
+func readCalendarSplitReceipt(key string, tx *sqlx.Tx) (requestHash, receipt string, err error) {
+	query := statementbuilder.Squirrel.Select("request_hash", "receipt").From(calendarSplitReceiptTable).
+		Where(goqu.Ex{"operation_key": key}).Prepared(true)
+	if tx.DriverName() == "mysql" {
+		// Observe receipts committed while waiting for the collection lock even
+		// if the action transaction already established a consistent snapshot.
+		query = query.ForUpdate(goqu.Wait)
+	}
+	statement, args, err := query.ToSQL()
+	if err != nil {
+		return "", "", err
+	}
+	err = tx.QueryRowx(statement, args...).Scan(&requestHash, &receipt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return requestHash, receipt, err
+}
+
 // lockRowByWhereWithTransaction keeps a resource row stable until its mutation
 // completes. SQLite needs a write to acquire its transaction-wide writer lock.
 func (dbResource *DbResource) lockRowByWhereWithTransaction(transaction *sqlx.Tx, where goqu.Ex) error {

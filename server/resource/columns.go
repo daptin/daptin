@@ -365,6 +365,29 @@ var SystemActions = []actionresponse.Action{
 		}},
 	},
 	{
+		Name:             "split_series",
+		Label:            "Split a recurring calendar event",
+		OnType:           "collection",
+		InstanceOptional: true,
+		InFields: []api2go.ColumnInfo{
+			{Name: "calendar_reference_id", ColumnName: "calendar_reference_id", ColumnType: "alias"},
+			{Name: "event_reference_id", ColumnName: "event_reference_id", ColumnType: "alias"},
+			{Name: "source_etag", ColumnName: "source_etag", ColumnType: "label"},
+			{Name: "recurrence_id", ColumnName: "recurrence_id", ColumnType: "label"},
+			{Name: "successor_name", ColumnName: "successor_name", ColumnType: "label"},
+			{Name: "successor_ical", ColumnName: "successor_ical", ColumnType: "content"},
+			{Name: "operation_id", ColumnName: "operation_id", ColumnType: "alias"},
+		},
+		OutFields: []actionresponse.Outcome{{
+			Type: "calendar.split_series", Method: "EXECUTE",
+			Attributes: map[string]interface{}{
+				"calendar_reference_id": "~calendar_reference_id", "event_reference_id": "~event_reference_id",
+				"source_etag": "~source_etag", "recurrence_id": "~recurrence_id",
+				"successor_name": "~successor_name", "successor_ical": "~successor_ical", "operation_id": "~operation_id",
+			},
+		}},
+	},
+	{
 		Name: "import_files_from_store",
 		Description: `Imports file metadata from cloud storage into a specified database table. This action scans the configured cloud storage path and creates database records for each file found, storing the file path and metadata.
 
@@ -2758,6 +2781,15 @@ var StandardTables = []table_info.TableInfo{
 			},
 			{Name: "attachments", ColumnName: "attachments", ColumnType: "file.*", DataType: "longblob", IsNullable: true,
 				ColumnDescription: "Files attached to this calendar event. Configure this asset column with a cloud_store to enable CalDAV managed attachments."},
+		},
+	},
+	{
+		TableName: calendarSplitReceiptTable, IsHidden: true, DefaultGroups: adminsGroup,
+		Permission: auth.UserPeek, DefaultPermission: auth.UserPeek,
+		Columns: []api2go.ColumnInfo{
+			{Name: "operation_key", ColumnName: "operation_key", ColumnType: "label", DataType: "varchar(64)", IsUnique: true, IsNullable: false, ExcludeFromApi: true},
+			{Name: "request_hash", ColumnName: "request_hash", ColumnType: "label", DataType: "varchar(64)", IsNullable: false, ExcludeFromApi: true},
+			{Name: "receipt", ColumnName: "receipt", ColumnType: "content", DataType: "text", IsNullable: false, ExcludeFromApi: true},
 		},
 	},
 	{

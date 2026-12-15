@@ -281,7 +281,7 @@ func (b *DaptinDAVBackend) validateSchedulingWrite(collection map[string]interfa
 				return err
 			}
 			if !allowed {
-				return webdav.NewHTTPError(http.StatusForbidden, errors.New("attendee changed organizer-owned calendar fields"))
+				return newSchedulingHTTPError(http.StatusForbidden, errors.New("attendee changed organizer-owned calendar fields"))
 			}
 		}
 	}
@@ -290,39 +290,39 @@ func (b *DaptinDAVBackend) validateSchedulingWrite(collection map[string]interfa
 		candidateUID := itipProp(event.Props.Get("UID"))
 		candidateOrganizer := itipAddress(event.Props.Get("ORGANIZER"))
 		if uid != "" && (candidateUID != uid || candidateOrganizer != organizer || event.Component.Name != kind) {
-			return webdav.NewHTTPError(http.StatusForbidden, errors.New("calendar object has conflicting scheduling identities"))
+			return newSchedulingHTTPError(http.StatusForbidden, errors.New("calendar object has conflicting scheduling identities"))
 		}
 		uid, organizer, kind = candidateUID, candidateOrganizer, event.Component.Name
 		if organizer == "" {
 			if len(itipAttendees(event)) != 0 {
-				return webdav.NewHTTPError(http.StatusForbidden, errors.New("attendee event has no organizer"))
+				return newSchedulingHTTPError(http.StatusForbidden, errors.New("attendee event has no organizer"))
 			}
 			continue
 		}
 		if organizer != sender {
 			if _, invited := itipAttendees(event)[sender]; !invited {
-				return webdav.NewHTTPError(http.StatusForbidden, errors.New("calendar account is not an attendee"))
+				return newSchedulingHTTPError(http.StatusForbidden, errors.New("calendar account is not an attendee"))
 			}
 		}
 	}
 	for key, old := range oldEvents {
 		if uid != "" && itipProp(old.Props.Get("UID")) != uid {
-			return webdav.NewHTTPError(http.StatusForbidden, errors.New("scheduling UID cannot change"))
+			return newSchedulingHTTPError(http.StatusForbidden, errors.New("scheduling UID cannot change"))
 		}
 		now, exists := newEvents[key]
 		if !exists {
 			if len(newEvents) != 0 && itipAddress(old.Props.Get("ORGANIZER")) != organizer {
-				return webdav.NewHTTPError(http.StatusForbidden, errors.New("scheduling organizer cannot change"))
+				return newSchedulingHTTPError(http.StatusForbidden, errors.New("scheduling organizer cannot change"))
 			}
 			continue
 		}
 		if old.Component.Name != now.Component.Name {
-			return webdav.NewHTTPError(http.StatusForbidden, errors.New("scheduling component type cannot change"))
+			return newSchedulingHTTPError(http.StatusForbidden, errors.New("scheduling component type cannot change"))
 		}
 		oldOrganizer := itipAddress(old.Props.Get("ORGANIZER"))
 		newOrganizer := itipAddress(now.Props.Get("ORGANIZER"))
 		if oldOrganizer != newOrganizer && !(oldOrganizer == "" && newOrganizer == sender) {
-			return webdav.NewHTTPError(http.StatusForbidden, errors.New("scheduling organizer cannot change"))
+			return newSchedulingHTTPError(http.StatusForbidden, errors.New("scheduling organizer cannot change"))
 		}
 		if organizer != "" && organizer != sender {
 			allowed, err := itipAllowedAttendeeChange(old, now, sender)
@@ -330,14 +330,14 @@ func (b *DaptinDAVBackend) validateSchedulingWrite(collection map[string]interfa
 				return err
 			}
 			if !allowed {
-				return webdav.NewHTTPError(http.StatusForbidden, errors.New("attendee changed organizer-owned event fields"))
+				return newSchedulingHTTPError(http.StatusForbidden, errors.New("attendee changed organizer-owned event fields"))
 			}
 		}
 	}
 	if len(oldEvents) != 0 {
 		for key, now := range newEvents {
 			if _, exists := oldEvents[key]; !exists && itipAddress(now.Props.Get("ORGANIZER")) != sender {
-				return webdav.NewHTTPError(http.StatusForbidden, errors.New("attendee added an unverified recurrence instance"))
+				return newSchedulingHTTPError(http.StatusForbidden, errors.New("attendee added an unverified recurrence instance"))
 			}
 		}
 	}
@@ -353,7 +353,7 @@ func (b *DaptinDAVBackend) validateSchedulingWrite(collection map[string]interfa
 	}
 	for _, row := range rows {
 		if daptinid.InterfaceToDIR(row["reference_id"]) != eventRef {
-			return webdav.NewHTTPError(http.StatusConflict, errors.New("calendar UID already exists in this collection"))
+			return newSchedulingHTTPError(http.StatusConflict, errors.New("calendar UID already exists in this collection"))
 		}
 	}
 	return nil

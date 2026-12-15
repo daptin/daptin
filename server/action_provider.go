@@ -39,6 +39,7 @@ func getActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 	performers = append(performers, resource.NewCalendarPrepareSharingAction(cruds))
 	performers = append(performers, resource.NewCalendarListSharesAction(cruds))
 	performers = append(performers, resource.NewCalendarEventCapabilitiesAction(cruds))
+	performers = append(performers, resource.NewCalendarSplitAction(cruds))
 	performers = append(performers, resource.NewITIPProcessMailAction(cruds))
 	performers = append(performers, resource.NewITIPAcknowledgeAction(cruds))
 	performers = append(performers, resource.NewITIPDeliveryStatusAction(cruds))

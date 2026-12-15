@@ -880,7 +880,6 @@ func (b *DaptinDAVBackend) PutCalendarObject(ctx context.Context, requestPath st
 		return nil, webdav.NewHTTPError(http.StatusBadRequest, err)
 	}
 	data := encoded.Bytes()
-	uid, organizer := itipCalendarIdentity(calendar)
 	existing, findErr := b.calendarObjectRow(requestPath, collection, tx)
 	exists := findErr == nil
 	if findErr != nil && !errors.Is(findErr, errDAVNotFound) {
@@ -912,29 +911,43 @@ func (b *DaptinDAVBackend) PutCalendarObject(ctx context.Context, requestPath st
 	if err := checkDAVConditions(exists, etag, opts.IfMatch, opts.IfNoneMatch); err != nil {
 		return nil, err
 	}
+	object, _, removedAttachments, err := b.writeCalendarObject(collection, existing, requestPath, calendar, previous, data, tx)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	b.removeStoredAttachments(ctx, removedAttachments)
+	return object, nil
+}
+
+func (b *DaptinDAVBackend) writeCalendarObject(collection, existing map[string]interface{}, requestPath string, calendar *ical.Calendar, previous, data []byte, tx *sqlx.Tx) (*caldav.CalendarObject, daptinid.DaptinReferenceId, []string, error) {
+	var err error
+	var encoded bytes.Buffer
+	uid, organizer := itipCalendarIdentity(calendar)
 	collectionAccount := daptinid.InterfaceToDIR(collection["scheduling_mail_account_id"])
-	if exists && collectionAccount != daptinid.NullReferenceId {
+	if existing != nil && collectionAccount != daptinid.NullReferenceId {
 		account, _, err := b.cruds["mail_account"].GetSingleRowByReferenceIdWithTransaction("mail_account", collectionAccount, nil, tx)
 		if err != nil {
-			return nil, err
+			return nil, daptinid.NullReferenceId, nil, err
 		}
 		sender := strings.ToLower(strings.TrimSpace(StringOrEmpty(account["username"])))
 		if b.headers.Get("If-Schedule-Tag-Match") != "" {
 			if err := mergeScheduleAttendees(previous, calendar, sender); err != nil {
-				return nil, err
+				return nil, daptinid.NullReferenceId, nil, err
 			}
 		}
 		if err := resetRescheduledAttendees(previous, calendar, sender); err != nil {
-			return nil, err
+			return nil, daptinid.NullReferenceId, nil, err
 		}
 	}
 	if collectionAccount != daptinid.NullReferenceId {
 		if err := preserveServerScheduleStatus(previous, calendar); err != nil {
-			return nil, err
+			return nil, daptinid.NullReferenceId, nil, err
 		}
-		encoded.Reset()
 		if err := ical.NewEncoder(&encoded).Encode(calendar); err != nil {
-			return nil, err
+			return nil, daptinid.NullReferenceId, nil, err
 		}
 		data = encoded.Bytes()
 	}
@@ -943,31 +956,28 @@ func (b *DaptinDAVBackend) PutCalendarObject(ctx context.Context, requestPath st
 	if uid != "" && organizer != "" && daptinid.InterfaceToDIR(collection["scheduling_mail_account_id"]) != daptinid.NullReferenceId {
 		tag = uuid.NewString()
 	}
-	if exists {
+	if existing != nil {
 		err = b.calendarUpdate(calendarObjectTable, requestPath, existing, map[string]interface{}{"content": value, "uid": uid, "organizer_address": organizer, "schedule_tag": tag}, tx)
 	} else {
 		err = b.calendarCreateEvent(requestPath, collection, map[string]interface{}{"rpath": path.Clean(requestPath), "content": value, "uid": uid, "organizer_address": organizer, "schedule_tag": tag, "collection_id": fmt.Sprint(collection["reference_id"])}, tx)
 	}
 	if err != nil {
-		return nil, err
+		return nil, daptinid.NullReferenceId, nil, err
 	}
 	event, err := b.calendarObjectRow(requestPath, collection, tx)
 	if err != nil {
-		return nil, err
+		return nil, daptinid.NullReferenceId, nil, err
 	}
-	removedAttachments, err := b.removeUnreferencedAttachments(daptinid.InterfaceToDIR(event["reference_id"]), previous, calendar, tx)
+	eventRef := daptinid.InterfaceToDIR(event["reference_id"])
+	removedAttachments, err := b.removeUnreferencedAttachments(eventRef, previous, calendar, tx)
 	if err != nil {
-		return nil, err
+		return nil, daptinid.NullReferenceId, nil, err
 	}
 	data, err = b.scheduleAndStoreCalendarChange(collection, event, requestPath, calendar, previous, data, tx)
 	if err != nil {
-		return nil, err
+		return nil, daptinid.NullReferenceId, nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	b.removeStoredAttachments(ctx, removedAttachments)
-	return &caldav.CalendarObject{Path: path.Clean(requestPath), ModTime: time.Now(), ContentLength: int64(len(data)), ETag: GetMD5Hash(data), ScheduleTag: tag, Data: calendar}, nil
+	return &caldav.CalendarObject{Path: path.Clean(requestPath), ModTime: time.Now(), ContentLength: int64(len(data)), ETag: GetMD5Hash(data), ScheduleTag: tag, Data: calendar}, eventRef, removedAttachments, nil
 }
 
 func (b *DaptinDAVBackend) scheduleAndStoreCalendarChange(collection, event map[string]interface{}, requestPath string, calendar *ical.Calendar, previous, data []byte, tx *sqlx.Tx) ([]byte, error) {
