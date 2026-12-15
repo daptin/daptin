@@ -14,9 +14,6 @@ import (
 // outcomes carry temporary administrator execution rights, which are not read
 // grants on the account, mailbox, message, or MIME asset.
 func (dbResource *DbResource) MailSessionUser(active *auth.SessionUser, tx *sqlx.Tx) (*auth.SessionUser, error) {
-	if tx == nil {
-		return nil, errors.New("mail operation requires an action transaction")
-	}
 	if active == nil || active.UserReferenceId == daptinid.NullReferenceId {
 		return nil, api2go.NewHTTPError(errors.New("sign in to read mail"), "sign in to read mail", http.StatusUnauthorized)
 	}

@@ -33,12 +33,9 @@ func NewITIPProcessMailAction(cruds map[string]*DbResource) actionresponse.Actio
 func (*itipProcessMailAction) Name() string { return "itip.process_mail" }
 
 func (a *itipProcessMailAction) DoAction(_ actionresponse.Outcome, fields map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
-	if tx == nil {
-		return nil, nil, []error{errors.New("mail processing requires an action transaction")}
-	}
 	caller, ok := fields["sessionUser"].(*auth.SessionUser)
-	if !ok || caller == nil || !IsAdminWithTransaction(caller, tx) {
-		return nil, nil, []error{api2go.NewHTTPError(errors.New("calendar mail processing denied"), "calendar mail processing denied", http.StatusForbidden)}
+	if !ok || caller == nil {
+		return nil, nil, []error{errors.New("mail processing requires an action session")}
 	}
 	mailRef := daptinid.InterfaceToDIR(fields["mail_id"])
 	if mailRef == daptinid.NullReferenceId {

@@ -267,7 +267,7 @@ func (*itipAcknowledgeAction) Name() string { return "itip.acknowledge" }
 func (a *itipAcknowledgeAction) DoAction(_ actionresponse.Outcome, fields map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
 	caller, _ := fields["sessionUser"].(*auth.SessionUser)
 	ref := daptinid.InterfaceToDIR(fields["message_id"])
-	if caller == nil || tx == nil || ref == daptinid.NullReferenceId {
+	if caller == nil || ref == daptinid.NullReferenceId {
 		return nil, nil, []error{errors.New("invalid scheduling acknowledgment")}
 	}
 	crud := a.cruds["cal_mail"]
@@ -302,7 +302,7 @@ func (a *itipDeliveryStatusAction) DoAction(_ actionresponse.Outcome, fields map
 	caller, _ := fields["sessionUser"].(*auth.SessionUser)
 	collectionRef := daptinid.InterfaceToDIR(fields["collection_id"])
 	messageRef := daptinid.InterfaceToDIR(fields["message_id"])
-	if caller == nil || tx == nil || collectionRef == daptinid.NullReferenceId || messageRef == daptinid.NullReferenceId {
+	if caller == nil || collectionRef == daptinid.NullReferenceId || messageRef == daptinid.NullReferenceId {
 		return nil, nil, []error{errors.New("invalid scheduling status request")}
 	}
 	message, _, err := a.cruds["cal_mail"].GetSingleRowByReferenceIdWithTransaction("cal_mail", messageRef, nil, tx)

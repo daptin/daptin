@@ -60,9 +60,6 @@ func NewBookableAction(cruds map[string]*DbResource, name string) actionresponse
 func (a *bookableAction) Name() string { return "bookable." + a.name }
 
 func (a *bookableAction) DoAction(_ actionresponse.Outcome, fields map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
-	if tx == nil {
-		return nil, nil, []error{errors.New("booking requires an action transaction")}
-	}
 	var result map[string]interface{}
 	var err error
 	switch a.name {

@@ -160,9 +160,6 @@ func (m *MeteringService) Admit(ctx MeteringContext, tx *sqlx.Tx) (*MeteringDeci
 	if !MeteringConfigActive(config) && ctx.Budget == nil {
 		return decision, nil
 	}
-	if tx == nil {
-		return nil, errors.New("metering admission requires a transaction")
-	}
 	if config == nil {
 		config = &table_info.MeteringConfig{MeterType: "requests", CostExpr: "1"}
 	}
@@ -329,9 +326,6 @@ func (m *MeteringService) EnsureReservationDeadline(ctx MeteringContext, decisio
 	if decision == nil || !decision.Enabled {
 		return nil
 	}
-	if tx == nil {
-		return errors.New("metering deadline protection requires a transaction")
-	}
 	usage, err := m.findUsageByToken(decision.ReservationToken, tx)
 	if err != nil {
 		return err
@@ -372,9 +366,6 @@ func (m *MeteringService) EnsureReservationDeadline(ctx MeteringContext, decisio
 }
 
 func (m *MeteringService) ExpireReservations(now time.Time, limit uint, tx *sqlx.Tx) (int, error) {
-	if tx == nil {
-		return 0, errors.New("metering expiry recovery requires a transaction")
-	}
 	if limit == 0 {
 		return 0, errors.New("metering expiry recovery limit must be positive")
 	}
@@ -453,9 +444,6 @@ func (m *MeteringService) recoverExpiredReservations(now time.Time, limit uint) 
 func (m *MeteringService) terminalize(ctx MeteringContext, decision *MeteringDecision, terminalState string, measures map[string]int64, tx *sqlx.Tx) error {
 	if decision == nil || !decision.Enabled {
 		return nil
-	}
-	if tx == nil {
-		return errors.New("metering terminalization requires a transaction")
 	}
 	usage, err := m.findUsageByToken(decision.ReservationToken, tx)
 	if err != nil {
@@ -731,9 +719,6 @@ func encodeMeteringBody(body []byte) (string, string) {
 // RecordResponseBody stores the retained payload and full byte count after
 // serialization or streaming finishes and metering is terminalized.
 func (m *MeteringService) RecordResponseBody(user *auth.SessionUser, reservationToken string, body []byte, responseBytes int, tx *sqlx.Tx) error {
-	if tx == nil {
-		return errors.New("metering response recording requires a transaction")
-	}
 	if responseBytes < len(body) {
 		return errors.New("metering response byte count is smaller than the captured body")
 	}

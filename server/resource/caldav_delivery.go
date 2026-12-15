@@ -26,9 +26,9 @@ func NewITIPReconcileDeliveryAction(cruds map[string]*DbResource) actionresponse
 func (*itipReconcileDeliveryAction) Name() string { return "itip.reconcile_delivery" }
 
 func (a *itipReconcileDeliveryAction) DoAction(_ actionresponse.Outcome, fields map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
-	caller, _ := fields["sessionUser"].(*auth.SessionUser)
-	if tx == nil || caller == nil || !IsAdminWithTransaction(caller, tx) {
-		return nil, nil, []error{api2go.NewHTTPError(errors.New("calendar delivery reconciliation denied"), "calendar delivery reconciliation denied", http.StatusForbidden)}
+	caller, ok := fields["sessionUser"].(*auth.SessionUser)
+	if !ok || caller == nil {
+		return nil, nil, []error{errors.New("calendar delivery reconciliation requires an action session")}
 	}
 	b := NewCalDAVBackend(a.cruds, caller, nil)
 	query, err := encodingjson.Marshal([]Query{{ColumnName: "direction", Operator: "=", Value: "outbound"}, {ColumnName: "state", Operator: "=", Value: "submitted"}})

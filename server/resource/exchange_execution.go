@@ -54,10 +54,6 @@ func (service *ExchangeExecutionService) Enqueue(exchange ExchangeContract, meth
 	if err != nil {
 		return daptinid.NullReferenceId, err
 	}
-	if transaction == nil {
-		return daptinid.NullReferenceId, fmt.Errorf("enqueue data exchange execution without a transaction")
-	}
-
 	exchangeReference := daptinid.InterfaceToDIR(exchange.ReferenceId)
 	if exchangeReference == daptinid.NullReferenceId {
 		return daptinid.NullReferenceId, fmt.Errorf("data exchange [%s] has no reference_id", exchange.Name)
@@ -201,9 +197,6 @@ func (service *ExchangeExecutionService) ProcessPending(transaction *sqlx.Tx) er
 	queue, err := service.queueResource()
 	if err != nil {
 		return err
-	}
-	if transaction == nil {
-		return fmt.Errorf("process data exchange executions without a transaction")
 	}
 	if err := service.terminalizeExhaustedLeases(transaction, service.now().UTC()); err != nil {
 		return err
@@ -651,8 +644,8 @@ func (service *ExchangeExecutionService) Retry(referenceID daptinid.DaptinRefere
 	if _, err := service.queueResource(); err != nil {
 		return err
 	}
-	if referenceID == daptinid.NullReferenceId || transaction == nil {
-		return fmt.Errorf("retry data exchange execution without a valid identity or transaction")
+	if referenceID == daptinid.NullReferenceId {
+		return fmt.Errorf("retry data exchange execution without a valid identity")
 	}
 	now := service.now().UTC()
 	query, args, err := statementbuilder.Squirrel.Update(EXCHANGE_RUN_TABLE_NAME).Prepared(true).

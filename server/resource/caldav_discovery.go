@@ -75,9 +75,6 @@ func (a *calendarDiscoverAction) encodeCursor(ref, user daptinid.DaptinReference
 }
 
 func (a *calendarDiscoverAction) DoAction(_ actionresponse.Outcome, fields map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
-	if tx == nil {
-		return nil, nil, []error{errors.New("calendar discovery requires an action transaction")}
-	}
 	caller, ok := fields["sessionUser"].(*auth.SessionUser)
 	if !ok || caller == nil || caller.UserReferenceId == daptinid.NullReferenceId {
 		return nil, nil, []error{api2go.NewHTTPError(errors.New("authentication required"), "authentication required", http.StatusUnauthorized)}

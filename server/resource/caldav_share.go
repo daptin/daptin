@@ -47,9 +47,6 @@ func NewCalendarEventCapabilitiesAction(cruds map[string]*DbResource) actionresp
 func (*calendarEventCapabilitiesAction) Name() string { return "calendar.event_capabilities" }
 
 func (a *calendarEventCapabilitiesAction) DoAction(_ actionresponse.Outcome, fields map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
-	if tx == nil {
-		return nil, nil, []error{errors.New("calendar capabilities require an action transaction")}
-	}
 	caller, ok := fields["sessionUser"].(*auth.SessionUser)
 	if !ok || caller == nil || caller.UserReferenceId == daptinid.NullReferenceId {
 		return nil, nil, []error{api2go.NewHTTPError(errors.New("authentication required"), "authentication required", http.StatusUnauthorized)}
@@ -95,9 +92,6 @@ func (a *calendarEventCapabilitiesAction) DoAction(_ actionresponse.Outcome, fie
 }
 
 func (a *calendarShareCapabilitiesAction) DoAction(_ actionresponse.Outcome, fields map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
-	if tx == nil {
-		return nil, nil, []error{errors.New("calendar capabilities require an action transaction")}
-	}
 	caller, ok := fields["sessionUser"].(*auth.SessionUser)
 	if !ok || caller == nil || caller.UserReferenceId == daptinid.NullReferenceId {
 		return nil, nil, []error{api2go.NewHTTPError(errors.New("authentication required"), "authentication required", http.StatusUnauthorized)}
@@ -165,9 +159,6 @@ func (a *calendarShareCapabilitiesAction) DoAction(_ actionresponse.Outcome, fie
 }
 
 func (a *calendarShareAction) DoAction(_ actionresponse.Outcome, fields map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
-	if tx == nil {
-		return nil, nil, []error{errors.New("calendar sharing requires an action transaction")}
-	}
 	user, ok := fields["sessionUser"].(*auth.SessionUser)
 	if !ok || user == nil || user.UserReferenceId == daptinid.NullReferenceId {
 		return nil, nil, []error{api2go.NewHTTPError(errors.New("authentication required"), "authentication required", http.StatusUnauthorized)}

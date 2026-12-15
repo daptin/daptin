@@ -223,7 +223,7 @@ func (em *exchangeMiddleware) InterceptAfter(dr *DbResource, req *api2go.Request
 
 			//client := oauthDesc.Client(ctx, token)
 
-			if transaction == nil || !isMutationMethod(reqmethod) {
+			if !isMutationMethod(reqmethod) {
 				return nil, fmt.Errorf("after exchange [%s] requires an active mutation transaction", exchange.Name)
 			}
 			log.Printf("enqueueing after exchange: %v -> %v", exchange.SourceType, exchange.TargetType)

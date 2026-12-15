@@ -866,10 +866,6 @@ func (dbResource *DbResource) getMailboxNextUidState(mailBoxId int64, transactio
 }
 
 func (dbResource *DbResource) AllocateMailBoxUid(mailBoxId int64, transaction *sqlx.Tx) (uint32, error) {
-	if transaction == nil {
-		return 0, errors.New("mailbox uid allocation requires a transaction")
-	}
-
 	if err := dbResource.lockMailboxForUidAllocation(mailBoxId, transaction); err != nil {
 		return 0, err
 	}
@@ -896,10 +892,6 @@ func (dbResource *DbResource) AllocateMailBoxUid(mailBoxId int64, transaction *s
 }
 
 func (dbResource *DbResource) LockMailAccountForMailboxCreation(mailAccountId int64, transaction *sqlx.Tx) error {
-	if transaction == nil {
-		return errors.New("mail account mailbox creation lock requires a transaction")
-	}
-
 	if isSQLiteDriver(transaction.DriverName()) {
 		query, args, err := statementbuilder.Squirrel.
 			Update("mail_account").Prepared(true).
@@ -928,10 +920,6 @@ func (dbResource *DbResource) LockMailAccountForMailboxCreation(mailAccountId in
 }
 
 func (dbResource *DbResource) lockMailboxForUidAllocation(mailBoxId int64, transaction *sqlx.Tx) error {
-	if transaction == nil {
-		return errors.New("mailbox uid allocation lock requires a transaction")
-	}
-
 	if isSQLiteDriver(transaction.DriverName()) {
 		query, args, err := statementbuilder.Squirrel.
 			Update("mail_box").Prepared(true).

@@ -118,9 +118,6 @@ func parseCalendarSplitRequest(fields map[string]interface{}) (calendarSplitRequ
 
 func (collectionCRUD *DbResource) splitRecurringCalendarSeries(ctx context.Context, caller auth.SessionUser, input calendarSplitRequest, tx *sqlx.Tx) (calendarSplitResult, error) {
 	var result calendarSplitResult
-	if tx == nil {
-		return result, errors.New("series split requires a resource transaction")
-	}
 	// Action outcomes temporarily carry administrator privileges. The calendar
 	// resource boundary uses the same persisted identity as ordinary DAV writes.
 	active := &auth.SessionUser{

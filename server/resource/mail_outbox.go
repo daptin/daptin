@@ -1,7 +1,6 @@
 package resource
 
 import (
-	"errors"
 	"time"
 
 	"github.com/daptin/daptin/server/statementbuilder"
@@ -45,9 +44,6 @@ func (dbResource *DbResource) DueOutboxMail(now time.Time, tx *sqlx.Tx) ([]map[s
 // database still prevents automatic redelivery. A confirmed SMTP result replaces
 // the marker; a pre-delivery failure restores the normal bounded retry schedule.
 func (dbResource *DbResource) ClaimOutboxMail(mailID int64, now time.Time, tx *sqlx.Tx) (bool, error) {
-	if tx == nil {
-		return false, errors.New("outbox claim requires a transaction")
-	}
 	query, args, err := statementbuilder.Squirrel.Update("outbox").Prepared(true).
 		Set(goqu.Record{"retry_count": 5, "next_retry_at": nil, "last_error": OutboxSMTPUncertainPrefix + "attempt started; completion has not been recorded"}).
 		Where(goqu.Ex{"id": mailID}, outboxDueAt(now)).ToSQL()

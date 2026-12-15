@@ -25,26 +25,14 @@ func (d *mailboxStatusActionPerformer) Name() string {
 	return "mail_box.status"
 }
 
-func (d *mailboxStatusActionPerformer) DoAction(request actionresponse.Outcome, inFields map[string]interface{}, transaction *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
+func (d *mailboxStatusActionPerformer) DoAction(request actionresponse.Outcome, inFields map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
 	sessionUser, ok := inFields["sessionUser"].(*auth.SessionUser)
 	if !ok || sessionUser == nil {
 		return nil, nil, []error{fmt.Errorf("mail_box.status requires an authenticated session")}
 	}
-	tx := transaction
-	createdTx := false
-	if tx == nil {
-		var err error
-		tx, err = d.cruds["mail_box"].Connection().Beginx()
-		if err != nil {
-			return nil, nil, []error{err}
-		}
-		createdTx = true
-		defer tx.Rollback()
-	}
-	var principalErr error
-	sessionUser, principalErr = d.cruds["mail_box"].MailSessionUser(sessionUser, tx)
-	if principalErr != nil {
-		return nil, nil, []error{principalErr}
+	sessionUser, err := d.cruds["mail_box"].MailSessionUser(sessionUser, tx)
+	if err != nil {
+		return nil, nil, []error{err}
 	}
 
 	pageSize := parseMailboxStatusInt(inFields["page_size"], 50)
@@ -113,12 +101,6 @@ func (d *mailboxStatusActionPerformer) DoAction(request actionresponse.Outcome, 
 			row["latest_message"] = latest
 		}
 		statusRows = append(statusRows, row)
-	}
-
-	if createdTx {
-		if err := tx.Commit(); err != nil {
-			return nil, nil, []error{err}
-		}
 	}
 
 	payload := map[string]interface{}{

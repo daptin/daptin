@@ -58,9 +58,6 @@ func (a *calendarListSharesAction) encodeCursor(last, caller, collection daptini
 }
 
 func (a *calendarListSharesAction) DoAction(_ actionresponse.Outcome, fields map[string]interface{}, tx *sqlx.Tx) (api2go.Responder, []actionresponse.ActionResponse, []error) {
-	if tx == nil {
-		return nil, nil, []error{errors.New("calendar shares require an action transaction")}
-	}
 	caller, ok := fields["sessionUser"].(*auth.SessionUser)
 	if !ok || caller == nil || caller.UserReferenceId == daptinid.NullReferenceId {
 		return nil, nil, []error{api2go.NewHTTPError(errors.New("authentication required"), "authentication required", http.StatusUnauthorized)}

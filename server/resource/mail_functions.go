@@ -280,10 +280,6 @@ func (dbResource *DbResource) CreateInboundMailWithTransaction(obj interface{}, 
 }
 
 func (dbResource *DbResource) AppendSentMailForSender(fromAddress string, messageBytes []byte, transaction *sqlx.Tx) (map[string]interface{}, error) {
-	if transaction == nil {
-		return nil, errors.New("sent mailbox append requires a transaction")
-	}
-
 	senderAddress, err := normalizedMailAddress(fromAddress)
 	if err != nil {
 		return nil, err
@@ -351,7 +347,7 @@ func (dbResource *DbResource) appendMailMessageWithTransaction(box map[string]in
 		return nil, err
 	}
 	boxID, ok := box["id"].(int64)
-	if !ok || boxID == 0 || transaction == nil {
+	if !ok || boxID == 0 {
 		return nil, errors.New("invalid mailbox append context")
 	}
 	uid, err := dbResource.Cruds["mail_box"].AllocateMailBoxUid(boxID, transaction)

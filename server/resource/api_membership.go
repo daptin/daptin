@@ -62,9 +62,6 @@ func (*requireCurrentMembershipAction) DoAction(_ actionresponse.Outcome, fields
 	if !ok || user == nil || user.UserReferenceId == daptinid.NullReferenceId {
 		return deny()
 	}
-	if tx == nil {
-		return nil, nil, []error{errors.New("membership preflight requires an action transaction")}
-	}
 	userID, err := GetReferenceIdToIdWithTransaction(USER_ACCOUNT_TABLE_NAME, user.UserReferenceId, tx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return deny()

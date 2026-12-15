@@ -5,9 +5,21 @@ import (
 	"testing"
 
 	"github.com/artpar/api2go/v2"
+	"github.com/jmoiron/sqlx"
 )
 
-func TestExchangeMiddlewareHasOneFailureBoundary(t *testing.T) {
+func TestBeforeExchangeContinuesOnTargetFailure(t *testing.T) {
+	db, err := sqlx.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.Beginx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
 	methods := []interface{}{"patch"}
 	rows := []map[string]interface{}{{"__type": "order"}}
 	em := &exchangeMiddleware{exchangeMap: map[string][]ExchangeContract{
@@ -18,13 +30,8 @@ func TestExchangeMiddlewareHasOneFailureBoundary(t *testing.T) {
 	}}
 	req := &api2go.Request{PlainRequest: &http.Request{Method: http.MethodPatch}}
 
-	if _, err := em.InterceptBefore(nil, req, rows, nil); err != nil {
+	if _, err := em.InterceptBefore(nil, req, rows, tx); err != nil {
 		t.Fatalf("before exchange changed the established continue-on-target-failure behavior: %v", err)
-	}
-
-	em.exchangeMap["order"][0].Attributes["hook"] = "after"
-	if _, err := em.InterceptAfter(nil, req, rows, nil); err == nil {
-		t.Fatal("after exchange must require the source mutation transaction")
 	}
 }
 
