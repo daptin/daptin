@@ -66,7 +66,7 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 	linkageName string, canRefer func(string, daptinid.DaptinReferenceId) bool) (result map[string]interface{}, err error) {
 	defer func() {
 		if err != nil {
-			err = normalizeDatabaseConstraintError(err, columnNames(dbResource.model.GetColumns()))
+			err = normalizeDatabaseConstraintError(err, dbResource.model.GetColumns(), submittedAttributes(obj))
 		}
 	}()
 
