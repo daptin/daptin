@@ -3,10 +3,8 @@ package resource
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
-	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/daptin/server/statementbuilder"
 	"github.com/doug-martin/goqu/v9"
@@ -61,7 +59,7 @@ func (m *MeteringService) lockBudget(budget *MeteringBudget, tx *sqlx.Tx) error 
 
 func budgetBucket(run, metric string) string { return "agentrun:" + run + ":" + metric }
 
-func (m *MeteringService) reserveBudget(budget *MeteringBudget, decision *MeteringDecision, user *auth.SessionUser, tx *sqlx.Tx) error {
+func appendBudgetQuotaRequests(quotas []meteringQuotaRequest, budget *MeteringBudget, decision *MeteringDecision) []meteringQuotaRequest {
 	for _, limit := range []struct {
 		metric  string
 		maximum int64
@@ -70,20 +68,16 @@ func (m *MeteringService) reserveBudget(budget *MeteringBudget, decision *Meteri
 			continue
 		}
 		key := budgetBucket(budget.Run, limit.metric)
-		quota, err := m.findQuota(key, tx)
-		if errors.Is(err, errMeteringRowNotFound) {
-			quota = map[string]interface{}{"bucket_key": key, "metric": limit.metric, "maximum": limit.maximum,
-				"window_start": budget.Started, "window_end": budget.Deadline, "reserved": int64(0), "consumed": int64(0), "agentrun_id": budget.Run}
-		} else if err != nil {
-			return err
-		}
-		reservation, err := m.reserveQuota(quota, key, limit.metric, decision.ReservedMeasures[limit.metric], true, user, tx)
-		if err != nil {
-			return fmt.Errorf("run budget: %w", err)
-		}
-		decision.reservation[key] = reservation
+		quotas = append(quotas, meteringQuotaRequest{
+			reservation: meteringReservation{BucketKey: key, Metric: limit.metric, Amount: decision.ReservedMeasures[limit.metric]},
+			maximum:     limit.maximum,
+			start:       budget.Started,
+			end:         budget.Deadline,
+			run:         budget.Run,
+			hard:        true,
+		})
 	}
-	return nil
+	return quotas
 }
 
 // BudgetProgress reads the same quota rows used for admission; it owns no

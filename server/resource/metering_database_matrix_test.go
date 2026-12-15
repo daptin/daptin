@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/daptin/daptin/server/auth"
+	"github.com/daptin/daptin/server/statementbuilder"
 	"github.com/daptin/daptin/server/table_info"
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
@@ -41,14 +42,8 @@ func TestMeteringDatabaseMatrix(t *testing.T) {
 			if err := database.Ping(); err != nil {
 				t.Fatal(err)
 			}
-			config := initializeCanonicalMeteringSchema(t, database, test.dialect, map[string]bool{
-				"user_account": true,
-				"usergroup":    true,
-				"api_plan":     true,
-				"api_member":   true,
-				"api_usage":    true,
-				"api_quota":    true,
-			})
+			t.Cleanup(func() { statementbuilder.InitialiseStatementBuilder("sqlite3") })
+			config := initializeCanonicalMeteringSchema(t, database, test.dialect, nil)
 			cruds, user := newMeteringTestResources(t, database, &config)
 			runMeteringDatabaseContract(t, database, cruds, user)
 		})
@@ -148,4 +143,55 @@ func runMeteringDatabaseContract(t *testing.T, database *sqlx.DB, cruds map[stri
 		bucketKey = key
 	}
 	assertMeteringBucket(t, services[0], verify, "requests", bucketKey, accepted-1, 1)
+	if err := verify.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Race a new explicit request ID at the start of the next window. A
+	// replay must return the original reservation even when it used all quota.
+	now = now.Add(time.Minute)
+	replay := MeteringContext{RequestID: "replay-" + requestPrefix, User: user, Metering: config,
+		EstimatedMeasures: map[string]int64{"requests": 5}}
+	replayStart := make(chan struct{})
+	replays := make(chan admissionResult, 4)
+	for index := 0; index < cap(replays); index++ {
+		go func(service *MeteringService) {
+			<-replayStart
+			tx, err := database.Beginx()
+			if err != nil {
+				replays <- admissionResult{err: err}
+				return
+			}
+			defer tx.Rollback()
+			decision, err := service.Admit(replay, tx)
+			if err == nil {
+				err = tx.Commit()
+			}
+			replays <- admissionResult{decision: decision, err: err}
+		}(services[index%len(services)])
+	}
+	close(replayStart)
+	var token string
+	for index := 0; index < cap(replays); index++ {
+		result := <-replays
+		if result.err != nil {
+			t.Errorf("concurrent request replay: %v", result.err)
+			continue
+		}
+		if token == "" {
+			token = result.decision.ReservationToken
+			for key := range result.decision.reservation {
+				bucketKey = key
+			}
+		}
+		if token != result.decision.ReservationToken {
+			t.Error("concurrent replay returned a different reservation")
+		}
+	}
+	replayCheck, err := database.Beginx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replayCheck.Rollback()
+	assertMeteringBucket(t, services[0], replayCheck, "requests", bucketKey, 5, 0)
 }

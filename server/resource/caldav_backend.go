@@ -33,7 +33,10 @@ const (
 	addressObjectTable      = "contact"
 )
 
-var errDAVNotFound = errors.New("DAV resource not found")
+var (
+	errDAVNotFound          = errors.New("DAV resource not found")
+	errCalendarAccessDenied = errors.New("calendar access denied")
+)
 
 var (
 	_ caldav.Backend                       = (*DaptinDAVBackend)(nil)
@@ -238,19 +241,13 @@ func (b *DaptinDAVBackend) eachDAVRowWithTransaction(table, requestPath string, 
 
 func (b *DaptinDAVBackend) calendarCollection(owner daptinid.DaptinReferenceId, name, requestPath string, tx *sqlx.Tx) (map[string]interface{}, error) {
 	filters := []Query{{ColumnName: "user_account_id", Operator: "=", Value: owner.String()}, {ColumnName: "name", Operator: "=", Value: name}}
-	var rows []map[string]interface{}
-	var err error
-	if tx == nil {
-		rows, err = b.calendarRows(calendarCollectionTable, requestPath, filters...)
-	} else {
-		rows, err = b.calendarRowsWithTransaction(calendarCollectionTable, requestPath, tx, filters...)
-	}
+	rows, err := b.calendarRowsWithTransaction(calendarCollectionTable, requestPath, tx, filters...)
 	if err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
 		if owner != b.sessionUser.UserReferenceId {
-			return nil, webdav.NewHTTPError(http.StatusForbidden, errors.New("calendar access denied"))
+			return nil, webdav.NewHTTPError(http.StatusForbidden, errCalendarAccessDenied)
 		}
 		return nil, webdav.NewHTTPError(http.StatusNotFound, errDAVNotFound)
 	}
@@ -260,14 +257,23 @@ func (b *DaptinDAVBackend) calendarCollection(owner daptinid.DaptinReferenceId, 
 func (b *DaptinDAVBackend) calendarObjectRow(requestPath string, collection map[string]interface{}, tx *sqlx.Tx) (map[string]interface{}, error) {
 	filters := []Query{{ColumnName: "rpath", Operator: "=", Value: path.Clean(requestPath)},
 		{ColumnName: "collection_id", Operator: "=", Value: fmt.Sprint(collection["reference_id"])}}
-	var rows []map[string]interface{}
-	var err error
-	if tx == nil {
-		rows, err = b.calendarRows(calendarObjectTable, requestPath, filters...)
-	} else {
-		rows, err = b.calendarRowsWithTransaction(calendarObjectTable, requestPath, tx, filters...)
-	}
+	rows, err := b.calendarRowsWithTransaction(calendarObjectTable, requestPath, tx, filters...)
 	return firstDAVObjectRow(rows, err)
+}
+
+func finishCalendarRead(tx *sqlx.Tx, readErr error) error {
+	if readErr != nil && !errors.Is(readErr, errDAVNotFound) && !errors.Is(readErr, errCalendarAccessDenied) {
+		var resourceErr api2go.HTTPError
+		if !errors.As(readErr, &resourceErr) || (resourceErr.Status() != http.StatusForbidden && resourceErr.Status() != http.StatusNotFound) {
+			return readErr
+		}
+	}
+	// A hidden or missing row still completes the resource lookup. Keep its
+	// metering, and any completed collection lookup, before returning the DAV status.
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return readErr
 }
 
 func (b *DaptinDAVBackend) calendarEditAllowed(collection map[string]interface{}, tx *sqlx.Tx, create bool) bool {
@@ -703,22 +709,25 @@ func (b *DaptinDAVBackend) ListCalendars(_ context.Context, requestedPath string
 		return nil, err
 	}
 	home := b.prefix + "/" + owner.String() + "/calendars/"
-	rows, err := b.calendarRows(calendarCollectionTable, home, Query{ColumnName: "user_account_id", Operator: "=", Value: owner.String()})
-	if err != nil {
-		return nil, err
-	}
-	result := make([]caldav.Calendar, 0, len(rows))
 	tx, err := b.cruds[calendarCollectionTable].Connection().Beginx()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	rows, err := b.calendarRowsWithTransaction(calendarCollectionTable, home, tx, Query{ColumnName: "user_account_id", Operator: "=", Value: owner.String()})
+	if err != nil {
+		return nil, err
+	}
+	result := make([]caldav.Calendar, 0, len(rows))
 	collectionTable, eventTable := b.calendarTablePermissions(tx)
 	for _, row := range rows {
 		name := fmt.Sprint(row["name"])
 		calendar := caldav.Calendar{Path: home + name + "/", Name: name, DisplayName: StringOrEmpty(row["display_name"]), Description: fmt.Sprint(row["description"]), Color: StringOrEmpty(row["color"]), SupportedComponentSet: []string{ical.CompEvent, ical.CompToDo, ical.CompJournal}}
 		b.calendarPrivileges(&calendar, row, collectionTable, eventTable, tx)
 		result = append(result, calendar)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -728,18 +737,21 @@ func (b *DaptinDAVBackend) GetCalendar(_ context.Context, requestPath string) (*
 	if err != nil {
 		return nil, err
 	}
-	row, err := b.calendarCollection(owner, name, requestPath, nil)
-	if err != nil {
-		return nil, err
-	}
-	calendar := &caldav.Calendar{Path: b.prefix + "/" + owner.String() + "/calendars/" + name + "/", Name: name, DisplayName: StringOrEmpty(row["display_name"]), Description: fmt.Sprint(row["description"]), Color: StringOrEmpty(row["color"]), SupportedComponentSet: []string{ical.CompEvent, ical.CompToDo, ical.CompJournal}}
 	tx, err := b.cruds[calendarCollectionTable].Connection().Beginx()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	row, err := b.calendarCollection(owner, name, requestPath, tx)
+	if err != nil {
+		return nil, finishCalendarRead(tx, err)
+	}
+	calendar := &caldav.Calendar{Path: b.prefix + "/" + owner.String() + "/calendars/" + name + "/", Name: name, DisplayName: StringOrEmpty(row["display_name"]), Description: fmt.Sprint(row["description"]), Color: StringOrEmpty(row["color"]), SupportedComponentSet: []string{ical.CompEvent, ical.CompToDo, ical.CompJournal}}
 	collectionTable, eventTable := b.calendarTablePermissions(tx)
 	b.calendarPrivileges(calendar, row, collectionTable, eventTable, tx)
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return calendar, nil
 }
 
@@ -806,12 +818,17 @@ func (b *DaptinDAVBackend) GetCalendarObject(_ context.Context, requestPath stri
 	if err != nil {
 		return nil, err
 	}
-	collection, err := b.calendarCollection(owner, name, requestPath, nil)
+	tx, err := b.cruds[calendarCollectionTable].Connection().Beginx()
 	if err != nil {
 		return nil, err
 	}
-	row, err := b.calendarObjectRow(requestPath, collection, nil)
+	defer tx.Rollback()
+	collection, err := b.calendarCollection(owner, name, requestPath, tx)
 	if err != nil {
+		return nil, finishCalendarRead(tx, err)
+	}
+	row, err := b.calendarObjectRow(requestPath, collection, tx)
+	if err := finishCalendarRead(tx, err); err != nil {
 		return nil, err
 	}
 	object, err := b.calendarObject(row, collection)
@@ -823,13 +840,18 @@ func (b *DaptinDAVBackend) ListCalendarObjects(_ context.Context, requestPath st
 	if err != nil {
 		return nil, err
 	}
-	collection, err := b.calendarCollection(owner, name, requestPath, nil)
+	tx, err := b.cruds[calendarCollectionTable].Connection().Beginx()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := b.calendarRows(calendarObjectTable, requestPath,
-		Query{ColumnName: "collection_id", Operator: "=", Value: fmt.Sprint(collection["reference_id"])})
+	defer tx.Rollback()
+	collection, err := b.calendarCollection(owner, name, requestPath, tx)
 	if err != nil {
+		return nil, finishCalendarRead(tx, err)
+	}
+	rows, err := b.calendarRowsWithTransaction(calendarObjectTable, requestPath, tx,
+		Query{ColumnName: "collection_id", Operator: "=", Value: fmt.Sprint(collection["reference_id"])})
+	if err := finishCalendarRead(tx, err); err != nil {
 		return nil, err
 	}
 	result := make([]caldav.CalendarObject, 0, len(rows))

@@ -20,12 +20,24 @@ const RequireCurrentMembershipActionName = "api_member.require_current"
 // findActiveAPIMember is the membership selection authority shared by quota
 // accounting and explicit eligibility checks. Selection itself is not a gate.
 func findActiveAPIMember(userID int64, tx *sqlx.Tx) (map[string]interface{}, error) {
-	query, args, err := statementbuilder.Squirrel.Select("*").Prepared(true).From("api_member").
-		Where(goqu.Ex{"user_account_id": userID, "status": "active"}).Order(goqu.I("id").Desc()).Limit(1).ToSQL()
+	account, membership := goqu.T(USER_ACCOUNT_TABLE_NAME), goqu.T("api_member")
+	query, args, err := statementbuilder.Squirrel.Select(membership.All()).Prepared(true).From(account).
+		LeftJoin(membership, goqu.On(membership.Col("user_account_id").Eq(account.Col("id")), membership.Col("status").Eq("active"))).
+		Where(account.Col("id").Eq(userID)).Order(membership.Col("id").Desc()).Limit(1).ToSQL()
 	if err != nil {
 		return nil, err
 	}
-	return querySingleMeteringRow("api_member", tx, query, args...)
+	member, err := querySingleMeteringRow("api_member", tx, query, args...)
+	if errors.Is(err, errMeteringRowNotFound) {
+		return nil, errors.New("metering account does not exist")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if member["id"] == nil {
+		return nil, errMeteringRowNotFound
+	}
+	return member, nil
 }
 
 func apiMemberCurrent(member map[string]interface{}, now time.Time) bool {

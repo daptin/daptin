@@ -1,14 +1,85 @@
 package main
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestDAVReadTransactionMeteringRealE2E(t *testing.T) {
+	schema := strings.Replace(davE2EAccessSchema, "  - TableName: collection\n", `  - TableName: collection
+    Metering:
+      Enabled: true
+      MeterType: requests
+      CostExpr: "1"
+`, 1)
+	fixture := startDaptinE2E(t, transportE2EDaptinOptions{schema: schema})
+	base, client := fixture.URL, fixture.Client
+	admin := fixture.SignupAdmin(t)
+	ftpE2ESetConfig(t, client, base, admin, "caldav.enable", "true")
+	transportE2EPostJSON(t, client, base+"/action/world/restart_daptin", admin, map[string]interface{}{"attributes": map[string]interface{}{}})
+	waitForAdminRestart(t, client, base)
+	owner := accessGroupsE2ESignupSigninUser(t, client, base, admin, "dav-read-tx-owner")
+	outsider := accessGroupsE2ESignupSigninUser(t, client, base, admin, "dav-read-tx-outsider")
+	ownerID := accessGroupsE2EFindResourceID(t, client, base, admin, "user_account", "email", "dav-read-tx-owner@test.local")
+	outsiderID := accessGroupsE2EFindResourceID(t, client, base, admin, "user_account", "email", "dav-read-tx-outsider@test.local")
+	collection := "/caldav/" + ownerID + "/calendars/read-tx/"
+	event := collection + "event.ics"
+	davE2EExpect(t, davE2ERequest(client, "MKCOL", base+collection, owner, "", "", nil), http.StatusCreated)
+	davE2EExpect(t, davE2ERequest(client, http.MethodPut, base+event, owner, "text/calendar", davE2ECalendarA, nil), http.StatusCreated)
+
+	readCounts := func(t *testing.T, path, account string) map[string]int {
+		t.Helper()
+		query := url.QueryEscape(fmt.Sprintf(`[{"column":"endpoint","operator":"is","value":%q}]`, path))
+		ledger := accessGroupsE2ERequestJSON(t, client, http.MethodGet, base+"/api/api_usage?query="+query, admin, nil, http.StatusOK)
+		counts := map[string]int{}
+		for _, row := range accessGroupsE2EDataArray(t, ledger) {
+			attrs := row.(map[string]interface{})["attributes"].(map[string]interface{})
+			if attrs["method"] != http.MethodGet || attrs["user_account_id"] != account {
+				continue
+			}
+			if attrs["state"] != "completed" {
+				t.Fatalf("lookup left incomplete metering: %#v", attrs)
+			}
+			counts[attrs["entity_type"].(string)]++
+		}
+		return counts
+	}
+	checkRead := func(t *testing.T, path, token, account string, status, calendarReads int) {
+		t.Helper()
+		before := readCounts(t, path, account)
+		davE2EExpect(t, davE2ERequest(client, http.MethodGet, base+path, token, "", "", nil), status)
+		after := readCounts(t, path, account)
+		if collections, calendars := after["collection"]-before["collection"], after["calendar"]-before["calendar"]; collections != 1 || calendars != calendarReads {
+			t.Fatalf("lookup added %d collection and %d calendar reads, want 1 and %d", collections, calendars, calendarReads)
+		}
+	}
+
+	t.Run("found", func(t *testing.T) {
+		checkRead(t, event, owner, ownerID, http.StatusOK, 1)
+	})
+	t.Run("missing event", func(t *testing.T) {
+		checkRead(t, collection+"missing.ics", owner, ownerID, http.StatusNotFound, 1)
+	})
+	t.Run("hidden collection", func(t *testing.T) {
+		checkRead(t, event, outsider, outsiderID, http.StatusForbidden, 0)
+	})
+	t.Run("malformed event", func(t *testing.T) {
+		brokenEvent := collection + "broken.ics"
+		broken := strings.Replace(davE2ECalendarA, "UID:dav-condition-test", "UID:dav-read-tx-broken", 1)
+		davE2EExpect(t, davE2ERequest(client, http.MethodPut, base+brokenEvent, owner, "text/calendar", broken, nil), http.StatusCreated)
+		id := accessGroupsE2EFindResourceID(t, client, base, admin, "calendar", "rpath", brokenEvent)
+		accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/calendar/"+id, admin,
+			accessGroupsE2ERecordPayload("calendar", id, map[string]interface{}{"content": base64.StdEncoding.EncodeToString([]byte("malformed iCalendar data"))}), http.StatusOK)
+		checkRead(t, brokenEvent, owner, ownerID, http.StatusInternalServerError, 1)
+	})
+}
 
 func TestDAVCalendarQuerySelectionRealE2E(t *testing.T) {
 	requireRealE2E(t)

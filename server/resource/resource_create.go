@@ -2,6 +2,7 @@ package resource
 
 import (
 	"crypto/md5"
+	"database/sql"
 	"github.com/daptin/daptin/server/actionresponse"
 	daptinid "github.com/daptin/daptin/server/id"
 	"net/http"
@@ -36,8 +37,16 @@ import (
 // - 204 No Content: Resource created with a client generated ID, and no fields were modified by
 //   the server
 
+var errResourceAlreadyExists = errors.New("resource already exists")
+
 func (dbResource *DbResource) CreateWithoutFilter(obj interface{}, req api2go.Request, createTransaction *sqlx.Tx) (result map[string]interface{}, err error) {
-	return dbResource.createWithoutFilter(obj, req, createTransaction, dbResource.model.GetDefaultPermission(), func(namespace string, referenceID daptinid.DaptinReferenceId) bool {
+	return dbResource.createWithUniqueKey(obj, req, createTransaction, "")
+}
+
+// createWithUniqueKey runs the usual resource creation path. For an internal
+// caller supplying a unique column, a concurrent insert can win creation.
+func (dbResource *DbResource) createWithUniqueKey(obj interface{}, req api2go.Request, createTransaction *sqlx.Tx, uniqueColumn string) (map[string]interface{}, error) {
+	return dbResource.insertResource(obj, req, createTransaction, dbResource.model.GetDefaultPermission(), func(namespace string, referenceID daptinid.DaptinReferenceId) bool {
 		permission := getRowPermissionByReference(namespace, referenceID, nil, createTransaction)
 		user, _ := req.PlainRequest.Context().Value("user").(*auth.SessionUser)
 		if user == nil {
@@ -45,7 +54,7 @@ func (dbResource *DbResource) CreateWithoutFilter(obj interface{}, req api2go.Re
 		}
 		return IsAdminWithTransaction(user, createTransaction) ||
 			permission.CanRefer(user.UserReferenceId, user.Groups, dbResource.AdministratorGroupId)
-	})
+	}, uniqueColumn)
 }
 
 func (dbResource *DbResource) createWithoutFilterAfterAuthorization(obj interface{}, req api2go.Request,
@@ -56,6 +65,11 @@ func (dbResource *DbResource) createWithoutFilterAfterAuthorization(obj interfac
 
 func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Request, createTransaction *sqlx.Tx,
 	initialPermission int64, canRefer func(string, daptinid.DaptinReferenceId) bool) (result map[string]interface{}, err error) {
+	return dbResource.insertResource(obj, req, createTransaction, initialPermission, canRefer, "")
+}
+
+func (dbResource *DbResource) insertResource(obj interface{}, req api2go.Request, createTransaction *sqlx.Tx,
+	initialPermission int64, canRefer func(string, daptinid.DaptinReferenceId) bool, uniqueColumn string) (result map[string]interface{}, err error) {
 	defer func() {
 		if err != nil {
 			err = normalizeDatabaseConstraintError(err, dbResource.model.GetName(), dbResource.model.GetColumns())
@@ -432,22 +446,44 @@ func (dbResource *DbResource) createWithoutFilter(obj interface{}, req api2go.Re
 		valsList = append(valsList, sessionUser.UserId)
 	}
 
-	query, vals, err := statementbuilder.Squirrel.
-		Insert(dbResource.model.GetName()).Cols(colsList...).Prepared(true).Vals(valsList).ToSQL()
+	insert := statementbuilder.Squirrel.Insert(dbResource.model.GetName()).Cols(colsList...).Prepared(true).Vals(valsList)
+	if uniqueColumn != "" && createTransaction.DriverName() != "mysql" {
+		insert = insert.OnConflict(goqu.DoNothing())
+	}
+	query, vals, err := insert.ToSQL()
 
 	if err != nil {
 		log.Errorf("438 Failed to create insert query: %v", err)
 		return nil, err
 	}
+	if uniqueColumn != "" && createTransaction.DriverName() == "mysql" {
+		// Use a no-op upsert to take the exclusive duplicate-key lock.
+		// goqu adds INSERT IGNORE to MySQL upserts, which also suppresses
+		// unrelated data errors.
+		query += " ON DUPLICATE KEY UPDATE `id` = `id`"
+	}
 
-	_, err = createTransaction.Exec(query, vals...)
+	inserted, err := createTransaction.Exec(query, vals...)
 	if err != nil {
 		log.Errorf("[431] Failed to execute insert query: %v, vals [%v]", query, vals)
 		return nil, err
 	}
+	if uniqueColumn != "" {
+		count, err := inserted.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if count == 0 {
+			return nil, errResourceAlreadyExists
+		}
+	}
 	createdResource, err := dbResource.GetReferenceIdToObjectWithTransaction(dbResource.model.GetName(), newObjectReferenceId, createTransaction)
 
 	if err != nil {
+		// MySQL's clientFoundRows option can report a no-op as one row.
+		if uniqueColumn != "" && createTransaction.DriverName() == "mysql" && errors.Is(err, sql.ErrNoRows) {
+			return nil, errResourceAlreadyExists
+		}
 		log.Errorf("[453] Failed to select the newly created entry: [%v][%v] %v",
 			dbResource.model.GetName(), newObjectReferenceId, err)
 		return nil, err

@@ -154,7 +154,7 @@ func IsMeteringSystemTable(tableName string) bool {
 	return meteringSystemTables[tableName]
 }
 
-func (m *MeteringService) Admit(ctx MeteringContext, tx *sqlx.Tx) (*MeteringDecision, error) {
+func (m *MeteringService) Admit(ctx MeteringContext, tx *sqlx.Tx) (_ *MeteringDecision, admissionErr error) {
 	decision := &MeteringDecision{}
 	config := normalizeMeteringConfig(ctx.Metering)
 	if !MeteringConfigActive(config) && ctx.Budget == nil {
@@ -203,10 +203,6 @@ func (m *MeteringService) Admit(ctx MeteringContext, tx *sqlx.Tx) (*MeteringDeci
 	decision.Enabled = true
 	decision.config = config
 	if config.Enabled {
-		if err := m.lockMeteringUser(ctx.User.UserId, tx); err != nil {
-			return nil, err
-		}
-
 		member, memberErr := m.findActiveMember(ctx.User.UserId, tx)
 		if memberErr == nil {
 			decision.Member = member
@@ -249,7 +245,8 @@ func (m *MeteringService) Admit(ctx MeteringContext, tx *sqlx.Tx) (*MeteringDeci
 	if requestID == "" && ctx.Request != nil {
 		requestID = strings.TrimSpace(ctx.Request.Header.Get("X-Request-ID"))
 	}
-	if requestID == "" {
+	explicitRequestID := requestID != ""
+	if !explicitRequestID {
 		requestID = uuid.Must(uuid.NewV7()).String()
 	}
 	if len(requestID) > 128 {
@@ -257,48 +254,74 @@ func (m *MeteringService) Admit(ctx MeteringContext, tx *sqlx.Tx) (*MeteringDeci
 	}
 	decision.RequestID = requestID
 	decision.ReservationToken = uuid.Must(uuid.NewV7()).String()
-	decision.reservation = make(map[string]meteringReservation, len(limits))
 
-	existing, err := m.findUsageByRequestID(requestID, tx)
-	if err == nil {
-		existingUserID, conversionErr := ResourceRowInt64(existing["user_account_id"])
-		if conversionErr != nil {
-			return nil, fmt.Errorf("invalid api_usage user_account_id: %w", conversionErr)
-		}
-		if existingUserID <= 0 {
-			return nil, errors.New("invalid api_usage user_account_id: must be positive")
-		}
-		if existingUserID != ctx.User.UserId {
-			return nil, errors.New("metering request_id belongs to another user")
-		}
-		existingDecision, err := m.existingDecision(existing, config, tx)
+	if explicitRequestID {
+		existing, err := m.findUsageByRequestID(requestID, tx)
 		if err == nil {
-			capture.register(existingDecision, owner)
+			return m.reuseAdmission(existing, config, owner, capture, tx)
 		}
-		return existingDecision, err
-	}
-	if !errors.Is(err, errMeteringRowNotFound) {
-		return nil, err
-	}
-	for _, limit := range limits {
-		reservation, reserveErr := m.reserve(decision, limit, estimated[limit.Metric], ctx.User, tx)
-		if reserveErr != nil {
-			return nil, reserveErr
-		}
-		decision.reservation[reservation.BucketKey] = reservation
-	}
-	if ctx.Budget != nil {
-		if err := m.reserveBudget(ctx.Budget, decision, ctx.User, tx); err != nil {
+		if !errors.Is(err, errMeteringRowNotFound) {
 			return nil, err
 		}
+	}
+
+	now := m.now()
+	quotas := make([]meteringQuotaRequest, 0, len(limits))
+	for _, limit := range limits {
+		quota, err := planQuotaRequest(decision, limit, now)
+		if err != nil {
+			return nil, err
+		}
+		quotas = append(quotas, quota)
+	}
+	if ctx.Budget != nil {
+		quotas = appendBudgetQuotaRequests(quotas, ctx.Budget, decision)
+	}
+	// Completion locks the same keys in lexical order.
+	sort.Slice(quotas, func(i, j int) bool {
+		return quotas[i].reservation.BucketKey < quotas[j].reservation.BucketKey
+	})
+	decision.reservation = make(map[string]meteringReservation, len(quotas))
+	for _, quota := range quotas {
+		decision.reservation[quota.reservation.BucketKey] = quota.reservation
 	}
 	reservationJSON, err := json.MarshalToString(decision.reservation)
 	if err != nil {
 		return nil, err
 	}
-	usage, err := m.insertAdmission(ctx, decision, reservationJSON, tx)
+
+	if explicitRequestID {
+		if _, err := tx.Exec("SAVEPOINT metering_admission"); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if admissionErr != nil {
+				_, err := tx.Exec("ROLLBACK TO SAVEPOINT metering_admission")
+				admissionErr = errors.Join(admissionErr, err)
+			}
+			if _, err := tx.Exec("RELEASE SAVEPOINT metering_admission"); err != nil {
+				admissionErr = errors.Join(admissionErr, err)
+			}
+		}()
+	}
+
+	// The unique usage key claims external request IDs before reserving quota.
+	// A replay therefore succeeds even if the first admission filled the bucket.
+	usage, err := m.insertAdmission(ctx, decision, reservationJSON, explicitRequestID, tx)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, errResourceAlreadyExists) {
+			return nil, err
+		}
+		existing, readErr := m.findConflictingAdmission(requestID, tx)
+		if readErr != nil {
+			return nil, errors.Join(err, readErr)
+		}
+		return m.reuseAdmission(existing, config, owner, capture, tx)
+	}
+	for _, quota := range quotas {
+		if err := m.reserveQuota(quota, owner, tx); err != nil {
+			return nil, err
+		}
 	}
 	decision.UsageID, err = ResourceRowInt64(usage["id"])
 	if err != nil {
@@ -665,7 +688,7 @@ func hydrateMeteringContext(ctx MeteringContext, usage map[string]interface{}) M
 	return ctx
 }
 
-func (m *MeteringService) insertAdmission(ctx MeteringContext, decision *MeteringDecision, reservationJSON string, tx *sqlx.Tx) (map[string]interface{}, error) {
+func (m *MeteringService) insertAdmission(ctx MeteringContext, decision *MeteringDecision, reservationJSON string, explicitRequestID bool, tx *sqlx.Tx) (map[string]interface{}, error) {
 	now := m.now()
 	lease := ctx.ReservationTTL
 	if lease <= 0 {
@@ -701,8 +724,12 @@ func (m *MeteringService) insertAdmission(ctx MeteringContext, decision *Meterin
 	}
 	request := api2go.Request{PlainRequest: (&http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/api_usage"}}).
 		WithContext(context.WithValue(WithMeteringInternal(context.Background()), "user", m.internalUser(ctx.User)))}
-	_, err = (*m.cruds)["api_usage"].CreateWithoutFilter(
-		api2go.NewApi2GoModelWithData("api_usage", nil, 0, nil, record), request, tx)
+	var uniqueColumn string
+	if explicitRequestID {
+		uniqueColumn = "request_id"
+	}
+	_, err = (*m.cruds)["api_usage"].createWithUniqueKey(
+		api2go.NewApi2GoModelWithData("api_usage", nil, 0, nil, record), request, tx, uniqueColumn)
 	if err != nil {
 		return nil, fmt.Errorf("create metering admission: %w", err)
 	}
@@ -767,71 +794,137 @@ func (m *MeteringService) RecordResponseBody(user *auth.SessionUser, reservation
 	return err
 }
 
-func (m *MeteringService) reserve(decision *MeteringDecision, limit meteringLimit, amount int64, user *auth.SessionUser, tx *sqlx.Tx) (meteringReservation, error) {
-	windowStart, windowEnd, err := meteringWindow(limit.Window, decision.Member, m.now())
-	if err != nil {
-		return meteringReservation{}, err
-	}
-	bucketKey := fmt.Sprintf("%d:%d:%s:%s:%d", decision.PlanID, decision.MemberID, limit.Metric, limit.Window, windowStart.Unix())
-	memberUserID, err := ResourceRowInt64(decision.Member["user_account_id"])
-	if err != nil {
-		return meteringReservation{}, fmt.Errorf("invalid api_member user_account_id: %w", err)
-	}
-	if memberUserID <= 0 {
-		return meteringReservation{}, errors.New("invalid api_member user_account_id: must be positive")
-	}
-	quota, err := m.findQuota(bucketKey, tx)
-	if errors.Is(err, errMeteringRowNotFound) {
-		quota = map[string]interface{}{"bucket_key": bucketKey, "metric": limit.Metric, "window_start": windowStart,
-			"window_end": windowEnd, "maximum": limit.Maximum, "reserved": int64(0), "consumed": int64(0),
-			"api_plan_id":   daptinid.InterfaceToDIR(decision.Plan["reference_id"]).String(),
-			"api_member_id": daptinid.InterfaceToDIR(decision.Member["reference_id"]).String()}
-	} else if err != nil {
-		return meteringReservation{}, err
-	}
-	return m.reserveQuota(quota, bucketKey, limit.Metric, amount, limit.Mode == "hard", user, tx)
+type meteringQuotaRequest struct {
+	reservation meteringReservation
+	maximum     int64
+	start       time.Time
+	end         time.Time
+	plan        daptinid.DaptinReferenceId
+	member      daptinid.DaptinReferenceId
+	run         string
+	hard        bool
 }
 
-func (m *MeteringService) reserveQuota(quota map[string]interface{}, bucketKey, metric string, amount int64, hard bool, user *auth.SessionUser, tx *sqlx.Tx) (meteringReservation, error) {
+func planQuotaRequest(decision *MeteringDecision, limit meteringLimit, now time.Time) (meteringQuotaRequest, error) {
+	windowStart, windowEnd, err := meteringWindow(limit.Window, decision.Member, now)
+	if err != nil {
+		return meteringQuotaRequest{}, err
+	}
+	memberUserID, err := ResourceRowInt64(decision.Member["user_account_id"])
+	if err != nil {
+		return meteringQuotaRequest{}, err
+	}
+	if memberUserID <= 0 {
+		return meteringQuotaRequest{}, errors.New("invalid api_member user_account_id: must be positive")
+	}
+	bucketKey := fmt.Sprintf("%d:%d:%s:%s:%d", decision.PlanID, decision.MemberID, limit.Metric, limit.Window, windowStart.Unix())
+	return meteringQuotaRequest{
+		reservation: meteringReservation{BucketKey: bucketKey, Metric: limit.Metric, Amount: decision.ReservedMeasures[limit.Metric]},
+		maximum:     limit.Maximum,
+		start:       windowStart,
+		end:         windowEnd,
+		plan:        daptinid.InterfaceToDIR(decision.Plan["reference_id"]),
+		member:      daptinid.InterfaceToDIR(decision.Member["reference_id"]),
+		hard:        limit.Mode == "hard",
+	}, nil
+}
+
+func (m *MeteringService) reserveQuota(request meteringQuotaRequest, user *auth.SessionUser, tx *sqlx.Tx) error {
+	reservation := request.reservation
+	quota, err := m.findQuotaForReservation(reservation.BucketKey, tx)
+	if errors.Is(err, errMeteringRowNotFound) {
+		if err := checkQuotaCapacity(reservation, request.hard, request.maximum, 0, reservation.Amount); err != nil {
+			return err
+		}
+		createErr := m.createQuotaBucket(request, user, tx)
+		if !errors.Is(createErr, errResourceAlreadyExists) {
+			return createErr
+		}
+		// Another transaction created this window. Use its current counters.
+		quota, err = m.findQuota(reservation.BucketKey, tx)
+	}
+	if err != nil {
+		return err
+	}
+
 	maximum, err := ResourceRowInt64(quota["maximum"])
 	if err != nil {
-		return meteringReservation{}, fmt.Errorf("invalid api_quota maximum: %w", err)
+		return fmt.Errorf("invalid api_quota maximum: %w", err)
 	}
 	reserved, err := ResourceRowInt64(quota["reserved"])
 	if err != nil {
-		return meteringReservation{}, fmt.Errorf("invalid api_quota reserved: %w", err)
+		return fmt.Errorf("invalid api_quota reserved: %w", err)
 	}
 	consumed, err := ResourceRowInt64(quota["consumed"])
 	if err != nil {
-		return meteringReservation{}, fmt.Errorf("invalid api_quota consumed: %w", err)
+		return fmt.Errorf("invalid api_quota consumed: %w", err)
 	}
-	updatedReserved, overflow := addInt64(reserved, amount)
+	updatedReserved, overflow := addInt64(reserved, reservation.Amount)
 	if overflow {
-		return meteringReservation{}, errors.New("metering quota reservation overflow")
+		return errors.New("metering quota reservation overflow")
 	}
-	if hard && maximum >= 0 && (consumed > maximum || updatedReserved > maximum-consumed) {
-		message := fmt.Sprintf("%s limit exceeded", metric)
-		return meteringReservation{}, api2go.NewHTTPError(errors.New(message), "insufficient_quota", http.StatusPaymentRequired)
+	if err := checkQuotaCapacity(reservation, request.hard, maximum, consumed, updatedReserved); err != nil {
+		return err
 	}
-	request := api2go.Request{PlainRequest: (&http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/api_quota"}}).
+	quotaResource := (*m.cruds)["api_quota"]
+	model := api2go.NewApi2GoModelWithData("api_quota", quotaResource.TableInfo().Columns,
+		int64(quotaResource.TableInfo().DefaultPermission), quotaResource.TableInfo().Relations, quota)
+	model.SetAttributes(map[string]interface{}{"reserved": updatedReserved})
+	req := api2go.Request{PlainRequest: (&http.Request{Method: http.MethodPatch,
+		URL: &url.URL{Path: "/api_quota/" + daptinid.InterfaceToDIR(quota["reference_id"]).String()}}).
 		WithContext(context.WithValue(WithMeteringInternal(context.Background()), "user", m.internalUser(user)))}
-	if quota["reference_id"] == nil {
-		quota["reserved"] = updatedReserved
-		if _, err := (*m.cruds)["api_quota"].CreateWithoutFilter(
-			api2go.NewApi2GoModelWithData("api_quota", nil, 0, nil, quota), request, tx); err != nil {
-			return meteringReservation{}, fmt.Errorf("create metering quota: %w", err)
-		}
-	} else {
-		quotaModel := api2go.NewApi2GoModelWithData("api_quota", (*m.cruds)["api_quota"].TableInfo().Columns,
-			int64((*m.cruds)["api_quota"].TableInfo().DefaultPermission), (*m.cruds)["api_quota"].TableInfo().Relations, quota)
-		quotaModel.SetAttributes(map[string]interface{}{"reserved": updatedReserved})
-		request.PlainRequest.Method = http.MethodPatch
-		request.PlainRequest.URL.Path += "/" + daptinid.InterfaceToDIR(quota["reference_id"]).String()
-		if _, err := (*m.cruds)["api_quota"].UpdateWithoutFilters(quotaModel, request, tx); err != nil {
-			return meteringReservation{}, fmt.Errorf("update metering quota: %w", err)
-		}
+	if _, err := quotaResource.UpdateWithoutFilters(model, req, tx); err != nil {
+		return fmt.Errorf("update metering quota: %w", err)
 	}
-	return meteringReservation{BucketKey: bucketKey, Metric: metric, Amount: amount}, nil
+	return nil
+}
+
+func checkQuotaCapacity(reservation meteringReservation, hard bool, maximum, consumed, updatedReserved int64) error {
+	if hard && maximum >= 0 && (consumed > maximum || updatedReserved > maximum-consumed) {
+		return api2go.NewHTTPError(fmt.Errorf("%s limit exceeded", reservation.Metric), "insufficient_quota", http.StatusPaymentRequired)
+	}
+	return nil
+}
+
+func (m *MeteringService) createQuotaBucket(request meteringQuotaRequest, user *auth.SessionUser, tx *sqlx.Tx) error {
+	reservation := request.reservation
+	quota := map[string]interface{}{
+		"bucket_key": reservation.BucketKey, "metric": reservation.Metric, "window_start": request.start,
+		"window_end": request.end, "maximum": request.maximum, "consumed": int64(0), "reserved": reservation.Amount,
+	}
+	if request.run != "" {
+		quota["agentrun_id"] = request.run
+	} else {
+		quota["api_plan_id"] = request.plan.String()
+		quota["api_member_id"] = request.member.String()
+	}
+	req := api2go.Request{PlainRequest: (&http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/api_quota"}}).
+		WithContext(context.WithValue(WithMeteringInternal(context.Background()), "user", m.internalUser(user)))}
+	_, err := (*m.cruds)["api_quota"].createWithUniqueKey(
+		api2go.NewApi2GoModelWithData("api_quota", nil, 0, nil, quota), req, tx, "bucket_key")
+	if err != nil {
+		return fmt.Errorf("create metering quota: %w", err)
+	}
+	return nil
+}
+
+func (m *MeteringService) reuseAdmission(usage map[string]interface{}, config *table_info.MeteringConfig,
+	owner *auth.SessionUser, capture *MeteringPayloadCapture, tx *sqlx.Tx) (*MeteringDecision, error) {
+	userID, err := ResourceRowInt64(usage["user_account_id"])
+	if err != nil {
+		return nil, fmt.Errorf("invalid api_usage user_account_id: %w", err)
+	}
+	if userID <= 0 {
+		return nil, errors.New("invalid api_usage user_account_id: must be positive")
+	}
+	if userID != owner.UserId {
+		return nil, errors.New("metering request_id belongs to another user")
+	}
+	decision, err := m.existingDecision(usage, config, tx)
+	if err == nil {
+		capture.register(decision, owner)
+	}
+	return decision, err
 }
 
 func (m *MeteringService) existingDecision(usage map[string]interface{}, config *table_info.MeteringConfig, tx *sqlx.Tx) (*MeteringDecision, error) {
@@ -1095,18 +1188,6 @@ func addInt64(left, right int64) (int64, bool) {
 	return left + right, false
 }
 
-func (m *MeteringService) lockMeteringUser(userID int64, tx *sqlx.Tx) error {
-	query, arguments, err := statementbuilder.Squirrel.Select("id").Prepared(true).From(USER_ACCOUNT_TABLE_NAME).
-		Where(goqu.Ex{"id": userID}).Limit(1).ForUpdate(goqu.Wait).ToSQL()
-	if err != nil {
-		return err
-	}
-	if _, err := querySingleMeteringRow(USER_ACCOUNT_TABLE_NAME, tx, query, arguments...); err != nil {
-		return fmt.Errorf("lock metering user: %w", err)
-	}
-	return nil
-}
-
 func (m *MeteringService) findActiveMember(userID int64, tx *sqlx.Tx) (map[string]interface{}, error) {
 	return findActiveAPIMember(userID, tx)
 }
@@ -1138,6 +1219,20 @@ func (m *MeteringService) findUsageByRequestID(requestID string, tx *sqlx.Tx) (m
 	return querySingleMeteringRow("api_usage", tx, query, arguments...)
 }
 
+func (m *MeteringService) findConflictingAdmission(requestID string, tx *sqlx.Tx) (map[string]interface{}, error) {
+	if tx.DriverName() != "mysql" {
+		return m.findUsageByRequestID(requestID, tx)
+	}
+	// Read the committed winner even if an earlier read established an
+	// InnoDB REPEATABLE READ snapshot before the conflicting insert.
+	query, args, err := statementbuilder.Squirrel.Select("*").From("api_usage").Prepared(true).
+		Where(goqu.Ex{"request_id": requestID}).Limit(1).ForUpdate(goqu.Wait).ToSQL()
+	if err != nil {
+		return nil, err
+	}
+	return querySingleMeteringRow("api_usage", tx, query, args...)
+}
+
 func (m *MeteringService) findUsageByToken(token string, tx *sqlx.Tx) (map[string]interface{}, error) {
 	if token == "" {
 		return nil, errors.New("metering reservation token is required")
@@ -1148,6 +1243,22 @@ func (m *MeteringService) findUsageByToken(token string, tx *sqlx.Tx) (map[strin
 		return nil, err
 	}
 	return querySingleMeteringRow("api_usage", tx, query, arguments...)
+}
+
+func (m *MeteringService) findQuotaForReservation(bucketKey string, tx *sqlx.Tx) (map[string]interface{}, error) {
+	if tx.DriverName() == "mysql" {
+		// A locking read for an absent key takes an InnoDB gap lock.
+		// Let the unique constraint arbitrate concurrent bucket creation.
+		query, args, err := statementbuilder.Squirrel.Select("id").From("api_quota").Prepared(true).
+			Where(goqu.Ex{"bucket_key": bucketKey}).Limit(1).ToSQL()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := querySingleMeteringRow("api_quota", tx, query, args...); err != nil {
+			return nil, err
+		}
+	}
+	return m.findQuota(bucketKey, tx)
 }
 
 func (m *MeteringService) findQuota(bucketKey string, tx *sqlx.Tx) (map[string]interface{}, error) {

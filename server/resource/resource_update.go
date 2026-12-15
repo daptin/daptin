@@ -444,8 +444,10 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 			}
 			builder = builder.Set(goqu.Record(setVals))
 
+			// The ID is already resolved in this transaction. Keeping it in
+			// the predicate lets the database lock the write by primary key.
 			query, vals, err := builder.
-				Where(goqu.Ex{"reference_id": updateObjectReferenceId[:]}).
+				Where(goqu.Ex{"id": idInt, "reference_id": updateObjectReferenceId[:]}).
 				Where(goqu.Ex{"version": data.GetCurrentVersion()}).ToSQL()
 			//log.Printf("Update query: %v", query)
 			if err != nil {

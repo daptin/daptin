@@ -95,7 +95,10 @@ func (s *mapStringScan) Update(rows *sqlx.Rows) error {
 		if true {
 			s.row[s.colNames[i]] = ValueOf(rb)
 			if s.colNames[i] == "reference_id" || EndsWithCheck(s.colNames[i], "_reference_id") {
-				s.row[s.colNames[i]] = daptinid.DaptinReferenceId([]byte(s.row[s.colNames[i]].(string)))
+				// An outer join can return NULL for an absent resource.
+				if reference := s.row[s.colNames[i]]; reference != nil {
+					s.row[s.colNames[i]] = daptinid.DaptinReferenceId([]byte(reference.(string)))
+				}
 			}
 			rb = nil // reset pointer to discard current value to avoid a bug
 		} else {

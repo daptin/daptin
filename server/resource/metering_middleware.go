@@ -11,6 +11,11 @@ import (
 
 type meteringDecisionContextKey struct{}
 
+type meteringResourceOperation struct {
+	decision  *MeteringDecision
+	completed bool
+}
+
 type MeteringMiddleware struct {
 	service *MeteringService
 }
@@ -45,12 +50,19 @@ func (m *MeteringMiddleware) InterceptBefore(dr *DbResource, req *api2go.Request
 	if err != nil {
 		return nil, err
 	}
-	req.PlainRequest = req.PlainRequest.WithContext(context.WithValue(req.PlainRequest.Context(), meteringDecisionContextKey{}, decision))
+	operation := &meteringResourceOperation{decision: decision}
+	req.PlainRequest = req.PlainRequest.WithContext(context.WithValue(req.PlainRequest.Context(), meteringDecisionContextKey{}, operation))
 	return rows, nil
 }
 
 func (m *MeteringMiddleware) InterceptAfter(dr *DbResource, req *api2go.Request, rows []map[string]interface{}, tx *sqlx.Tx) ([]map[string]interface{}, error) {
-	if !shouldMeterResource(dr, req) {
+	if req == nil || req.PlainRequest == nil {
+		return rows, nil
+	}
+	operation, _ := req.PlainRequest.Context().Value(meteringDecisionContextKey{}).(*meteringResourceOperation)
+	// Resource reads also invoke after-interceptors for included rows. Those
+	// callbacks share the primary result's metering admission.
+	if operation == nil || operation.completed || !shouldMeterResource(dr, req) {
 		return rows, nil
 	}
 	user := sessionUserFromAPIRequest(req)
@@ -59,7 +71,6 @@ func (m *MeteringMiddleware) InterceptAfter(dr *DbResource, req *api2go.Request,
 		"rows": rows,
 	}
 	responseJSON := ToJson(response)
-	decision, _ := req.PlainRequest.Context().Value(meteringDecisionContextKey{}).(*MeteringDecision)
 	err := m.service.Complete(MeteringContext{
 		Request:       req.PlainRequest,
 		User:          user,
@@ -78,10 +89,11 @@ func (m *MeteringMiddleware) InterceptAfter(dr *DbResource, req *api2go.Request,
 			"row_count": len(rows),
 		},
 		Response: response,
-	}, decision, tx)
+	}, operation.decision, tx)
 	if err != nil {
 		return nil, err
 	}
+	operation.completed = true
 	return rows, nil
 }
 
