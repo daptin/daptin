@@ -16,9 +16,10 @@ Content-Type: application/json
 {"attributes":{"message_ref":"<mail reference_id>"}}
 ```
 
-The action returns one `mail.unpack` response containing `reference_id`,
+The action returns one `mail.unpack` response containing `reference_id`, `envelope`,
 `revision` (SHA-256 of original MIME), `preferred_text_body`,
-`optional_html_body`, and `parts`. Part fields and bounds follow
+`optional_html_body`, and `parts`. The envelope may include `sent_date` for
+displaying the original sent time. The envelope, part fields, and bounds follow
 [Email Actions](Email-Actions.md). The action checks message, mailbox and
 account table/row access before resolving MIME. It reloads the active account's
 persisted memberships; temporary action execution rights do not grant access

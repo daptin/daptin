@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/daptin/daptin/server/resource"
 	"github.com/emersion/go-message"
@@ -124,6 +125,9 @@ func normalizeMail(messageBytes []byte, limits mailUnpackLimitsConfig) (*normali
 	normalized.Envelope = map[string]interface{}{"subject": subject, "message_id": messageID, "in_reply_to": inReplyTo, "references": references,
 		"from": addresses("From"), "to": addresses("To"), "cc": addresses("Cc"), "bcc": addresses("Bcc"), "reply_to": addresses("Reply-To")}
 	normalized.Envelope["warnings"] = warnings
+	if sentDate, err := header.Date(); err == nil && !sentDate.IsZero() {
+		normalized.Envelope["sent_date"] = sentDate.UTC().Format(time.RFC3339)
+	}
 
 	var decodedTotal int64
 	var headerTotal int64

@@ -22,6 +22,33 @@ func TestNormalizeDigestKeepsImplicitMessageAsAttachment(t *testing.T) {
 	}
 }
 
+func TestNormalizeMailSentDate(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+		want   string
+	}{
+		{name: "valid", header: "Date: Tue, 15 Dec 2026 08:32:01 +0530\r\n", want: "2026-12-15T03:02:01Z"},
+		{name: "missing"},
+		{name: "invalid", header: "Date: invalid\r\n"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			raw := test.header + "Content-Type: text/plain\r\n\r\nMessage body"
+			got, err := normalizeMail([]byte(raw), defaultMailUnpackLimits())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.PreferredTextBody != "Message body" {
+				t.Errorf("preferred text body = %q", got.PreferredTextBody)
+			}
+			if value, present := got.Envelope["sent_date"]; present != (test.want != "") || (present && value != test.want) {
+				t.Errorf("sent_date = %v, present = %t, want %q", value, present, test.want)
+			}
+		})
+	}
+}
+
 func TestNormalizeMailPartsAndBodies(t *testing.T) {
 	raw := strings.Join([]string{
 		"From: =?UTF-8?Q?Jos=C3=A9?= <jose@example.com>",
