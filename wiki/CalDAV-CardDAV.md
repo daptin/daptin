@@ -846,6 +846,11 @@ address, or when Daptin's own scheduling outbox sent the calendar item to
 that local account. External mail and older messages without delivery
 verification remain available in the mailbox. They produce no scheduling
 changes, and older pending cancellations without verification stay unapplied.
+When the stored delivery proof is missing or fails verification, the action
+returns HTTP 200 with `events: 0`, `reason: "unverified_delivery"`, and a
+message explaining the delivery requirement. Copying MIME into a mailbox via
+the mail API does not record verified delivery. To apply the invitation, use
+a message with verified delivery through Daptin's inbound SMTP listener.
 
 The processor uses the existing bounded MIME parser. A `REPLY` must match a
 connected account, a previously queued invitation, its UID, recurrence ID,

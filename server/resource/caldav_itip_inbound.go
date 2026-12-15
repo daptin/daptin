@@ -48,9 +48,16 @@ func (a *itipProcessMailAction) DoAction(_ actionresponse.Outcome, fields map[st
 	ignored := []actionresponse.ActionResponse{NewActionResponse("itip.process_mail", map[string]interface{}{
 		"mail_id": mailRef.String(), "events": 0,
 	})}
+	unverifiedDelivery := func() []actionresponse.ActionResponse {
+		return []actionresponse.ActionResponse{NewActionResponse("itip.process_mail", map[string]interface{}{
+			"mail_id": mailRef.String(), "events": 0,
+			"reason":  "unverified_delivery",
+			"message": "Daptin could not verify delivery. Process a message with verified delivery through Daptin's inbound SMTP listener.",
+		})}
+	}
 	proof := StringOrEmpty(row["calendar_smtp_proof"])
 	if proof == "" {
-		return nil, ignored, nil
+		return nil, unverifiedDelivery(), nil
 	}
 	boxRef := daptinid.InterfaceToDIR(row["mail_box_id"])
 	box, _, err := a.cruds["mail_box"].GetSingleRowByReferenceIdWithTransaction("mail_box", boxRef, nil, tx)
@@ -110,7 +117,7 @@ func (a *itipProcessMailAction) DoAction(_ actionresponse.Outcome, fields map[st
 	}
 	authenticated := mailCrud.verifiesITIPSenderProof(proof, itipAuthenticatedSMTP, sender, accountAddress, accountRef.String(), raw)
 	if !authenticated && (outboxProof == "" || !mailCrud.verifiesITIPSenderProof(proof, itipReceivedSMTP, sender, accountAddress, accountRef.String(), raw)) {
-		return nil, ignored, nil
+		return nil, unverifiedDelivery(), nil
 	}
 	var recipientID int64
 	ambiguousRecipient := false
