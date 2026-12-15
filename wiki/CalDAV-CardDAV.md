@@ -257,13 +257,68 @@ and cloud-backed calendar content. Choose a split point after the
 first occurrence. For a change to the entire series, update its master with a
 conditional CalDAV PUT.
 
-On success the `calendar.split_series` response returns `operation_id`,
+#### Call the action
+
+Set `DAPTIN_URL` to your server URL and `TOKEN` to the calendar editor's
+Daptin bearer token. Use the source event's public reference ID and the exact
+ETag from its CalDAV GET, including the quotes. Save the complete successor
+calendar in `weekly-v2.ics` with a new UID. The example uses a UTC
+`recurrence_id` of `20261015T120000Z`. Replace it with the original occurrence
+you want to split at.
+
+Build and save the request **once per split**. The saved JSON includes the
+operation ID, original ETag, and the full successor iCalendar content.
+
+```bash
+CALENDAR_ID='replace-with-collection-reference-id'
+EVENT_ID='replace-with-source-event-reference-id'
+SOURCE_ETAG='"0123456789abcdef0123456789abcdef"'
+SPLIT_SLOT='20261015T120000Z'
+OPERATION_ID="$(uuidgen)"
+
+jq -n \
+  --arg calendar "$CALENDAR_ID" \
+  --arg event "$EVENT_ID" \
+  --arg etag "$SOURCE_ETAG" \
+  --arg slot "$SPLIT_SLOT" \
+  --arg operation "$OPERATION_ID" \
+  --rawfile successor weekly-v2.ics \
+  '{attributes: {
+    calendar_reference_id: $calendar,
+    event_reference_id: $event,
+    source_etag: $etag,
+    recurrence_id: $slot,
+    successor_name: "weekly-v2.ics",
+    successor_ical: $successor,
+    operation_id: $operation
+  }}' > split-series.json
+```
+
+Submit the saved request.
+
+```bash
+curl --fail-with-body --max-time 30 \
+  -X POST "$DAPTIN_URL/action/collection/split_series" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @split-series.json
+```
+
+On success, the `calendar.split_series` action response contains `operation_id`,
 `source`, and `successor`. Both objects include a public `reference_id`, a
-CalDAV `href`, and their ETag at the time of the split. Retry a lost response
-with the same operation ID and input to get the saved result. Reusing the ID
-with different input returns HTTP 409. A new operation with a stale source
-ETag or an occupied successor path returns HTTP 412. If a competing SQLite
-write returns HTTP 503, retry with the same operation ID.
+CalDAV `href`, and the ETag recorded at the time of the split.
+
+#### Retry after a lost response
+
+If the request times out or the connection drops, run the same `curl` command
+again as the same Daptin account. Use the saved `split-series.json`, including
+its original operation ID and ETag. A fresh bearer token for the same account
+works. If the first request committed, the server returns its saved result.
+If it never committed, the server attempts the split using the original
+preconditions. Use the same retry for a SQLite write-contention `503`.
+
+Reusing an operation ID with different inputs returns `409`. A new operation
+with a stale source ETag or an occupied successor path returns `412`.
 
 The atomic split is a Daptin action. Clients using standard CalDAV alone
 continue to use individual conditional writes for edits they initiate.

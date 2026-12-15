@@ -687,7 +687,8 @@ Create a new site from cloud store.
 `POST /action/collection/split_series` shortens an existing recurring event
 and creates a successor in the same calendar in one transaction. Use the same
 operation ID and input to recover the result after a lost response.
-[Request and CalDAV behavior](CalDAV-CardDAV.md#split-a-recurring-event)
+[Example request](CalDAV-CardDAV.md#call-the-action) ·
+[Retry after a lost response](CalDAV-CardDAV.md#retry-after-a-lost-response)
 
 ## Site Actions
 
