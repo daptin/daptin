@@ -131,7 +131,7 @@ func TestSchemaActionOverrideRealE2E(t *testing.T) {
 						process := startTransportE2EDaptin(t, port, httpsPort, base, options)
 						return &daptinE2EFixture{URL: base, Client: &http.Client{Timeout: 20 * time.Second}, Process: process}
 					}
-					baseline := fmt.Sprintf("EnableGraphQL: true\nTables:\n  - TableName: bookable\n    Permission: %d\n", auth.GuestExecute|auth.AuthenticatedExecute)
+					baseline := fmt.Sprintf("EnableGraphQL: true\nTables:\n  - TableName: bookable\n    Permission: %d\n", auth.GuestExecute)
 					first := start(baseline)
 					admin := first.SignupAdmin(t)
 					oldID := reservationActionID(t, first, admin, "Reserve appointment")
@@ -182,7 +182,7 @@ Actions:
           details:
             confirmed: true
             count: 2
-`, auth.GuestExecute|auth.AuthenticatedExecute, groupPermission)
+`, auth.GuestExecute, groupPermission)
 }
 
 func reservationActionID(t *testing.T, fixture *daptinE2EFixture, admin, label string) string {

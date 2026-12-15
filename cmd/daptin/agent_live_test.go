@@ -51,6 +51,7 @@ func TestAgentLiveWorkflows(t *testing.T) {
 	f.Process = startTransportE2EDaptin(t, port, https, f.URL, options)
 	parent := t
 	admin := f.SignupAdmin(t)
+	grantAgentE2EControls(t, f.Client, f.URL, admin)
 	member := accessGroupsE2ESignupSigninUser(t, f.Client, f.URL, admin, "live-worker")
 	verifyDefinition := accessGroupsE2EFindResourceID(t, f.Client, f.URL, admin, "action", "action_name", "verify")
 	report := []map[string]interface{}{}
@@ -105,7 +106,8 @@ func TestAgentLiveWorkflows(t *testing.T) {
 		defer upstream.Close()
 		createLLME2ECatalog(t, f.Client, f.URL, admin, llmE2ECatalog{name: p.name, providerType: p.provider, upstreamURL: upstream.URL, apiKey: key, upstreamModel: p.model, operations: []string{"chat"}, maxConcurrency: 2, requestTimeoutMS: 90000, connectTimeoutMS: 10000})
 		model := accessGroupsE2EFindResourceID(t, f.Client, f.URL, admin, "llm_model", "name", p.name)
-		accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/llm_model/"+model, admin, accessGroupsE2ERecordPayload("llm_model", model, map[string]interface{}{"capabilities": `{"tools":true}`, "permission": int64(auth.AuthenticatedExecute)}), 200)
+		accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/llm_model/"+model, admin, accessGroupsE2ERecordPayload("llm_model", model, map[string]interface{}{"capabilities": `{"tools":true}`, "permission": int64(auth.None)}), 200)
+		accessGroupsE2EGrantUsersExecute(t, f.Client, f.URL, admin, "llm_model", model)
 		waitForLLME2EModel(t, f.Client, f.URL, admin, p.name)
 		for _, scenario := range []string{"crud", "triage", "decision", "wait", "scope", "repair"} {
 			if filter := os.Getenv("DAPTIN_AGENT_SCENARIOS"); filter != "" && !strings.Contains(","+filter+",", ","+scenario+",") {
@@ -161,7 +163,8 @@ func TestAgentLiveWorkflows(t *testing.T) {
 				}
 				definition := accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "agent", map[string]interface{}{"name": marker, "config": string(mustAgentJSON(config))})
 				if token != admin {
-					accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/agent/"+definition, admin, accessGroupsE2ERecordPayload("agent", definition, map[string]interface{}{"permission": int64(auth.GuestRead | auth.GuestPeek | auth.GuestRefer | auth.AuthenticatedExecute)}), 200)
+					accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/agent/"+definition, admin, accessGroupsE2ERecordPayload("agent", definition, map[string]interface{}{"permission": int64(auth.GuestRead | auth.GuestPeek | auth.GuestRefer)}), 200)
+					accessGroupsE2EGrantUsersExecute(t, f.Client, f.URL, admin, "agent", definition)
 				}
 				response := transportE2EPostJSON(t, f.Client, f.URL+"/action/agent/start", token, map[string]interface{}{"attributes": map[string]interface{}{"agent_id": definition, "messages": []interface{}{map[string]interface{}{"role": "user", "content": prompt}}}})
 				value, ok := transportE2EPath(response, "0.Attributes.reference_id")

@@ -20,7 +20,10 @@ Actions:
     InstanceOptional: false
     RequestSubjectRelations:
       - mail
-    Permission: 2097152
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: 524288
     OutFields:
       - Type: mail.unpack
         Method: EXECUTE
@@ -72,8 +75,9 @@ func testMailUnpackActionCompositionRealE2E(t *testing.T, schema string, cloudSt
 	mailWorldID := accessGroupsE2EFindResourceID(t, client, baseURL, adminToken, "world", "table_name", "mail")
 	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/world/"+mailWorldID, adminToken,
 		accessGroupsE2ERecordPayload("world", mailWorldID, map[string]interface{}{
-			"permission": int64(auth.AuthenticatedExecute),
+			"permission": int64(auth.None),
 		}), http.StatusOK)
+	accessGroupsE2EGrantUsersExecute(t, client, baseURL, adminToken, "world", mailWorldID)
 	mailServerID := accessGroupsE2ECreateRecord(t, client, baseURL, adminToken, "mail_server", map[string]interface{}{
 		"hostname":                "mail-unpack-e2e.test",
 		"is_enabled":              false,

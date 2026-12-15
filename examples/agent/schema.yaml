@@ -17,7 +17,10 @@ Tables:
         IsNullable: false
 Actions:
   - Name: verify
-    Permission: 2097152 # authenticated execute; subject permission still applies
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: 524288
     OnType: artifact
     InstanceOptional: false
     InFields:

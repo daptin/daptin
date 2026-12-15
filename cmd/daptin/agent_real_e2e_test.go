@@ -33,7 +33,10 @@ Tables:
         DataType: varchar(100)
 Actions:
   - Name: verify
-    Permission: 2097152
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: 524288
     OnType: agitem
     InstanceOptional: false
     OutFields:
@@ -347,7 +350,9 @@ func TestAgentDurableInterfaceRealE2E(t *testing.T) {
 
 	createLLME2ECatalog(t, client, baseA, admin, llmE2ECatalog{name: "agent-model", upstreamURL: upstream.URL, apiKey: "agent-key", upstreamModel: "agent-upstream", operations: []string{"chat"}, maxConcurrency: 4, requestTimeoutMS: 60000})
 	model := accessGroupsE2EFindResourceID(t, client, baseA, admin, "llm_model", "name", "agent-model")
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseA+"/api/llm_model/"+model, admin, accessGroupsE2ERecordPayload("llm_model", model, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute), "capabilities": `{"tools":true}`}), 200)
+	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseA+"/api/llm_model/"+model, admin, accessGroupsE2ERecordPayload("llm_model", model, map[string]interface{}{"permission": int64(auth.None), "capabilities": `{"tools":true}`}), 200)
+	modelGroup := accessGroupsE2EGrantUsersExecute(t, client, baseA, admin, "llm_model", model)
+	grantAgentE2EControls(t, client, baseA, admin)
 	waitForLLME2EModel(t, client, baseA, admin, "agent-model")
 	ready := func(t *testing.T, base string) {
 		t.Helper()
@@ -367,7 +372,8 @@ func TestAgentDurableInterfaceRealE2E(t *testing.T) {
 
 	config := map[string]interface{}{"instructions": "Use the configured tools.", "model": "agent-model", "toolset": map[string]interface{}{"resources": []string{"*"}, "operations": []string{"list", "read", "create", "update", "delete", "relations"}, "actions": []string{"agitem.verify", "agitem.effect", "agitem.infer"}}, "limits": map[string]interface{}{"turns": 10, "tool_calls": 10, "seconds": 180, "output_tokens": 256}}
 	definition := accessGroupsE2ECreateRecord(t, client, baseA, admin, "agent", map[string]interface{}{"name": "e2e-agent", "config": string(mustAgentJSON(config))})
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseA+"/api/agent/"+definition, admin, accessGroupsE2ERecordPayload("agent", definition, map[string]interface{}{"permission": int64(auth.GuestPeek | auth.GuestRead | auth.GuestRefer | auth.AuthenticatedExecute)}), 200)
+	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseA+"/api/agent/"+definition, admin, accessGroupsE2ERecordPayload("agent", definition, map[string]interface{}{"permission": int64(auth.GuestPeek | auth.GuestRead | auth.GuestRefer)}), 200)
+	accessGroupsE2EGrantUsersExecute(t, client, baseA, admin, "agent", definition)
 	submit := func(t *testing.T, base, token, mode string) string {
 		t.Helper()
 		response := transportE2EPostJSON(t, client, base+"/action/agent/start", token, map[string]interface{}{"attributes": map[string]interface{}{"agent_id": definition, "messages": []interface{}{map[string]interface{}{"role": "user", "content": mode}}}})
@@ -696,13 +702,13 @@ func TestAgentDurableInterfaceRealE2E(t *testing.T) {
 			run := submit(t, baseB, member, "decision")
 			wait(t, baseB, run, "waiting_decision")
 			before := inferenceCalls.Load()
-			accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseB+"/api/llm_model/"+model, admin, accessGroupsE2ERecordPayload("llm_model", model, map[string]interface{}{"permission": 0}), 200)
+			accessGroupsE2ESetGrantPermission(t, client, baseB, admin, "llm_model", model, modelGroup, auth.None)
 			transportE2EPostJSON(t, client, baseB+"/action/agentrun/decide", member, map[string]interface{}{"attributes": map[string]interface{}{"agentrun_id": run, "decision": map[string]interface{}{"approved": true}}})
 			wait(t, baseB, run, "failed")
 			if inferenceCalls.Load() != before {
 				t.Fatal("revoked model reached provider")
 			}
-			accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseB+"/api/llm_model/"+model, admin, accessGroupsE2ERecordPayload("llm_model", model, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)}), 200)
+			accessGroupsE2ESetGrantPermission(t, client, baseB, admin, "llm_model", model, modelGroup, auth.GroupExecute)
 		})
 
 		t.Run("run execute revocation stops background dispatch", func(t *testing.T) {
@@ -778,4 +784,14 @@ func mustAgentJSON(value interface{}) []byte {
 		panic(err)
 	}
 	return data
+}
+
+func grantAgentE2EControls(t *testing.T, client *http.Client, baseURL, admin string) {
+	t.Helper()
+	start := accessGroupsE2EFindActionID(t, client, baseURL, admin, "agent", "start")
+	accessGroupsE2EGrantUsersExecute(t, client, baseURL, admin, "action", start)
+	for _, action := range []string{"cancel", "decide", "reconcile"} {
+		ref := accessGroupsE2EFindActionID(t, client, baseURL, admin, "agentrun", action)
+		accessGroupsE2EGrantUsersExecute(t, client, baseURL, admin, "action", ref)
+	}
 }

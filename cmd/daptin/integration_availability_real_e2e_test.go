@@ -116,8 +116,10 @@ func TestIntegrationAvailabilityRealE2E(t *testing.T) {
 			transportE2EInstallIntegration(t, client, base, admin, integration)
 			world := accessGroupsE2EFindResourceID(t, client, base, admin, "world", "table_name", "integration")
 			action := accessGroupsE2EFindResourceID(t, client, base, admin, "action", "action_name", "availability.example/invoke")
-			patch("world", world, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)})
-			patch("action", action, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)})
+			patch("world", world, map[string]interface{}{"permission": int64(auth.None)})
+			accessGroupsE2EGrantUsersExecute(t, client, base, admin, "world", world)
+			patch("action", action, map[string]interface{}{"permission": int64(auth.None)})
+			accessGroupsE2EGrantUsersExecute(t, client, base, admin, "action", action)
 			options.schema = fmt.Sprintf(`EnableGraphQL: true
 Tables:
   - TableName: integration
@@ -145,7 +147,10 @@ Actions:
   - Name: availability_workflow
     OnType: integration
     InstanceOptional: true
-    Permission: %d
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: %d
     InFields: []
     OutFields:
       - Type: __as_user
@@ -162,7 +167,7 @@ Actions:
         Attributes:
           Url: %q
           Method: POST
-`, user, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339), time.Now().UTC().Add(time.Hour).Format(time.RFC3339), auth.AuthenticatedExecute, serviceUser, serviceCredential, followup.URL)
+`, user, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339), time.Now().UTC().Add(time.Hour).Format(time.RFC3339), auth.GroupExecute, serviceUser, serviceCredential, followup.URL)
 			process.stopProcess()
 			process = startTransportE2EDaptin(t, port, httpsPort, base, options)
 			plan := accessGroupsE2ECreateRecord(t, client, base, admin, "api_plan", map[string]interface{}{"name": "Availability plan", "limits": `[{"metric":"requests","window":"day","maximum":100,"mode":"hard"},{"metric":"successful_generations","window":"day","maximum":100,"mode":"hard"}]`})

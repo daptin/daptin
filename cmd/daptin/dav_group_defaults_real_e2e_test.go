@@ -388,6 +388,18 @@ func runDAVSharedThroughOrdinaryRelationshipsRealE2E(t *testing.T, databaseType,
 	client := &http.Client{Timeout: 20 * time.Second}
 	firstURL, first := start()
 	adminToken := transportE2ESignupSigninAdmin(t, client, firstURL)
+	collectionActionID := func(name string) string {
+		t.Helper()
+		return accessGroupsE2EFindActionID(t, client, firstURL, adminToken, "collection", name)
+	}
+	shareUserActionID := collectionActionID("share_user")
+	shareUserGroup := accessGroupsE2EGrantUsersExecute(t, client, firstURL, adminToken, "action", shareUserActionID)
+	shareActionID := collectionActionID("share")
+	shareActionGroup := accessGroupsE2EGrantUsersExecute(t, client, firstURL, adminToken, "action", shareActionID)
+	for _, name := range []string{"discover", "share_capabilities", "prepare_sharing", "list_shares", "event_capabilities"} {
+		accessGroupsE2EGrantUsersExecute(t, client, firstURL, adminToken, "action", collectionActionID(name))
+	}
+
 	ftpE2ESetConfig(t, client, firstURL, adminToken, "caldav.enable", "true")
 	first.stopProcess()
 	base, second := start()
@@ -1053,25 +1065,7 @@ func runDAVSharedThroughOrdinaryRelationshipsRealE2E(t *testing.T, databaseType,
 	davE2EExpect(t, davE2ERequest(client, http.MethodGet, eventURL, unrelatedToken, "", "", nil), http.StatusOK)
 	davE2EExpect(t, shareUser(unrelatedID, 0, ownerToken), http.StatusOK)
 	davE2EExpect(t, shareUser(delegateID, 0, ownerToken), http.StatusOK)
-	collectionWorldID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "world", "table_name", "collection")
-	collectionActionID := func(name string) string {
-		t.Helper()
-		response := accessGroupsE2ERequestJSON(t, client, http.MethodGet, base+"/api/action?page%5Bsize%5D=200", adminToken, nil, http.StatusOK)
-		for _, item := range accessGroupsE2EDataArray(t, response) {
-			row, _ := item.(map[string]interface{})
-			attributes, _ := row["attributes"].(map[string]interface{})
-			if attributes["action_name"] == name && attributes["world_id"] == collectionWorldID {
-				if id, ok := row["id"].(string); ok {
-					return id
-				}
-			}
-		}
-		t.Fatalf("collection action %s not found: %#v", name, response)
-		return ""
-	}
-	shareUserActionID := collectionActionID("share_user")
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/action/"+shareUserActionID, adminToken,
-		accessGroupsE2ERecordPayload("action", shareUserActionID, map[string]interface{}{"permission": 0}), http.StatusOK)
+	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", shareUserActionID, shareUserGroup, auth.None)
 	assertCapabilities(ownerToken, true, false, true, true)
 	if response := shareUser(delegateID, auth.GroupRead, ownerToken); response.err != nil || response.status != http.StatusForbidden {
 		t.Fatalf("account sharing bypassed action permission: %+v", response)
@@ -1079,12 +1073,9 @@ func runDAVSharedThroughOrdinaryRelationshipsRealE2E(t *testing.T, databaseType,
 	if response := davE2ERequest(client, "ACL", collectionURL, ownerToken, "application/xml", aclBody, nil); response.err != nil || response.status != http.StatusForbidden {
 		t.Fatalf("calendar ACL bypassed account sharing action permission: %+v", response)
 	}
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/action/"+shareUserActionID, adminToken,
-		accessGroupsE2ERecordPayload("action", shareUserActionID, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)}), http.StatusOK)
+	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", shareUserActionID, shareUserGroup, auth.GroupExecute)
 	assertCapabilities(ownerToken, true, true, true, true)
-	shareActionID := collectionActionID("share")
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/action/"+shareActionID, adminToken,
-		accessGroupsE2ERecordPayload("action", shareActionID, map[string]interface{}{"permission": 0}), http.StatusOK)
+	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", shareActionID, shareActionGroup, auth.None)
 	assertCapabilities(ownerToken, false, true, true, true)
 	if response := shareGroup(ownerGroupID, auth.GroupRead, ownerToken); response.err != nil || response.status != http.StatusForbidden {
 		t.Fatalf("group sharing bypassed action permission: %+v", response)

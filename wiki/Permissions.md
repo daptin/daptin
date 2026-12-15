@@ -90,7 +90,6 @@ The main bit ranges distinguish these callers:
 | **Owner** | The account that owns the record |
 | **Group** | Members of a persisted group related to the record, using that relation’s Group bits |
 
-Execution also has an `AuthenticatedExecute` bit for any signed-in account.
 Administrator access comes from membership in the administrator group.
 
 ---
@@ -345,7 +344,6 @@ replaces that record's entire bitmask; it does not update another record's grant
 | Resource row `0` | No grant from the row bitmask; administrators and separately granted groups may still execute |
 | Resource row `32` | GuestExecute; permits guest execution |
 | Resource row `4096` | UserExecute; permits the record's owner, not every signed-in account |
-| Resource row `2097152` | AuthenticatedExecute; permits any authenticated account |
 | Resource–group relation `524288` | GroupExecute; permits members of that related group |
 
 Group bits on the resource row are not a substitute for a persisted sharing

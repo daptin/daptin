@@ -10,7 +10,6 @@ import (
 	"github.com/daptin/daptin/server/task"
 )
 
-var authenticatedOTPActionPermission = auth.AuthenticatedExecute
 var publicBookingActionPermission = auth.GuestExecute
 var adminOnlyActionPermission = auth.None
 var adminGroupExecutePermission = auth.GroupExecute
@@ -168,9 +167,8 @@ var bookingAttemptAttributes = map[string]interface{}{
 var SystemActions = []actionresponse.Action{
 	{
 		Name: "set_calendar", Label: "Set required booking calendar", OnType: "bookable", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "bookable_ref", ColumnName: "bookable_ref", ColumnType: "alias"}, {Name: "calendar_ref", ColumnName: "calendar_ref", ColumnType: "alias"}, {Name: "enabled", ColumnName: "enabled", ColumnType: "value"}},
-		OutFields:  []actionresponse.Outcome{{Type: "bookable.set_calendar", Method: "EXECUTE", Attributes: map[string]interface{}{"bookable_ref": "~bookable_ref", "calendar_ref": "~calendar_ref", "enabled": "~enabled"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "bookable_ref", ColumnName: "bookable_ref", ColumnType: "alias"}, {Name: "calendar_ref", ColumnName: "calendar_ref", ColumnType: "alias"}, {Name: "enabled", ColumnName: "enabled", ColumnType: "value"}},
+		OutFields: []actionresponse.Outcome{{Type: "bookable.set_calendar", Method: "EXECUTE", Attributes: map[string]interface{}{"bookable_ref": "~bookable_ref", "calendar_ref": "~calendar_ref", "enabled": "~enabled"}}},
 	},
 	{
 		Name: "slots", Label: "Available appointment slots", OnType: "bookable", InstanceOptional: true,
@@ -219,7 +217,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Set address book group access",
 		OnType:           "address_book",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{Name: "address_book_reference_id", ColumnName: "address_book_reference_id", ColumnType: "alias"},
 			{Name: "usergroup_id", ColumnName: "usergroup_id", ColumnType: "alias"},
@@ -237,7 +234,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Set address book access for an account",
 		OnType:           "address_book",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{Name: "address_book_reference_id", ColumnName: "address_book_reference_id", ColumnType: "alias"},
 			{Name: "user_account_id", ColumnName: "user_account_id", ColumnType: "alias"},
@@ -255,7 +251,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Set calendar group access",
 		OnType:           "collection",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{Name: "calendar_reference_id", ColumnName: "calendar_reference_id", ColumnType: "alias"},
 			{Name: "usergroup_id", ColumnName: "usergroup_id", ColumnType: "alias"},
@@ -276,7 +271,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Set calendar access for an account",
 		OnType:           "collection",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{Name: "calendar_reference_id", ColumnName: "calendar_reference_id", ColumnType: "alias"},
 			{Name: "user_account_id", ColumnName: "user_account_id", ColumnType: "alias"},
@@ -299,7 +293,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Get calendar sharing capabilities",
 		OnType:           "collection",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{Name: "calendar_reference_id", ColumnName: "calendar_reference_id", ColumnType: "alias"},
 		},
@@ -316,7 +309,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Prepare revocable calendar sharing",
 		OnType:           "collection",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{Name: "calendar_reference_id", ColumnName: "calendar_reference_id", ColumnType: "alias"},
 		},
@@ -330,7 +322,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "List calendar account shares",
 		OnType:           "collection",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{Name: "calendar_reference_id", ColumnName: "calendar_reference_id", ColumnType: "alias"},
 			{Name: "cursor", ColumnName: "cursor", ColumnType: "alias", IsNullable: true},
@@ -347,7 +338,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Discover accessible calendars",
 		OnType:           "collection",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{Name: "cursor", ColumnName: "cursor", ColumnType: "alias", IsNullable: true},
 		},
@@ -361,7 +351,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Get calendar event capabilities",
 		OnType:           "collection",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{Name: "calendar_reference_id", ColumnName: "calendar_reference_id", ColumnType: "alias"},
 			{Name: "event_reference_id", ColumnName: "event_reference_id", ColumnType: "alias"},
@@ -598,7 +587,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Verify Mobile Number",
 		OnType:           "user_otp_account",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{
 				Name:       "mobile_number",
@@ -636,7 +624,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Send OTP to mobile",
 		OnType:           "user_otp_account",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{
 				Name:       "mobile_number",
@@ -686,7 +673,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Login with OTP",
 		OnType:           "user_account",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{
 				Name:       "otp",
@@ -922,7 +908,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Mailbox Status",
 		OnType:           "mail_box",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{
 				Name:       "mail_account_id",
@@ -969,7 +954,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Read message",
 		OnType:           "mail",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields:         []api2go.ColumnInfo{{Name: "message_ref", ColumnName: "message_ref", ColumnType: "alias", IsNullable: false}},
 		OutFields: []actionresponse.Outcome{{
 			Type: "mail.read", Method: "EXECUTE",
@@ -981,7 +965,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Original message source",
 		OnType:           "mail",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields:         []api2go.ColumnInfo{{Name: "message_ref", ColumnName: "message_ref", ColumnType: "alias", IsNullable: false}},
 		OutFields: []actionresponse.Outcome{{Type: "mail.read", Method: "EXECUTE",
 			Attributes: map[string]interface{}{"mail_id": "~message_ref", "format": "source"},
@@ -992,87 +975,73 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Save mail draft",
 		OnType:           "mail_account",
 		InstanceOptional: true,
-		Permission:       &authenticatedOTPActionPermission,
 		InFields:         []api2go.ColumnInfo{{Name: "draft", ColumnName: "draft", ColumnType: "json", IsNullable: false}},
 		OutFields:        []actionresponse.Outcome{{Type: "mail.draft.save", Method: "EXECUTE", Attributes: map[string]interface{}{"draft": "~draft"}}},
 	},
 	{
 		Name: "draft_status", Label: "Reconcile mail draft", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "draft", ColumnName: "draft", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.draft.status", Method: "EXECUTE", Attributes: map[string]interface{}{"draft": "~draft"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "draft", ColumnName: "draft", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.draft.status", Method: "EXECUTE", Attributes: map[string]interface{}{"draft": "~draft"}}},
 	},
 	{
 		Name: "draft_delete", Label: "Discard mail draft", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "draft", ColumnName: "draft", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.draft.delete", Method: "EXECUTE", Attributes: map[string]interface{}{"draft": "~draft"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "draft", ColumnName: "draft", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.draft.delete", Method: "EXECUTE", Attributes: map[string]interface{}{"draft": "~draft"}}},
 	},
 	{
 		Name: "submit", Label: "Submit saved mail draft", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "submission", ColumnName: "submission", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.submit", Method: "EXECUTE", Attributes: map[string]interface{}{"submission": "~submission"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "submission", ColumnName: "submission", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.submit", Method: "EXECUTE", Attributes: map[string]interface{}{"submission": "~submission"}}},
 	},
 	{
 		Name: "submission_status", Label: "Reconcile mail submission", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "submission", ColumnName: "submission", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.submission.status", Method: "EXECUTE", Attributes: map[string]interface{}{"submission": "~submission"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "submission", ColumnName: "submission", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.submission.status", Method: "EXECUTE", Attributes: map[string]interface{}{"submission": "~submission"}}},
 	},
 	{
 		Name: "message_state", Label: "State mail message", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.message.state", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.message.state", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
 	},
 	{
 		Name: "message_flags", Label: "Flags mail message", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.message.flags", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.message.flags", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
 	},
 	{
 		Name: "message_move", Label: "Move mail message", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.message.move", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.message.move", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
 	},
 	{
 		Name: "message_archive", Label: "Archive mail message", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.message.archive", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.message.archive", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
 	},
 	{
 		Name: "message_trash", Label: "Trash mail message", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.message.trash", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.message.trash", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
 	},
 	{
 		Name: "message_delete", Label: "Delete mail message", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.message.delete", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "message", ColumnName: "message", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.message.delete", Method: "EXECUTE", Attributes: map[string]interface{}{"message": "~message"}}},
 	},
 	{
 		Name: "folder_create", Label: "Create mail folder", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "folder", ColumnName: "folder", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.folder.create", Method: "EXECUTE", Attributes: map[string]interface{}{"folder": "~folder"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "folder", ColumnName: "folder", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.folder.create", Method: "EXECUTE", Attributes: map[string]interface{}{"folder": "~folder"}}},
 	},
 	{
 		Name: "folder_rename", Label: "Rename mail folder", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "folder", ColumnName: "folder", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.folder.rename", Method: "EXECUTE", Attributes: map[string]interface{}{"folder": "~folder"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "folder", ColumnName: "folder", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.folder.rename", Method: "EXECUTE", Attributes: map[string]interface{}{"folder": "~folder"}}},
 	},
 	{
 		Name: "folder_delete", Label: "Delete mail folder", OnType: "mail_account", InstanceOptional: true,
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "folder", ColumnName: "folder", ColumnType: "json", IsNullable: false}},
-		OutFields:  []actionresponse.Outcome{{Type: "mail.folder.delete", Method: "EXECUTE", Attributes: map[string]interface{}{"folder": "~folder"}}},
+		InFields:  []api2go.ColumnInfo{{Name: "folder", ColumnName: "folder", ColumnType: "json", IsNullable: false}},
+		OutFields: []actionresponse.Outcome{{Type: "mail.folder.delete", Method: "EXECUTE", Attributes: map[string]interface{}{"folder": "~folder"}}},
 	},
 	{
 		Name:             "process_outbox",
@@ -1106,14 +1075,12 @@ var SystemActions = []actionresponse.Action{
 	},
 	{
 		Name: "acknowledge", Label: "Acknowledge calendar message", OnType: "cal_mail",
-		Permission: &authenticatedOTPActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "cal_mail_id", ColumnName: "cal_mail_id", ColumnType: "alias"}},
+		InFields: []api2go.ColumnInfo{{Name: "cal_mail_id", ColumnName: "cal_mail_id", ColumnType: "alias"}},
 		OutFields: []actionresponse.Outcome{{Type: "itip.acknowledge", Method: "EXECUTE",
 			Attributes: map[string]interface{}{"message_id": "~cal_mail_id"}}},
 	},
 	{
 		Name: "scheduling_status", Label: "Calendar mail delivery status", OnType: "collection",
-		Permission: &authenticatedOTPActionPermission,
 		InFields: []api2go.ColumnInfo{
 			{Name: "collection_id", ColumnName: "collection_id", ColumnType: "alias"},
 			{Name: "message_id", ColumnName: "message_id", ColumnType: "alias"},
@@ -1357,7 +1324,6 @@ var SystemActions = []actionresponse.Action{
 		Label:            "Check read access",
 		OnType:           "cloud_store",
 		InstanceOptional: false,
-		Permission:       &authenticatedOTPActionPermission,
 		OutFields: []actionresponse.Outcome{{
 			Type:       "cloudstore.read.check",
 			Method:     "EXECUTE",

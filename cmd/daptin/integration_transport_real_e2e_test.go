@@ -288,8 +288,8 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 
 	worldReference := accessGroupsE2EFindResourceID(t, client, baseURL, adminToken, "world", "table_name", "integration")
 	actionReference := accessGroupsE2EFindResourceID(t, client, baseURL, adminToken, "action", "action_name", providerName+"/invoke")
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/world/"+worldReference, adminToken,
-		accessGroupsE2ERecordPayload("world", worldReference, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)}), http.StatusOK)
+	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/world/"+worldReference, adminToken, accessGroupsE2ERecordPayload("world", worldReference, map[string]interface{}{"permission": int64(auth.None)}), http.StatusOK)
+	accessGroupsE2EGrantUsersExecute(t, client, baseURL, adminToken, "world", worldReference)
 	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/action/"+actionReference, adminToken,
 		accessGroupsE2ERecordPayload("action", actionReference, map[string]interface{}{"permission": int64(auth.None)}), http.StatusOK)
 
@@ -302,15 +302,13 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 		t.Fatalf("denied integration execution: direct=%d action=%d upstream=%d", directStatus, actionStatus, upstreamCalls.Load())
 	}
 
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/action/"+actionReference, adminToken,
-		accessGroupsE2ERecordPayload("action", actionReference, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)}), http.StatusOK)
+	actionGroup := accessGroupsE2EGrantUsersExecute(t, client, baseURL, adminToken, "action", actionReference)
 	allowedStatus, _ := postLLMActionForStatus(t, client, baseURL+"/integration/"+providerName+"/invoke", userToken, directPayload)
 	if allowedStatus != http.StatusOK || upstreamCalls.Load() != 1 {
 		t.Fatalf("allowed integration execution: status=%d upstream=%d", allowedStatus, upstreamCalls.Load())
 	}
 
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/action/"+actionReference, adminToken,
-		accessGroupsE2ERecordPayload("action", actionReference, map[string]interface{}{"permission": int64(auth.None)}), http.StatusOK)
+	accessGroupsE2ESetGrantPermission(t, client, baseURL, adminToken, "action", actionReference, actionGroup, auth.None)
 	daptinProcess.stopProcess()
 	daptinProcess = startTransportE2EDaptin(t, port, httpsPort, baseURL, options)
 
@@ -321,8 +319,7 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 	if !transportE2EGraphQLHasErrors(deniedGraphQL) || upstreamCalls.Load() != 1 {
 		t.Fatalf("denied GraphQL integration execution: response=%#v upstream=%d", deniedGraphQL, upstreamCalls.Load())
 	}
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/action/"+actionReference, adminToken,
-		accessGroupsE2ERecordPayload("action", actionReference, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)}), http.StatusOK)
+	accessGroupsE2ESetGrantPermission(t, client, baseURL, adminToken, "action", actionReference, actionGroup, auth.GroupExecute)
 	allowedGraphQL := transportE2EPostJSON(t, client, baseURL+"/graphql", userToken, graphQLPayload)
 	if transportE2EGraphQLHasErrors(allowedGraphQL) || upstreamCalls.Load() != 2 {
 		t.Fatalf("allowed GraphQL integration execution: response=%#v upstream=%d", allowedGraphQL, upstreamCalls.Load())
@@ -394,10 +391,10 @@ func TestIntegrationSwitchedUserCredentialRealE2E(t *testing.T) {
 
 	worldReference := accessGroupsE2EFindResourceID(t, client, baseURL, adminToken, "world", "table_name", "integration")
 	generatedActionReference := accessGroupsE2EFindResourceID(t, client, baseURL, adminToken, "action", "action_name", providerName+"/invoke")
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/world/"+worldReference, adminToken,
-		accessGroupsE2ERecordPayload("world", worldReference, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)}), http.StatusOK)
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/action/"+generatedActionReference, adminToken,
-		accessGroupsE2ERecordPayload("action", generatedActionReference, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)}), http.StatusOK)
+	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/world/"+worldReference, adminToken, accessGroupsE2ERecordPayload("world", worldReference, map[string]interface{}{"permission": int64(auth.None)}), http.StatusOK)
+	accessGroupsE2EGrantUsersExecute(t, client, baseURL, adminToken, "world", worldReference)
+	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/action/"+generatedActionReference, adminToken, accessGroupsE2ERecordPayload("action", generatedActionReference, map[string]interface{}{"permission": int64(auth.None)}), http.StatusOK)
+	accessGroupsE2EGrantUsersExecute(t, client, baseURL, adminToken, "action", generatedActionReference)
 
 	options.schema = integrationSwitchedUserActionSchema(providerName, serviceUserReference, serviceCredentialReference)
 	daptinProcess.stopProcess()
@@ -451,7 +448,10 @@ Actions:
     Label: Issue 275 service workflow
     OnType: integration
     InstanceOptional: true
-    Permission: %d
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: %d
     InFields: []
     OutFields:
       - Type: __as_user
@@ -463,7 +463,7 @@ Actions:
         Method: invoke
         Attributes:
           credential_id: %q
-`, auth.AuthenticatedExecute, serviceUserReference, providerName, serviceCredentialReference)
+`, auth.GroupExecute, serviceUserReference, providerName, serviceCredentialReference)
 }
 
 func transportE2EGraphQLHasErrors(response interface{}) bool {

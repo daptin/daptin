@@ -47,10 +47,12 @@ func TestIntegrationMembershipPreflightRealE2E(t *testing.T) {
 	}))
 	transportE2EInstallIntegration(t, client, base, admin, integration)
 	world := accessGroupsE2EFindResourceID(t, client, base, admin, "world", "table_name", "integration")
-	patch("world", world, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)})
+	patch("world", world, map[string]interface{}{"permission": int64(auth.None)})
+	accessGroupsE2EGrantUsersExecute(t, client, base, admin, "world", world)
 	for _, name := range []string{"invoke", "free"} {
 		id := accessGroupsE2EFindResourceID(t, client, base, admin, "action", "action_name", "membership.example/"+name)
-		patch("action", id, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)})
+		patch("action", id, map[string]interface{}{"permission": int64(auth.None)})
+		accessGroupsE2EGrantUsersExecute(t, client, base, admin, "action", id)
 	}
 	// Configure metering only for the guarded operation. Membership provisioning
 	// uses SWITCH_USER so ownership comes from the active Daptin account.
@@ -100,7 +102,10 @@ Actions:
   - Name: %s
     OnType: integration
     InstanceOptional: true
-    Permission: %d
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: %d
     InFields: []
     OutFields:
       - Type: __as_user
@@ -114,7 +119,7 @@ Actions:
         Method: invoke
         Attributes:
           credential_id: %q
-`, wrapper.name, auth.AuthenticatedExecute, wrapper.target, credential)
+`, wrapper.name, auth.GroupExecute, wrapper.target, credential)
 	}
 	process.stopProcess()
 	process = startTransportE2EDaptin(t, port, httpsPort, base, options)

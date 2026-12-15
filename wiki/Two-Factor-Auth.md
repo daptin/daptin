@@ -25,7 +25,7 @@ The account counter is the primary defense against distributed-source attacks. C
 
 ## Permissions
 
-The built-in `send_otp`, `verify_otp`, and `verify_mobile_number` actions require the `AuthenticatedExecute` permission. They do not grant `GuestExecute`.
+After claiming the administrator, provision a usergroup for the accounts that should use `send_otp`, `verify_otp`, and `verify_mobile_number`. Grant the group `GroupExecute` on each intended action through the action’s group relationship. The corresponding table and subject permissions also apply. See [action access groups](Permissions#schema-provisioning-table-and-action-accessgroups).
 
 Daptin also checks that the signed-in user owns the target account when
 enrolling an OTP profile, sending a code, or verifying one. Changing action

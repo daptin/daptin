@@ -885,7 +885,6 @@ Next will do some advanced stuff, including adding a fallback model, changing pe
 | Model row `0` | No row-level execution grant; administrators and separately granted groups may still execute |
 | Model row `32` | Allows guest invocation |
 | Model row `4096` | Allows the record's owner—not every signed-in user |
-| Model row `2097152` | Allows any authenticated account |
 | Model's group relationship `524288` | `GroupExecute`: grants execution to members of that group |
 
 Permission values are bitsets. PATCHing a permission value replaces that record's current bitset. Apply model permissions through a separate PATCH after creation.
@@ -1254,7 +1253,7 @@ curl -X PATCH http://localhost:6336/api/usergroup/01a1d46c-2c35-7502-a00b-3244b1
 
 To continue the guide, restore the grant by repeating the group-side permission PATCH above with `"permission": 524288`.
 Setting the relation's permission to `0` leaves the link in place but removes its group execution grant. 
-It does not revoke owner, guest, authenticated, other group, or administrator access supplied independently.
+It does not revoke owner, guest, other group, or administrator access supplied independently.
 
 
 ### Optional: remove an account's membership

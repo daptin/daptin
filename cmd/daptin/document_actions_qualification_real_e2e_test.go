@@ -39,9 +39,8 @@ func TestDocumentActionsQualificationRealE2E(t *testing.T) {
 	admin := fixture.SignupAdmin(t)
 	member := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "document-qualification")
 	world := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "world", "table_name", "conversion_document")
-	for _, operation := range []string{"extract", "convert"} {
-		createDocumentQualificationAction(t, fixture, admin, world, operation)
-	}
+	extractAction, extractGroup := createDocumentQualificationAction(t, fixture, admin, world, "extract")
+	createDocumentQualificationAction(t, fixture, admin, world, "convert")
 	t.Run("default_http_wire_limit", func(t *testing.T) {
 		fields := documentQualificationInput("txt", bytes.Repeat([]byte("x"), 8<<20))
 		fields["target_format"] = "txt"
@@ -206,12 +205,9 @@ func TestDocumentActionsQualificationRealE2E(t *testing.T) {
 		convert(t, "txt", "pptx", nil, true)
 	})
 	t.Run("action_permission_revocation", func(t *testing.T) {
-		id := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "action", "action_name", "qualify_extract")
-		accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/action/"+id, admin,
-			accessGroupsE2ERecordPayload("action", id, map[string]interface{}{"permission": 0}), 200)
+		accessGroupsE2ESetGrantPermission(t, fixture.Client, fixture.URL, admin, "action", extractAction, extractGroup, auth.None)
 		call(t, "extract", input("txt", text), 403)
-		accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/action/"+id, admin,
-			accessGroupsE2ERecordPayload("action", id, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)}), 200)
+		accessGroupsE2ESetGrantPermission(t, fixture.Client, fixture.URL, admin, "action", extractAction, extractGroup, auth.GroupExecute)
 		call(t, "extract", input("txt", text), 200)
 	})
 	t.Run("invalid_inputs", func(t *testing.T) {
@@ -542,7 +538,7 @@ func documentQualificationLongDOCX(t *testing.T) []byte {
 	return buffer.Bytes()
 }
 
-func createDocumentQualificationAction(t *testing.T, fixture *daptinE2EFixture, admin, world, operation string) {
+func createDocumentQualificationAction(t *testing.T, fixture *daptinE2EFixture, admin, world, operation string) (action, group string) {
 	t.Helper()
 	attrs := map[string]interface{}{}
 	for _, key := range []string{"source_format", "target_format", "file", "document", "password", "allow_lossy"} {
@@ -563,8 +559,8 @@ func createDocumentQualificationAction(t *testing.T, fixture *daptinE2EFixture, 
 	id := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "action", map[string]interface{}{
 		"action_name": name, "label": name, "world_id": world, "instance_optional": true, "action_schema": string(schema),
 	})
-	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/action/"+id, admin,
-		accessGroupsE2ERecordPayload("action", id, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)}), 200)
+	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/action/"+id, admin, accessGroupsE2ERecordPayload("action", id, map[string]interface{}{"permission": int64(auth.None)}), http.StatusOK)
+	return id, accessGroupsE2EGrantUsersExecute(t, fixture.Client, fixture.URL, admin, "action", id)
 }
 
 func documentQualificationInput(format string, raw []byte) map[string]interface{} {

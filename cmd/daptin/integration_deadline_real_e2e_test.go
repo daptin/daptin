@@ -103,17 +103,20 @@ Tables:
 			integration := transportE2ECreateIntegration(t, fixture.Client, fixture.URL, admin, "lease.example", transportE2EBaseSpec("Lease", provider.URL, paths))
 			transportE2EInstallIntegration(t, fixture.Client, fixture.URL, admin, integration)
 			world := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "world", "table_name", "integration")
-			patch("world", world, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)})
+			patch("world", world, map[string]interface{}{"permission": int64(auth.None)})
+			accessGroupsE2EGrantUsersExecute(t, fixture.Client, fixture.URL, admin, "world", world)
 			for _, op := range []string{"slow", "quick", "timeout", "cancel"} {
 				action := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "action", "action_name", "lease.example/"+op)
-				patch("action", action, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)})
+				patch("action", action, map[string]interface{}{"permission": int64(auth.None)})
+				accessGroupsE2EGrantUsersExecute(t, fixture.Client, fixture.URL, admin, "action", action)
 			}
 			plan := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "api_plan", map[string]interface{}{"name": "Lease plan", "limits": `[{"metric":"requests","window":"day","maximum":5,"mode":"hard"}]`})
 			makeAction := func(name string, fields []map[string]interface{}, outcomes []map[string]interface{}) {
 				t.Helper()
 				definition, _ := json.Marshal(map[string]interface{}{"Name": name, "OnType": "integration", "InstanceOptional": true, "InFields": fields, "OutFields": outcomes})
 				id := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "action", map[string]interface{}{"action_name": name, "label": name, "world_id": world, "instance_optional": true, "action_schema": string(definition)})
-				patch("action", id, map[string]interface{}{"permission": int64(auth.AuthenticatedExecute)})
+				patch("action", id, map[string]interface{}{"permission": int64(auth.None)})
+				accessGroupsE2EGrantUsersExecute(t, fixture.Client, fixture.URL, admin, "action", id)
 			}
 			now := time.Now().UTC()
 			makeAction("assign_lease_member", []map[string]interface{}{{"Name": "user_ref", "ColumnName": "user_ref", "ColumnType": "label"}}, []map[string]interface{}{

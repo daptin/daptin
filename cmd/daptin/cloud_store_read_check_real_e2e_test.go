@@ -135,23 +135,44 @@ func TestCloudStoreReadCheckRealE2E(t *testing.T) {
 		}
 
 		operator := accessGroupsE2ESignupSigninUser(t, client, base, admin, "cloud-check-operator")
+		nonmember := accessGroupsE2ESignupSigninUser(t, client, base, admin, "cloud-check-nonmember")
 		operatorRef := accessGroupsE2EFindResourceID(t, client, base, admin, "user_account", "email", "cloud-check-operator@test.local")
 		world := accessGroupsE2EFindResourceID(t, client, base, admin, "world", "table_name", "cloud_store")
+		action := accessGroupsE2EFindResourceID(t, client, base, admin, "action", "action_name", "check_read_access")
+		group := accessGroupsE2ECreateUsergroup(t, client, base, admin, "cloud-store-operators")
+		accessGroupsE2EAssertStatus(t, client, http.MethodPost, base+"/api/user_account/"+operatorRef+"/relationships/usergroup_id",
+			admin, map[string]interface{}{"data": []map[string]string{{"type": "usergroup", "id": group}}}, http.StatusNoContent)
+
+		// Leave the action row at the permissions set by the administrator claim.
+		// Open the other gates for the test so the action grant is decisive.
 		accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/world/"+world, admin,
-			accessGroupsE2ERecordPayload("world", world, map[string]interface{}{"permission": int64(auth.GuestPeek | auth.AuthenticatedExecute)}), http.StatusOK)
+			accessGroupsE2ERecordPayload("world", world, map[string]interface{}{"permission": int64(auth.GuestPeek | auth.GuestExecute)}), http.StatusOK)
 		setStorePermission := func(permission auth.AuthPermission) {
 			t.Helper()
 			accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/cloud_store/"+first, admin,
-				accessGroupsE2ERecordPayload("cloud_store", first, map[string]interface{}{"user_account_id": operatorRef, "permission": int64(permission)}), http.StatusOK)
+				accessGroupsE2ERecordPayload("cloud_store", first, map[string]interface{}{"permission": int64(permission)}), http.StatusOK)
 		}
-		setStorePermission(auth.UserPeek | auth.UserRead | auth.UserExecute)
+		const storeRead = auth.GuestPeek | auth.GuestRead
+		setStorePermission(storeRead | auth.GuestExecute)
+		assertDenied := func(token string) {
+			t.Helper()
+			before := providerCalls.Load()
+			accessGroupsE2EAssertStatus(t, client, http.MethodPost, actionURL, token, payload(first), http.StatusForbidden)
+			if providerCalls.Load() != before {
+				t.Fatal("denied request reached the provider")
+			}
+		}
+		assertDenied(operator)
+		accessGroupsE2ESetGrantPermission(t, client, base, admin, "action", action, group, auth.GroupExecute)
+		assertDenied("")
+		assertDenied(nonmember)
 		check(t, operator, first, "listable")
-		setStorePermission(auth.UserPeek | auth.UserRead)
-		before = providerCalls.Load()
-		accessGroupsE2EAssertStatus(t, client, http.MethodPost, actionURL, operator, payload(first), http.StatusForbidden)
-		if providerCalls.Load() != before {
-			t.Fatal("revoked user reached the provider")
-		}
+
+		setStorePermission(storeRead)
+		assertDenied(operator)
+		setStorePermission(storeRead | auth.GuestExecute)
+		accessGroupsE2ESetGrantPermission(t, client, base, admin, "action", action, group, auth.None)
+		assertDenied(operator)
 	})
 }
 

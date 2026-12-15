@@ -107,7 +107,6 @@ func init() {
 				Label:            control.name + " agent run",
 				OnType:           control.table,
 				InstanceOptional: control.optional,
-				Permission:       &authenticatedOTPActionPermission,
 				InFields:         fields,
 				OutFields: []actionresponse.Outcome{
 					{

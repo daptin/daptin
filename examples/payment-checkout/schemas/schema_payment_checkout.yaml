@@ -116,7 +116,10 @@ Actions:
     Label: Prepare checkout
     OnType: api_plan
     InstanceOptional: false
-    Permission: 2097152
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: 524288
     InFields: []
     OutFields:
       - Type: client.notify

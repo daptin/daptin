@@ -70,7 +70,10 @@ Actions:
     Label: LLM switched-user chat E2E
     OnType: world
     InstanceOptional: true
-    Permission: 2097152
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: 524288
     InFields:
       - Name: user_reference_id
         ColumnType: label

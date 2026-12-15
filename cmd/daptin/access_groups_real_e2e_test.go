@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/daptin/daptin/server/auth"
 )
 
 const accessGroupsE2ESchema = `
@@ -258,6 +260,37 @@ func accessGroupsE2ECreateJoin(t *testing.T, client *http.Client, baseURL string
 		accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/"+joinEntity+"/"+id, token, accessGroupsE2ERecordPayload(joinEntity, id, map[string]interface{}{"permission": permission}), http.StatusOK)
 	}
 	return id
+}
+
+func accessGroupsE2EGrantUsersExecute(t *testing.T, client *http.Client, baseURL, admin, entity, ref string) string {
+	t.Helper()
+	group := accessGroupsE2EFindResourceID(t, client, baseURL, admin, "usergroup", "name", "users")
+	accessGroupsE2ESetGrantPermission(t, client, baseURL, admin, entity, ref, group, auth.GroupExecute)
+	return group
+}
+
+func accessGroupsE2ESetGrantPermission(t *testing.T, client *http.Client, baseURL, admin, entity, ref, group string, permission auth.AuthPermission) {
+	t.Helper()
+	payload := map[string]interface{}{"data": []map[string]interface{}{
+		{"type": "usergroup", "id": group, "attributes": map[string]interface{}{"permission": permission}},
+	}}
+	accessGroupsE2EAssertStatus(t, client, http.MethodPost, baseURL+"/api/"+entity+"/"+ref+"/relationships/usergroup_id",
+		admin, payload, http.StatusNoContent)
+}
+
+func accessGroupsE2EFindActionID(t *testing.T, client *http.Client, baseURL, admin, entity, name string) string {
+	t.Helper()
+	world := accessGroupsE2EFindResourceID(t, client, baseURL, admin, "world", "table_name", entity)
+	data := accessGroupsE2ERequestJSON(t, client, http.MethodGet, baseURL+"/api/action?page%5Bsize%5D=200", admin, nil, http.StatusOK)
+	for _, item := range accessGroupsE2EDataArray(t, data) {
+		row := item.(map[string]interface{})
+		attrs := row["attributes"].(map[string]interface{})
+		if attrs["action_name"] == name && attrs["world_id"] == world {
+			return row["id"].(string)
+		}
+	}
+	t.Fatalf("action %s on %s not found", name, entity)
+	return ""
 }
 
 func accessGroupsE2EFindResourceID(t *testing.T, client *http.Client, baseURL string, token string, entity string, attr string, value string) string {
