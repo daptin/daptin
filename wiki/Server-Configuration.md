@@ -21,7 +21,7 @@ canonical encoding table in [[Configuration]].
 | `-db_connection_string` | `daptin.db` | SQLite path or MySQL/PostgreSQL connection string |
 | `-log_level` | `info` | Log level: `debug`, `info`, `warn`, `error` |
 | `-runtime` | `release` | Runtime mode: `release`, `debug`, `test`, `profile` |
-| `-local_storage_path` | `./storage` | Path for blob column assets (use `;` to disable) |
+| `-local_storage_path` | `./storage` | Initial root for the default `localstore` (use `;` to skip creating it) |
 | `-dashboard` | `daptinweb` | Path to web dashboard files |
 | `-profile_dump_path` | `./` | Directory for CPU/heap profile dumps |
 | `-profile_dump_period` | `5` | Minutes between profile dumps |
@@ -487,9 +487,13 @@ DAPTIN_DB_CONNECTION_STRING="host=localhost port=5432 user=daptin password=secre
 ./daptin -local_storage_path /tmp/custom-storage
 ```
 
-**Tested:** Sets path for storing blob/file column assets. Default: `./storage`. Server starts successfully with custom path.
+For file columns, this sets the initial `root_path` when Daptin creates the
+default `localstore`. An existing store uses its saved `root_path`. See
+[[Cloud-Storage-Complete-Guide#restoring-a-sqlite-workspace-to-a-new-storage-path|Restoring a SQLite workspace to a new storage path]]
+to update that path after a move.
 
-**Disable blob storage:**
+To skip creating the default store, start Daptin with `;`.
+
 ```bash
 ./daptin -local_storage_path ";"
 ```

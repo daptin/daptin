@@ -247,6 +247,43 @@ No credential needed. Use these cloud_store settings:
 }
 ```
 
+### Restoring a SQLite workspace to a new storage path
+
+The default `localstore` saves its `root_path` in the workspace database.
+If the saved absolute path is unavailable after a restore, an attachment
+request can return `404` or `502` even when the file exists in the restored
+storage directory. Update the saved store through the API.
+
+1. Restore the stopped SQLite workspace and its managed storage. Keep the
+   directory layout under the storage root, including each file column's
+   `KeyName` subdirectory, such as `documents`.
+2. Start Daptin against the restored database. Sign in as a workspace
+   administrator and find `localstore` in `GET /api/cloud_store`. Read
+   `GET /api/cloud_store/<store-id>` to get the current `attributes.version`
+   and confirm that both `store_type` and `store_provider` are `local`.
+3. Send a `PATCH /api/cloud_store/<store-id>` using `application/vnd.api+json`
+   as the content type. Use the existing resource ID, its current
+   version, and the absolute path to the restored storage directory. Update
+   only this store so other storage configurations keep their saved paths.
+
+   ```json
+   {
+     "data": {
+       "type": "cloud_store",
+       "id": "<store-id>",
+       "attributes": {
+         "version": 1,
+         "root_path": "/path/to/restored/workspace/storage"
+       }
+     }
+   }
+   ```
+
+4. Invoke `POST /action/world/restart_daptin` as the administrator to reload
+   the storage configuration. When Daptin is ready, download the attachment
+   from its existing URL and compare it with the restored file.
+   [[Admin-Actions#restarting-daptin|Restarting Daptin]]
+
 ---
 
 ## Creating Tables with File Columns
