@@ -7,8 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/daptin/daptin/server/table_info"
+
 	"github.com/artpar/api2go/v2"
 	"github.com/go-sql-driver/mysql"
+	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"github.com/mattn/go-sqlite3"
 )
@@ -19,8 +22,9 @@ func probeColumns(names ...string) []api2go.ColumnInfo {
 	columns := make([]api2go.ColumnInfo, 0, len(names))
 	for _, name := range names {
 		columns = append(columns, api2go.ColumnInfo{
-			Name:     name,
-			IsUnique: name == "sku" || name == "region",
+			Name:       name,
+			ColumnName: name,
+			IsUnique:   name == "sku" || name == "region",
 		})
 	}
 	return columns
@@ -54,7 +58,7 @@ func TestNormalizeDatabaseConstraintError(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			mapped := normalizeDatabaseConstraintError(fmt.Errorf("execute write: %w", test.err), probeColumns("sku", "unguarded", "name"), map[string]interface{}{"sku": "SKU1", "name": "First", "unguarded": "value"})
+			mapped := normalizeDatabaseConstraintError(fmt.Errorf("execute write: %w", test.err), "constraint_probe", probeColumns("sku", "unguarded", "name"))
 			var httpErr api2go.HTTPError
 			if !errors.As(mapped, &httpErr) {
 				t.Fatalf("mapped error = %T %v, want api2go.HTTPError", mapped, mapped)
@@ -88,14 +92,14 @@ func TestNormalizeDatabaseConstraintError(t *testing.T) {
 
 func TestNormalizeDatabaseConstraintErrorPreservesUnknownError(t *testing.T) {
 	original := errors.New("database unavailable")
-	if got := normalizeDatabaseConstraintError(original, nil); got != original {
+	if got := normalizeDatabaseConstraintError(original, "", nil); got != original {
 		t.Fatalf("unknown error changed from %v to %v", original, got)
 	}
 }
 
 func TestNormalizeDatabaseConstraintErrorIgnoresOtherSqliteConstraints(t *testing.T) {
 	original := sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintForeignKey}
-	if got := normalizeDatabaseConstraintError(original, nil); got != error(original) {
+	if got := normalizeDatabaseConstraintError(original, "", nil); got != error(original) {
 		t.Fatalf("foreign key error = %v, want it unchanged", got)
 	}
 }
@@ -125,7 +129,7 @@ func TestQualifiedColumns(t *testing.T) {
 
 func TestRequiredValueNamesTheFieldInMeta(t *testing.T) {
 	// The client may not have sent the member, so the pointer stays on the object.
-	mapped := normalizeDatabaseConstraintError(&pq.Error{Code: postgresNotNullViolation, Column: "unguarded"}, probeColumns("sku", "unguarded"))
+	mapped := normalizeDatabaseConstraintError(&pq.Error{Code: postgresNotNullViolation, Column: "unguarded"}, "probe", probeColumns("sku", "unguarded"))
 	code, field, ok := ConstraintField(mapped)
 	if !ok || code != requiredValueCode || field != "unguarded" {
 		t.Fatalf("ConstraintField = %q, %q, %v; want %q, %q, true", code, field, ok, requiredValueCode, "unguarded")
@@ -136,7 +140,7 @@ func TestCompositeConstraintHasNoPointer(t *testing.T) {
 	// Probe.region was not in the PATCH; a pointer to it would name the wrong field.
 	mapped := normalizeDatabaseConstraintError(
 		fmt.Errorf("execute write: %w", sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintUnique}),
-		probeColumns("region", "sku"))
+		"probe", probeColumns("region", "sku"))
 	var httpErr api2go.HTTPError
 	if !errors.As(mapped, &httpErr) {
 		t.Fatalf("mapped error = %T, want api2go.HTTPError", mapped)
@@ -165,36 +169,12 @@ func TestQuotedColumn(t *testing.T) {
 	}
 }
 
-func TestRequiredValuePointerNeedsAttributes(t *testing.T) {
-	// A request without `attributes` has no /data/attributes member, so a pointer
-	// to it does not resolve. /data is always in the document.
-	noDocument := normalizeDatabaseConstraintError(&pq.Error{Code: postgresNotNullViolation, Column: "unguarded"}, probeColumns("sku", "unguarded"))
-	var httpErr api2go.HTTPError
-	if !errors.As(noDocument, &httpErr) {
-		t.Fatalf("mapped error = %T, want api2go.HTTPError", noDocument)
-	}
-	if httpErr.Errors[0].Source == nil || httpErr.Errors[0].Source.Pointer != "/data" {
-		t.Fatalf("pointer without a document = %#v, want /data", httpErr.Errors[0].Source)
-	}
-
-	// A submitted model cannot say whether the client sent `attributes`: its
-	// attribute list always holds __type. So the pointer stays on /data, which
-	// is in the document either way.
-	withDocument := normalizeDatabaseConstraintError(&pq.Error{Code: postgresNotNullViolation, Column: "unguarded"}, probeColumns("sku", "unguarded"), map[string]interface{}{"name": "First", "__type": "constraint_probe"})
-	if !errors.As(withDocument, &httpErr) {
-		t.Fatalf("mapped error = %T, want api2go.HTTPError", withDocument)
-	}
-	if httpErr.Errors[0].Source == nil || httpErr.Errors[0].Source.Pointer != "/data" {
-		t.Fatalf("pointer with a document = %#v, want /data", httpErr.Errors[0].Source)
-	}
-}
-
 func TestMysqlKeyNamedAfterPlainColumnHasNoPointer(t *testing.T) {
 	// MySQL names the index, not the column. `nickname` is a column of the table
 	// but carries no index, so a key called `nickname` need not cover it.
 	mapped := normalizeDatabaseConstraintError(
 		&mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "Duplicate entry 'x' for key 'constraint_probe.nickname'"},
-		probeColumns("sku", "nickname"))
+		"constraint_probe", probeColumns("sku", "nickname"))
 	var httpErr api2go.HTTPError
 	if !errors.As(mapped, &httpErr) {
 		t.Fatalf("mapped error = %T, want api2go.HTTPError", mapped)
@@ -207,13 +187,13 @@ func TestMysqlKeyNamedAfterPlainColumnHasNoPointer(t *testing.T) {
 	}
 }
 
-func TestMysqlKeyNamedAfterIndexedColumnKeepsPointer(t *testing.T) {
+func TestMysqlKeyNamedAfterIndexedColumnHasNoPointer(t *testing.T) {
 	// The review of #355 is right: a key named after an indexed column proves
 	// nothing, because the index can cover other columns too. The status and the
 	// code stay; the field does not.
 	mapped := normalizeDatabaseConstraintError(
 		&mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "Duplicate entry 'SKU1' for key 'constraint_probe.sku'"},
-		probeColumns("sku", "unguarded"))
+		"constraint_probe", []api2go.ColumnInfo{{Name: "sku", ColumnName: "sku", IsIndexed: true}})
 	var httpErr api2go.HTTPError
 	if !errors.As(mapped, &httpErr) {
 		t.Fatalf("mapped error = %T, want api2go.HTTPError", mapped)
@@ -233,24 +213,50 @@ func TestMysqlKeyNamedAfterIndexedColumnKeepsPointer(t *testing.T) {
 }
 
 func TestMysqlGeneratedKeyResolvesToOneColumn(t *testing.T) {
-	generated := compositeIndexName("probe", []string{"sku"})
-	mapped := normalizeDatabaseConstraintError(
-		&mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "Duplicate entry 'SKU1' for key 'probe." + generated + "'"},
-		probeColumns("sku", "unguarded", "name"))
-	var httpErr api2go.HTTPError
-	if !errors.As(mapped, &httpErr) {
-		t.Fatalf("mapped error = %T, want api2go.HTTPError", mapped)
+	// CreateIndexes uses the same DDL naming rule for SQLite and MySQL. Read
+	// the created name so the fixture cannot accidentally use the resolver's name.
+	db, err := sqlx.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if httpErr.Errors[0].Source == nil || httpErr.Errors[0].Source.Pointer != "/data/attributes/sku" {
-		t.Fatalf("pointer = %#v, want /data/attributes/sku", httpErr.Errors[0].Source)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("create table probe (stored_sku text)"); err != nil {
+		t.Fatal(err)
+	}
+	columns := []api2go.ColumnInfo{{Name: "sku", ColumnName: "stored_sku", IsUnique: true}}
+	CreateIndexes(&CmsConfig{Tables: []table_info.TableInfo{{TableName: "probe", Columns: columns}}}, db)
+	var indexName string
+	if err := db.Get(&indexName, "select name from sqlite_master where type = 'index' and tbl_name = 'probe'"); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		key   string
+		field string
+	}{
+		{"probe." + indexName, "sku"},
+		{indexName, "sku"},
+		{"other." + indexName, ""},
+	}
+	for _, test := range tests {
+		t.Run(test.key, func(t *testing.T) {
+			mapped := normalizeDatabaseConstraintError(
+				&mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "Duplicate entry 'SKU1' for key '" + test.key + "'"},
+				"probe", columns)
+			code, field, ok := ConstraintField(mapped)
+			if !ok || code != uniqueConstraintCode || field != test.field {
+				t.Fatalf("code = %q, field = %q, want %q and %q", code, field, uniqueConstraintCode, test.field)
+			}
+		})
 	}
 }
 
 func TestMysqlCompositeKeyNamesNoField(t *testing.T) {
-	composite := compositeIndexName("probe", []string{"sku", "region"})
+	// CreateUniqueConstraints names the index from the composite key columns.
+	composite := "i" + GetMD5HashString("index_cl_sku,region_unique")
 	mapped := normalizeDatabaseConstraintError(
 		&mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "Duplicate entry 'SKU1-EU' for key 'probe." + composite + "'"},
-		probeColumns("sku", "region", "name"))
+		"probe", probeColumns("sku", "region", "name"))
 	var httpErr api2go.HTTPError
 	if !errors.As(mapped, &httpErr) {
 		t.Fatalf("mapped error = %T, want api2go.HTTPError", mapped)
@@ -260,17 +266,5 @@ func TestMysqlCompositeKeyNamesNoField(t *testing.T) {
 	}
 	if code, field, ok := ConstraintField(mapped); !ok || code != uniqueConstraintCode || field != "" {
 		t.Fatalf("ConstraintField = %q, %q, %v; want the code and no field", code, field, ok)
-	}
-}
-
-func TestMysqlKeyIsResolvedAgainstTheUniqueColumnsOnly(t *testing.T) {
-	// `region` carries an ordinary index, which cannot raise a duplicate-key
-	// error, so a generated name for it is not a unique finding.
-	onlyIndexed := []api2go.ColumnInfo{{Name: "sku", IsUnique: true}, {Name: "region", IsIndexed: true}}
-	if got := mysqlKeyColumn(&mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "Duplicate entry 'x' for key 'probe." + compositeIndexName("probe", []string{"region"}) + "'"}, onlyIndexed); got != "" {
-		t.Fatalf("mysqlKeyColumn = %q, want none for a column with only an ordinary index", got)
-	}
-	if got := mysqlKeyColumn(&mysql.MySQLError{Number: mysqlDuplicateEntry, Message: "Duplicate entry 'x' for key 'probe." + compositeIndexName("probe", []string{"sku"}) + "'"}, onlyIndexed); got != "sku" {
-		t.Fatalf("mysqlKeyColumn = %q, want sku", got)
 	}
 }

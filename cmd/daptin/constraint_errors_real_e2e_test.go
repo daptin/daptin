@@ -34,6 +34,16 @@ Tables:
       - ColumnName: sku
         Tags: required,alphanum
 
+  - TableName: constraint_required_probe
+    IsTopLevel: true
+    Permission: 2097151
+    DefaultPermission: 2097151
+    Columns:
+      - Name: name
+        DataType: varchar(100)
+        ColumnType: label
+        IsNullable: false
+
 Actions:
   - Name: create_constraint_probe
     Label: Create constraint probe
@@ -78,6 +88,25 @@ func TestConstraintErrorsRealE2E(t *testing.T) {
 	assertConstraintE2EError(t, databaseRequired, requiredValueMessageForE2E, "NOT NULL constraint failed")
 	assertConstraintE2EReference(t, databaseRequired, requiredValueCodeForE2E, "/data")
 	assertConstraintE2EField(t, databaseRequired, "unguarded")
+
+	for _, test := range []struct {
+		name       string
+		attributes map[string]interface{}
+	}{
+		{name: "omitted attributes"},
+		{name: "empty attributes", attributes: map[string]interface{}{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data := map[string]interface{}{"type": "constraint_required_probe"}
+			if test.attributes != nil {
+				data["attributes"] = test.attributes
+			}
+			failure := accessGroupsE2ERequestJSON(t, client, http.MethodPost, baseURL+"/api/constraint_required_probe", adminToken,
+				map[string]interface{}{"data": data}, http.StatusUnprocessableEntity)
+			assertConstraintE2EReference(t, failure, requiredValueCodeForE2E, "/data")
+			assertConstraintE2EField(t, failure, "name")
+		})
+	}
 
 	conformationE2EPostResource(t, client, resourceURL, adminToken,
 		constraintE2EPayload("First", "SKU1", "value"), process)

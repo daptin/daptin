@@ -132,7 +132,7 @@ func CreateIndexes(initConfig *CmsConfig, db database.DatabaseConnection) {
 		for _, column := range table.Columns {
 
 			if column.IsUnique {
-				indexName := "u" + GetMD5HashString("index_"+table.TableName+"_"+column.ColumnName+"_unique")
+				indexName := uniqueColumnIndexName(table.TableName, column.ColumnName)
 				if existingIndexes[indexName] {
 					continue
 				}
@@ -171,6 +171,10 @@ func CreateIndexes(initConfig *CmsConfig, db database.DatabaseConnection) {
 			}
 		}
 	}
+}
+
+func uniqueColumnIndexName(tableName, columnName string) string {
+	return "u" + GetMD5HashString("index_"+tableName+"_"+columnName+"_unique")
 }
 
 func compositeIndexName(tableName string, columns []string) string {
