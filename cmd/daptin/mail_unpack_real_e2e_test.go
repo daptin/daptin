@@ -31,6 +31,7 @@ Actions:
       - Type: mail.unpack
         Method: ACTIONRESPONSE
         Attributes:
+          envelope: "~unpacked.envelope"
           preferred_text_body: "~unpacked.preferred_text_body"
           optional_html_body: "~unpacked.optional_html_body"
           parts: "~unpacked.parts"
@@ -100,7 +101,7 @@ func testMailUnpackActionCompositionRealE2E(t *testing.T, schema string, cloudSt
 		"mail_account_id": mailAccountID,
 	})
 
-	raw := []byte("From: sender@example.com\r\nContent-Type: text/plain; charset=utf-8\r\n\r\ncomposed mail body")
+	raw := []byte("From: sender@example.com\r\nDate: Tue, 15 Dec 2026 08:32:01 +0530\r\nContent-Type: text/plain; charset=utf-8\r\n\r\ncomposed mail body")
 	mailValue := interface{}(base64.StdEncoding.EncodeToString(raw))
 	if cloudStore {
 		mailValue = []interface{}{map[string]interface{}{
@@ -165,6 +166,9 @@ func testMailUnpackActionCompositionRealE2E(t *testing.T, schema string, cloudSt
 	body, ok := accessGroupsE2EFindString(response, "preferred_text_body")
 	if !ok || body != "composed mail body" {
 		t.Fatalf("mail.unpack response body = %q, found=%v: %#v", body, ok, response)
+	}
+	if sentDate, _ := accessGroupsE2EFindString(response, "sent_date"); sentDate != "2026-12-15T03:02:01Z" {
+		t.Fatalf("mail.unpack response sent_date = %q, want 2026-12-15T03:02:01Z", sentDate)
 	}
 
 	accessGroupsE2EAssertStatus(t, client, http.MethodPost,

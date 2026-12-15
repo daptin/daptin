@@ -31,8 +31,8 @@ func TestMailBrowserReadRevocationRealE2E(t *testing.T) {
 	serverRef := seed("mail_server", map[string]interface{}{"hostname": "browser.test", "is_enabled": false, "listen_interface": "127.0.0.1:0", "max_size": 10000, "max_clients": 1, "xclient_on": false, "always_on_tls": false, "authentication_required": true})
 	accountRef := seed("mail_account", map[string]interface{}{"username": "mail-alice@browser.test", "password": "fixture-password", "password_md5": "fixture-password", "mail_server_id": serverRef})
 	boxRef := seed("mail_box", map[string]interface{}{"name": "INBOX", "subscribed": true, "uidvalidity": 1, "nextuid": 43, "attributes": "", "flags": "", "permanent_flags": "\\Seen", "mail_account_id": accountRef})
-	raw := "From: sender@example.test\r\nContent-Type: multipart/mixed; boundary=p\r\n\r\n--p\r\nContent-Type: text/plain\r\n\r\nPrivate body\r\n--p\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=proof.txt\r\nContent-Transfer-Encoding: base64\r\n\r\ncHJvb2Y=\r\n--p--\r\n"
-	internalDate := time.Now().UTC().Format(time.RFC3339)
+	raw := "From: sender@example.test\r\nDate: Tue, 15 Dec 2026 03:02:01 +0000\r\nContent-Type: multipart/mixed; boundary=p\r\n\r\n--p\r\nContent-Type: text/plain\r\n\r\nPrivate body\r\n--p\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=proof.txt\r\nContent-Transfer-Encoding: base64\r\n\r\ncHJvb2Y=\r\n--p--\r\n"
+	const internalDate = "2026-12-15T09:00:00Z"
 	messageRef := seed("mail", map[string]interface{}{
 		"mail_box_id": boxRef, "mail": base64.StdEncoding.EncodeToString([]byte(raw)), "message_id": "<browser@test>", "mail_id": "browser",
 		"from_address": "sender@example.test", "internal_date": internalDate, "to_address": "mail-alice@browser.test", "reply_to_address": "sender@example.test", "sender_address": "sender@example.test",
@@ -44,6 +44,10 @@ func TestMailBrowserReadRevocationRealE2E(t *testing.T) {
 	response := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, url, alice, payload, http.StatusOK)
 	attachment := ""
 	attributes := response.([]interface{})[0].(map[string]interface{})["Attributes"].(map[string]interface{})
+	envelope, _ := attributes["envelope"].(map[string]interface{})
+	if got := envelope["sent_date"]; got != "2026-12-15T03:02:01Z" {
+		t.Fatalf("MIME sent_date = %v, want 2026-12-15T03:02:01Z with mailbox internal_date %s", got, internalDate)
+	}
 	for _, value := range attributes["parts"].([]interface{}) {
 		part := value.(map[string]interface{})
 		if part["filename"] == "proof.txt" {

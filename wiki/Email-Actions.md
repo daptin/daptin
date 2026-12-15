@@ -92,8 +92,13 @@ OutFields:
       mail: "~subject.mail"
 ```
 
-`unpacked` contains `preferred_text_body`, `optional_html_body`, and `parts` in
-deterministic MIME order. Each part has `index`, `kind`, `media_type`,
+`unpacked` contains `envelope`, `preferred_text_body`, `optional_html_body`, and
+`parts` in deterministic MIME order. `envelope.sent_date` is the parsed original
+MIME `Date` header as a UTC RFC 3339 string. The field is omitted when the header
+is missing or invalid. Mailbox `internal_date` records when the message entered
+the mailbox.
+
+Each part has `index`, `kind`, `media_type`,
 `filename`, `content_id`, `content_disposition`, `presentation`, `decoded_size`, `sha256`, and
 `content`. `content` is a normal Daptin file value with Base64 `contents`, so a
 later resource outcome can assign it to a file column.
