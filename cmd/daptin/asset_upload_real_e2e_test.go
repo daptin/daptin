@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/textproto"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -199,6 +201,70 @@ func TestAssetUploadLocalRealE2E(t *testing.T) {
 	requestAssetE2E(t, client, http.MethodDelete, assetURL+"/upload?file=local.txt", token, nil, "", http.StatusNoContent)
 	requestAssetE2E(t, client, http.MethodGet, assetURL+"?file=local.txt", token, nil, "", http.StatusNotFound)
 	waitAssetE2E(t, func() bool { _, err := os.Stat(filePath); return os.IsNotExist(err) })
+}
+
+func TestAttachmentGracefulShutdownRealE2E(t *testing.T) {
+	requireRealE2E(t)
+	if os.Getenv("DAPTIN_E2E_BINARY") == "" {
+		binary := filepath.Join(t.TempDir(), "daptin")
+		build := exec.Command("go", "build", "-o", binary, "./cmd/daptin")
+		if output, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build Daptin: %v\n%s", err, output)
+		}
+		t.Setenv("DAPTIN_E2E_BINARY", binary)
+	}
+	// rclone reads this at initialization. Daptin must keep its storage
+	// operations non-interactive even when the CLI option is inherited.
+	t.Setenv("RCLONE_INTERACTIVE", "true")
+
+	const schema = `
+Tables:
+  - TableName: document
+    Columns:
+      - Name: document_content
+        IsForeignKey: true
+        ForeignKeyData: {DataSource: cloud_store, Namespace: localstore, KeyName: documents}
+`
+	for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(signal.String(), func(t *testing.T) {
+			fixture := startDaptinE2E(t, transportE2EDaptinOptions{schema: schema})
+			token := fixture.SignupAdmin(t)
+			id := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, token, "document", map[string]interface{}{
+				"document_name":      "shutdown.txt",
+				"document_path":      "shutdown.txt",
+				"document_extension": "txt",
+				"mime_type":          "text/plain",
+				"document_content": []map[string]interface{}{{
+					"name": "shutdown.txt",
+					"type": "text/plain",
+					"file": "data:text/plain;base64,aGVsbG8=",
+				}},
+			})
+
+			// The inline upload queues a copy. Wait for the bytes before signaling.
+			assetURL := fixture.URL + "/asset/document/" + id + "/document_content?file=shutdown.txt"
+			waitAssetE2E(t, func() bool {
+				req, err := http.NewRequest(http.MethodGet, assetURL, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+token)
+				resp, err := fixture.Client.Do(req)
+				if err != nil {
+					return false
+				}
+				defer resp.Body.Close()
+				body, err := io.ReadAll(resp.Body)
+				return err == nil && resp.StatusCode == http.StatusOK && string(body) == "hello"
+			})
+			if err := fixture.Process.stopWithSignal(signal); err != nil {
+				t.Fatalf("Daptin shutdown after inline attachment copy: %v\n%s", err, fixture.Process.logs.String())
+			}
+			if strings.Contains(fixture.Process.logs.String(), "Exit rclone now.") {
+				t.Fatal("embedded rclone prompted for interactive confirmation")
+			}
+		})
+	}
 }
 
 func TestAssetUploadRealE2E(t *testing.T) {

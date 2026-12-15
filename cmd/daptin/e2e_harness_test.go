@@ -94,13 +94,21 @@ type transportE2EDaptinOptions struct {
 
 type transportE2EDaptinProcess struct {
 	processGroupID int
-	stop           func()
+	stop           func(syscall.Signal) error
 	stopOnce       sync.Once
+	stopErr        error
 	logs           *lockedTransportE2EBuffer
 }
 
 func (process *transportE2EDaptinProcess) stopProcess() {
-	process.stopOnce.Do(process.stop)
+	_ = process.stopWithSignal(syscall.SIGTERM)
+}
+
+func (process *transportE2EDaptinProcess) stopWithSignal(signal syscall.Signal) error {
+	process.stopOnce.Do(func() {
+		process.stopErr = process.stop(signal)
+	})
+	return process.stopErr
 }
 
 func startTransportE2EDaptin(t testing.TB, port int, httpsPort int, baseURL string, requested ...transportE2EDaptinOptions) *transportE2EDaptinProcess {
@@ -194,19 +202,17 @@ func startTransportE2EDaptin(t testing.TB, port int, httpsPort int, baseURL stri
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode < 500 {
-				process := &transportE2EDaptinProcess{processGroupID: cmd.Process.Pid, logs: logs, stop: func() {
-					if cmd.Process != nil {
-						_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-					}
+				process := &transportE2EDaptinProcess{processGroupID: cmd.Process.Pid, logs: logs, stop: func(signal syscall.Signal) error {
+					defer cancel()
+					_ = syscall.Kill(-cmd.Process.Pid, signal)
 					select {
-					case <-done:
+					case err := <-done:
+						return err
 					case <-time.After(10 * time.Second):
-						if cmd.Process != nil {
-							_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-						}
+						_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 						<-done
+						return fmt.Errorf("Daptin did not exit within 10 seconds of %s", signal)
 					}
-					cancel()
 				}}
 				t.Cleanup(process.stopProcess)
 				return process

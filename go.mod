@@ -17,7 +17,7 @@ require (
 	github.com/artpar/go-imap v1.0.5
 	github.com/artpar/manifold v0.4.1
 	github.com/artpar/parsemail v0.0.0-20260922110859-a096334436b5
-	github.com/artpar/rclone v1.71.2
+	github.com/artpar/rclone v1.71.3
 	github.com/artpar/resty v1.0.3
 	github.com/artpar/stats v1.0.2
 	github.com/artpar/xlsx/v2 v2.0.5

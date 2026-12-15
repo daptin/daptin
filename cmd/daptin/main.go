@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/GeertJohan/go.rice"
+	rclonefs "github.com/artpar/rclone/fs"
+	"github.com/artpar/rclone/lib/atexit"
 	"github.com/daptin/daptin/server"
 	"github.com/daptin/daptin/server/resource"
 	"github.com/daptin/daptin/server/statementbuilder"
@@ -252,6 +254,12 @@ func main() {
 		log.Fatal("shutdown_timeout must be positive and shutdown_readiness_delay cannot be negative")
 	}
 
+	// Daptin drains its services before exit. Embedded rclone copies must
+	// leave SIGINT and SIGTERM handling to this lifecycle.
+	atexit.IgnoreSignals()
+	// A server operation must never enter the CLI prompt, which can exit
+	// the process when the operator chooses quit.
+	rclonefs.GetConfig(nil).Interactive = false
 	processCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stopSignals()
 
