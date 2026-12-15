@@ -141,6 +141,10 @@ curl -X POST http://localhost:6336/api/cloud_store \
   }'
 ```
 
+Use `POST /action/cloud_store/check_read_access` with the new cloud store's
+public reference to verify directory or bucket-prefix listing before restarting
+or binding the store. [Read access check](https://github.com/daptin/daptin/wiki/Cloud-Actions#check_read_access)
+
 ### Step 3: Restart Server
 
 **Important**: After creating cloud stores, restart the server to pick up the configuration:
@@ -631,6 +635,7 @@ Before reporting an issue, verify:
 | Create credential | POST | `/api/credential` |
 | Create cloud_store | POST | `/api/cloud_store` |
 | Link credential | PATCH | `/api/cloud_store/{id}` |
+| Check saved root listing | POST | `/action/cloud_store/check_read_access` |
 | Upload schema | POST | `/action/world/upload_system_schema` (`attributes.schema_file`) |
 | Upload file | POST | `/api/{table_name}` |
 | List cloud_stores | GET | `/api/cloud_store` |

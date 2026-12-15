@@ -588,6 +588,13 @@ Generate random test data for a table.
 
 ## Cloud Storage Actions
 
+### check_read_access
+
+Checks whether Daptin can list the saved local directory or S3-compatible
+bucket prefix. Call `POST /action/cloud_store/check_read_access` with the
+store's public reference in `attributes.cloud_store_id`. The action requires a
+`cloud_store` instance. [Inputs and result statuses](https://github.com/daptin/daptin/wiki/Cloud-Actions#check_read_access)
+
 ### upload_file
 
 Upload file to cloud store.

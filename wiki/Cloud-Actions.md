@@ -39,8 +39,21 @@ Content-Type: application/json
 {"attributes":{"cloud_store_id":"<cloud_store reference_id>"}}
 ```
 
-The `cloudstore.read.check` response contains the store's `reference_id` and a
-`status`:
+After Daptin authorizes the action, HTTP 200 carries the check result. Read
+`Attributes.status` from the `cloudstore.read.check` response. For example,
+a successful listing returns the following response.
+
+```json
+[
+  {
+    "ResponseType": "cloudstore.read.check",
+    "Attributes": {
+      "reference_id": "00000000-0000-4000-8000-000000000001",
+      "status": "listable"
+    }
+  }
+]
+```
 
 | Status | Meaning |
 | --- | --- |
@@ -50,8 +63,11 @@ The `cloudstore.read.check` response contains the store's `reference_id` and a
 | `provider_unavailable` | A connection, timeout, or provider error prevented the check. |
 | `configuration_invalid` | Daptin could not use the saved root or credential configuration. |
 
-The result describes listing access only. The check returns no object names or
-credentials and can run before activating a site or creating a Drive binding.
+Use `listable` to report that Daptin can list the configured root. Download and
+write permissions require their own checks. This action reads the saved
+configuration on each call, so you can run it immediately after saving a store
+and before restarting Daptin, activating a site, or creating a Drive binding.
+The response carries only the reference and status.
 
 ### upload_file
 

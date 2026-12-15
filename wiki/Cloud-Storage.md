@@ -239,6 +239,14 @@ curl http://localhost:6336/api/cloud_store/$STORE_ID \
   -H "Authorization: Bearer $TOKEN"
 ```
 
+### Verify Read Access
+
+After saving a local or S3-compatible store, call
+`POST /action/cloud_store/check_read_access` with its public reference in
+`attributes.cloud_store_id`. Use the returned status to confirm Daptin can list
+the saved root before binding it to Drive or activating a site.
+[Request and result reference](https://github.com/daptin/daptin/wiki/Cloud-Actions#check_read_access)
+
 ### Update Cloud Store
 
 ```bash
