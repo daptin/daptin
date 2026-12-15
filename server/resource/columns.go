@@ -1351,6 +1351,20 @@ var SystemActions = []actionresponse.Action{
 		},
 	},
 	{
+		Name:             "check_read_access",
+		Description:      "Checks whether the saved cloud store root can be listed.",
+		Category:         "Storage Management",
+		Label:            "Check read access",
+		OnType:           "cloud_store",
+		InstanceOptional: false,
+		Permission:       &authenticatedOTPActionPermission,
+		OutFields: []actionresponse.Outcome{{
+			Type:       "cloudstore.read.check",
+			Method:     "EXECUTE",
+			Attributes: map[string]interface{}{"cloud_store_id": "$.reference_id"},
+		}},
+	},
+	{
 		Name: "upload_file",
 		Description: `Uploads a file to configured cloud storage with automatic path resolution.
 

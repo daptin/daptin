@@ -25,6 +25,34 @@ The public action names below come from the action definitions. Names such as
 All cloud-store actions are instance actions. Pass the store's public
 `reference_id` as `cloud_store_id`; do not use an internal numeric ID.
 
+### check_read_access
+
+Call this action after saving a local or S3-compatible cloud store. It checks
+whether Daptin can list the saved root using the store's configuration and
+credential. The caller needs permission to execute the action on the store.
+
+```http
+POST /action/cloud_store/check_read_access
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"attributes":{"cloud_store_id":"<cloud_store reference_id>"}}
+```
+
+The `cloudstore.read.check` response contains the store's `reference_id` and a
+`status`:
+
+| Status | Meaning |
+| --- | --- |
+| `listable` | Daptin can list the root, including an empty directory or S3 prefix. |
+| `root_missing` | The filesystem or provider reported that the configured directory or bucket is missing or is a file. |
+| `access_denied` | The filesystem or provider denied the listing. |
+| `provider_unavailable` | A connection, timeout, or provider error prevented the check. |
+| `configuration_invalid` | Daptin could not use the saved root or credential configuration. |
+
+The result describes listing access only. The check returns no object names or
+credentials and can run before activating a site or creating a Drive binding.
+
 ### upload_file
 
 ```bash

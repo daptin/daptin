@@ -57,6 +57,19 @@ For a focused run while developing:
 DAPTIN_REAL_E2E=1 go test -count=1 -run '^TestExampleRealE2E$' ./cmd/daptin
 ```
 
+## Cloud-store access check against MinIO
+
+Set `DAPTIN_E2E_MINIO_IMAGE` to a local MinIO image containing the `mc`
+client. The test starts a disposable container on loopback with temporary
+storage and removes it on cleanup. It verifies the built-in action against
+MinIO's prefix-scoped listing policy and checks that the probe leaves saved
+store records and objects unchanged.
+
+```bash
+DAPTIN_REAL_E2E=1 DAPTIN_E2E_MINIO_IMAGE=quay.io/minio/minio:latest \
+  go test ./cmd/daptin -count=1 -v -run '^TestCloudStoreReadCheckMinIORealE2E$'
+```
+
 ## Relationship write regression tests
 
 The build workflow runs the SQLite relationship write tests. They verify

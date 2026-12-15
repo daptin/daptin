@@ -217,16 +217,17 @@ func (afc *AssetFolderCache) newCloudFilesystem(ctx context.Context, sourcePath,
 	rcloneConfigurationMu.Lock()
 	defer rcloneConfigurationMu.Unlock()
 
-	if afc.Credentials != nil {
-		for key, val := range afc.Credentials {
-			config.Data().SetValue(configSetName, key, fmt.Sprintf("%v", val))
-		}
-	} else if afc.CloudStore.StoreParameters != nil {
-		for key, val := range afc.CloudStore.StoreParameters {
-			config.Data().SetValue(configSetName, key, fmt.Sprintf("%v", val))
-		}
+	for key, val := range afc.cloudFilesystemOptions() {
+		config.Data().SetValue(configSetName, key, fmt.Sprintf("%v", val))
 	}
 	return fs.NewFs(ctx, sourcePath)
+}
+
+func (afc *AssetFolderCache) cloudFilesystemOptions() map[string]interface{} {
+	if afc.Credentials != nil {
+		return afc.Credentials
+	}
+	return afc.CloudStore.StoreParameters
 }
 func (afc *AssetFolderCache) DeleteFileByName(fileName string) error {
 	fileName, err := storagefs.ValidatePath(fileName)

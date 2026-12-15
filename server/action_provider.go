@@ -104,6 +104,8 @@ func getActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 	resource.CheckErr(err, "Failed to create column storage sync performer")
 	performers = append(performers, columnStoreSyncAction)
 
+	performers = append(performers, actions.NewCloudStoreReadCheckActionPerformer(cruds))
+
 	cloudStoreFileListActionPerformer, err := actions.NewCloudStoreFileListActionPerformer(cruds)
 	resource.CheckErr(err, "Failed to create cloudStoreFileListActionPerformer")
 	performers = append(performers, cloudStoreFileListActionPerformer)
