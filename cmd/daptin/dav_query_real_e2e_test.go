@@ -79,6 +79,23 @@ func TestDAVReadTransactionMeteringRealE2E(t *testing.T) {
 			accessGroupsE2ERecordPayload("calendar", id, map[string]interface{}{"content": base64.StdEncoding.EncodeToString([]byte("malformed iCalendar data"))}), http.StatusOK)
 		checkRead(t, brokenEvent, owner, ownerID, http.StatusInternalServerError, 1)
 	})
+	t.Run("event quota denial keeps completed collection metering", func(t *testing.T) {
+		plan := accessGroupsE2ECreateRecord(t, client, base, admin, "api_plan", map[string]interface{}{
+			"name": "One remaining calendar read", "limits": `[{"metric":"requests","window":"day","maximum":1,"mode":"hard"}]`,
+		})
+		member := accessGroupsE2ECreateRecord(t, client, base, admin, "api_member", map[string]interface{}{
+			"api_plan_id": plan, "status": "active",
+		})
+		accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/api_member/"+member, admin,
+			accessGroupsE2ERecordPayload("api_member", member, map[string]interface{}{"user_account_id": ownerID}), http.StatusOK)
+		checkRead(t, event, owner, ownerID, http.StatusPaymentRequired, 0)
+		before := readCounts(t, event, ownerID)
+		davE2EExpect(t, davE2ERequest(client, http.MethodGet, base+event, owner, "", "", nil), http.StatusPaymentRequired)
+		after := readCounts(t, event, ownerID)
+		if after["collection"] != before["collection"] || after["calendar"] != before["calendar"] {
+			t.Fatalf("retry at exhausted quota changed metering: before %v, after %v", before, after)
+		}
+	})
 }
 
 func TestDAVCalendarQuerySelectionRealE2E(t *testing.T) {

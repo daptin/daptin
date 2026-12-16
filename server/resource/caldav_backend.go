@@ -263,17 +263,34 @@ func (b *DaptinDAVBackend) calendarObjectRow(requestPath string, collection map[
 
 func finishCalendarRead(tx *sqlx.Tx, readErr error) error {
 	if readErr != nil && !errors.Is(readErr, errDAVNotFound) && !errors.Is(readErr, errCalendarAccessDenied) {
-		var resourceErr api2go.HTTPError
-		if !errors.As(readErr, &resourceErr) || (resourceErr.Status() != http.StatusForbidden && resourceErr.Status() != http.StatusNotFound) {
-			return readErr
-		}
+		return readErr
 	}
-	// A hidden or missing row still completes the resource lookup. Keep its
-	// metering, and any completed collection lookup, before returning the DAV status.
+	// An empty, successfully read result still completes the resource lookup.
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	return readErr
+}
+
+func beginCalendarObjectRead(tx *sqlx.Tx) error {
+	_, err := tx.Exec("SAVEPOINT caldav_object_read")
+	return err
+}
+
+func finishCalendarObjectRead(tx *sqlx.Tx, readErr error) error {
+	if readErr != nil && !errors.Is(readErr, errDAVNotFound) {
+		// The collection lookup already completed. Roll back only the failed
+		// event read, including any partial quota admission.
+		if _, err := tx.Exec("ROLLBACK TO SAVEPOINT caldav_object_read"); err != nil {
+			CheckErr(err, "rollback CalDAV event read")
+			return readErr
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return readErr
+	}
+	return finishCalendarRead(tx, readErr)
 }
 
 func (b *DaptinDAVBackend) calendarEditAllowed(collection map[string]interface{}, tx *sqlx.Tx, create bool) bool {
@@ -827,8 +844,11 @@ func (b *DaptinDAVBackend) GetCalendarObject(_ context.Context, requestPath stri
 	if err != nil {
 		return nil, finishCalendarRead(tx, err)
 	}
+	if err := beginCalendarObjectRead(tx); err != nil {
+		return nil, err
+	}
 	row, err := b.calendarObjectRow(requestPath, collection, tx)
-	if err := finishCalendarRead(tx, err); err != nil {
+	if err := finishCalendarObjectRead(tx, err); err != nil {
 		return nil, err
 	}
 	object, err := b.calendarObject(row, collection)
@@ -849,9 +869,12 @@ func (b *DaptinDAVBackend) ListCalendarObjects(_ context.Context, requestPath st
 	if err != nil {
 		return nil, finishCalendarRead(tx, err)
 	}
+	if err := beginCalendarObjectRead(tx); err != nil {
+		return nil, err
+	}
 	rows, err := b.calendarRowsWithTransaction(calendarObjectTable, requestPath, tx,
 		Query{ColumnName: "collection_id", Operator: "=", Value: fmt.Sprint(collection["reference_id"])})
-	if err := finishCalendarRead(tx, err); err != nil {
+	if err := finishCalendarObjectRead(tx, err); err != nil {
 		return nil, err
 	}
 	result := make([]caldav.CalendarObject, 0, len(rows))
