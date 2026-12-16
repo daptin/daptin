@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -477,4 +478,70 @@ func TestMailBrowserReadRevocationRealE2E(t *testing.T) {
 		t.Fatalf("empty mailbox reported latest-message metadata: %#v", archiveStatus)
 	}
 
+}
+
+func TestMailDeletedFolderDetailRealE2E(t *testing.T) {
+	fixture := startDaptinE2E(t, transportE2EDaptinOptions{})
+	admin := fixture.SignupAdmin(t)
+	alice := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "mail-alice")
+	bob := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "mail-bob")
+	aliceRef := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "user_account", "email", "mail-alice@test.local")
+	private := int64(auth.UserCRUD | auth.UserExecute)
+	seed := func(table string, values map[string]interface{}) string {
+		ref := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, table, values)
+		accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/"+table+"/"+ref, admin,
+			accessGroupsE2ERecordPayload(table, ref, map[string]interface{}{"user_account_id": aliceRef, "permission": private}), http.StatusOK)
+		return ref
+	}
+	serverRef := seed("mail_server", map[string]interface{}{"hostname": "browser.test", "is_enabled": false, "listen_interface": "127.0.0.1:0", "max_size": 10000, "max_clients": 1, "xclient_on": false, "always_on_tls": false, "authentication_required": true})
+	accountRef := seed("mail_account", map[string]interface{}{"username": "mail-alice@browser.test", "password": "fixture-password", "password_md5": "fixture-password", "mail_server_id": serverRef})
+	for _, actionName := range []string{"folder_create", "folder_delete"} {
+		id := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "action", "action_name", actionName)
+		accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/action/"+id, admin,
+			accessGroupsE2ERecordPayload("action", id, map[string]interface{}{"permission": int64(auth.GuestExecute | auth.GuestPeek | auth.GuestRead)}), http.StatusOK)
+	}
+	world := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "world", "table_name", "mail_account")
+	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPatch, fixture.URL+"/api/world/"+world, admin,
+		accessGroupsE2ERecordPayload("world", world, map[string]interface{}{"permission": int64(auth.GuestPeek | auth.GuestExecute | auth.GuestRead)}), http.StatusOK)
+	call := func(operation string, input map[string]interface{}) map[string]interface{} {
+		t.Helper()
+		response := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost,
+			fixture.URL+"/action/mail_account/folder_"+operation, alice,
+			map[string]interface{}{"attributes": map[string]interface{}{"folder": input}}, http.StatusOK)
+		return response.([]interface{})[0].(map[string]interface{})["Attributes"].(map[string]interface{})
+	}
+	created := call("create", map[string]interface{}{"account_ref": accountRef, "name": "Temporary folder"})
+	boxRef := created["reference_id"].(string)
+	detail := fixture.URL + "/api/mail_box/" + boxRef
+	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodGet, detail, alice, nil, http.StatusOK)
+	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodGet, detail, bob, nil, http.StatusForbidden)
+
+	filter, err := json.Marshal([]map[string]string{{"column": "mail_account_id", "operator": "is", "value": accountRef}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listURL := fixture.URL + "/api/mail_box?query=" + url.QueryEscape(string(filter))
+	listContainsFolder := func() bool {
+		list := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodGet, listURL, alice, nil, http.StatusOK)
+		for _, row := range accessGroupsE2EDataArray(t, list) {
+			if row.(map[string]interface{})["id"] == boxRef {
+				return true
+			}
+		}
+		return false
+	}
+	if !listContainsFolder() {
+		t.Fatal("created folder missing from the account list")
+	}
+
+	call("delete", map[string]interface{}{"account_ref": accountRef, "folder_ref": boxRef, "expected_version": created["version"]})
+	if listContainsFolder() {
+		t.Fatal("deleted folder still present in the account list")
+	}
+	t.Run("owner", func(t *testing.T) {
+		accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodGet, detail, alice, nil, http.StatusNotFound)
+	})
+	t.Run("administrator", func(t *testing.T) {
+		accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodGet, detail, admin, nil, http.StatusNotFound)
+	})
 }
