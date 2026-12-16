@@ -182,7 +182,7 @@ Actions:
 					payload = map[string]interface{}{"attributes": attributes}
 				}
 				if route == 2 {
-					response := transportE2EPostJSON(t, client, base+"/graphql", customer, map[string]interface{}{"query": fmt.Sprintf(`mutation { executeInvokeOnAvailabilityexample(credential_id: %q, record_id: "record", record_id_2: "record", probe: "fixture-provider-secret") { ResponseType } }`, credential)})
+					response := transportE2EPostJSON(t, client, base+"/graphql", customer, map[string]interface{}{"query": fmt.Sprintf(`mutation { executeInvokeOnAvailabilityExample(credential_id: %q, record_id: "record", record_id_2: "record", probe: "fixture-provider-secret") { ResponseType } }`, credential)})
 					failed := want >= 400
 					if transportE2EGraphQLHasErrors(response) != failed {
 						t.Fatalf("GraphQL failed=%v, want %v: %#v", transportE2EGraphQLHasErrors(response), failed, response)

@@ -126,7 +126,7 @@ Actions:
 	invoke := func(token, operation string, route int) bool {
 		t.Helper()
 		if route == 2 {
-			response := transportE2EPostJSON(t, client, base+"/graphql", token, map[string]interface{}{"query": fmt.Sprintf(`mutation { execute%sOnMembershipexample(credential_id: %q) { ResponseType } }`, map[string]string{"invoke": "Invoke", "free": "Free"}[operation], credential)})
+			response := transportE2EPostJSON(t, client, base+"/graphql", token, map[string]interface{}{"query": fmt.Sprintf(`mutation { execute%sOnMembershipExample(credential_id: %q) { ResponseType } }`, map[string]string{"invoke": "Invoke", "free": "Free"}[operation], credential)})
 			return !transportE2EGraphQLHasErrors(response)
 		}
 		payload := map[string]interface{}{"credential_id": credential, "input": map[string]interface{}{"sessionUser": map[string]interface{}{"UserReferenceId": user}, "require_membership": false}}

@@ -154,7 +154,7 @@ Tables:
 					payload = map[string]interface{}{"attributes": map[string]interface{}{"credential_id": credential}}
 				}
 				if route == "/graphql" {
-					response := transportE2EPostJSON(t, fixture.Client, fixture.URL+route, customer, map[string]interface{}{"query": fmt.Sprintf(`mutation { executeTimeoutOnLeaseexample(credential_id: %q) { ResponseType } }`, credential)})
+					response := transportE2EPostJSON(t, fixture.Client, fixture.URL+route, customer, map[string]interface{}{"query": fmt.Sprintf(`mutation { executeTimeoutOnLeaseExample(credential_id: %q) { ResponseType } }`, credential)})
 					if !transportE2EGraphQLHasErrors(response) {
 						t.Fatal("timeout GraphQL succeeded")
 					}
@@ -221,7 +221,7 @@ Tables:
 					payload = map[string]interface{}{"attributes": map[string]interface{}{"credential_id": credential}}
 				}
 				if route == "/graphql" {
-					payload = map[string]interface{}{"query": fmt.Sprintf(`mutation { executeSlowOnLeaseexample(credential_id: %q) { ResponseType } }`, credential)}
+					payload = map[string]interface{}{"query": fmt.Sprintf(`mutation { executeSlowOnLeaseExample(credential_id: %q) { ResponseType } }`, credential)}
 				}
 				body, _ := json.Marshal(payload)
 				go func(route string, body []byte) {
