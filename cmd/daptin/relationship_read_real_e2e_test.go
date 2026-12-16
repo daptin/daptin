@@ -74,6 +74,13 @@ func runRelationshipReadRealE2E(t *testing.T, databaseType, connectionString str
 	fixture := startServer()
 	owner := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "relation-owner")
 	other := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "relation-other")
+	calendarManagers := accessGroupsE2ECreateUsergroup(t, fixture.Client, fixture.URL, admin, "relationship-calendar-managers")
+	ownerID := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "user_account", "email", "relation-owner@test.local")
+	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPost, fixture.URL+"/api/user_account/"+ownerID+"/relationships/usergroup_id", admin,
+		map[string]interface{}{"data": []map[string]string{{"type": "usergroup", "id": calendarManagers}}}, http.StatusNoContent)
+	setCalendar := accessGroupsE2EFindActionID(t, fixture.Client, fixture.URL, admin, "bookable", "set_calendar")
+	accessGroupsE2ESetGrantPermission(t, fixture.Client, fixture.URL, admin, "action", setCalendar, calendarManagers, auth.GroupExecute)
+
 	principal := davE2EExpect(t, davE2ERequest(fixture.Client, "PROPFIND", fixture.URL+"/caldav/", owner,
 		"application/xml", `<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>`, nil), http.StatusMultiStatus)
 	match := regexp.MustCompile(`/caldav/([0-9a-f-]{36})/`).FindStringSubmatch(principal.body)
