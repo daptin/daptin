@@ -11,8 +11,8 @@ import (
 
 // becomeAdminActionPerformer daptin action implementation
 type becomeAdminActionPerformer struct {
-	cruds          map[string]*resource.DbResource
-	requestRestart func(*sqlx.Tx) error
+	cruds   map[string]*resource.DbResource
+	restart *resource.RuntimeRestart
 }
 
 // Name of the action
@@ -37,13 +37,14 @@ func (d *becomeAdminActionPerformer) DoAction(request actionresponse.Outcome, in
 
 	var actionResponse actionresponse.ActionResponse
 	if d.cruds["world"].BecomeAdmin(user["id"].(int64), transaction) {
-		if err := d.requestRestart(transaction); err != nil {
+		if err := d.restart.Request(transaction); err != nil {
 			return nil, nil, []error{err}
 		}
 		commitError := transaction.Commit()
 		if commitError != nil {
 			return nil, nil, []error{commitError}
 		}
+		resource.NotifyRuntimeRestart(d.cruds["world"].PubSub)
 		responseAttrs["location"] = "/"
 		responseAttrs["window"] = "self"
 		responseAttrs["delay"] = 7000
@@ -62,13 +63,9 @@ func (d *becomeAdminActionPerformer) DoAction(request actionresponse.Outcome, in
 }
 
 // Create a new action performer for becoming administrator action
-func NewBecomeAdminPerformer(initConfig *resource.CmsConfig, cruds map[string]*resource.DbResource, requestRestart func(*sqlx.Tx) error) (actionresponse.ActionPerformerInterface, error) {
-
-	handler := becomeAdminActionPerformer{
-		cruds:          cruds,
-		requestRestart: requestRestart,
+func NewBecomeAdminPerformer(cruds map[string]*resource.DbResource, restart *resource.RuntimeRestart) (actionresponse.ActionPerformerInterface, error) {
+	if restart == nil {
+		return nil, errors.New("runtime restart service is required")
 	}
-
-	return &handler, nil
-
+	return &becomeAdminActionPerformer{cruds: cruds, restart: restart}, nil
 }

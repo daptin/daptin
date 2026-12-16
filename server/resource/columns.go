@@ -1912,10 +1912,20 @@ var SystemActions = []actionresponse.Action{
 		OnType:           "world",
 		Permission:       &adminOnlyActionPermission,
 		AccessGroups:     adminOnlyActionAccessGroups,
-		InFields:         []api2go.ColumnInfo{},
+		InFields:         []api2go.ColumnInfo{{Name: "attempt_id", ColumnName: "attempt_id", ColumnType: "label", IsNullable: true}},
 		OutFields: []actionresponse.Outcome{
-			{Type: "__restart", Method: "EXECUTE", Attributes: map[string]interface{}{}},
+			{Type: "__restart", Method: "EXECUTE", Attributes: map[string]interface{}{"attempt_id": "~attempt_id"}},
 		},
+	},
+	{
+		Name:             "restart_attempt_status",
+		Label:            "Restart Attempt Status",
+		InstanceOptional: true,
+		OnType:           "world",
+		Permission:       &adminOnlyActionPermission,
+		AccessGroups:     adminOnlyActionAccessGroups,
+		InFields:         []api2go.ColumnInfo{{Name: "attempt_id", ColumnName: "attempt_id", ColumnType: "label"}},
+		OutFields:        []actionresponse.Outcome{{Type: "restart.attempt.status", Method: "EXECUTE", Attributes: map[string]interface{}{"attempt_id": "~attempt_id"}}},
 	},
 	{
 		Name: "become_an_administrator",
@@ -2790,6 +2800,13 @@ var StandardTables = []table_info.TableInfo{
 			{Name: "operation_key", ColumnName: "operation_key", ColumnType: "label", DataType: "varchar(64)", IsUnique: true, IsNullable: false, ExcludeFromApi: true},
 			{Name: "request_hash", ColumnName: "request_hash", ColumnType: "label", DataType: "varchar(64)", IsNullable: false, ExcludeFromApi: true},
 			{Name: "receipt", ColumnName: "receipt", ColumnType: "content", DataType: "text", IsNullable: false, ExcludeFromApi: true},
+		},
+	},
+	{
+		TableName: RestartAttemptTable, IsHidden: true, DefaultGroups: adminsGroup,
+		Permission: auth.UserPeek, DefaultPermission: auth.UserPeek,
+		Columns: []api2go.ColumnInfo{
+			{Name: "attempt_id", ColumnName: "attempt_id", ColumnType: "label", DataType: "varchar(36)", IsUnique: true, IsNullable: false, ExcludeFromApi: true},
 		},
 	},
 	{

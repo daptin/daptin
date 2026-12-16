@@ -2411,6 +2411,22 @@ func (dbResource *DbResource) GetReferenceIdToObjectColumnWithTransaction(typeNa
 	return results[0][columnToSelect], err
 }
 
+func restartAttemptOwner(id uuid.UUID, tx *sqlx.Tx, afterClaim bool) (int64, error) {
+	query := statementbuilder.Squirrel.Select(USER_ACCOUNT_ID_COLUMN).From(RestartAttemptTable).
+		Where(goqu.Ex{"attempt_id": id.String()}).Prepared(true)
+	if afterClaim && tx.DriverName() == "mysql" {
+		// Read the winner's row even if authorization opened an earlier snapshot.
+		query = query.ForUpdate(goqu.Wait)
+	}
+	statement, args, err := query.ToSQL()
+	if err != nil {
+		return 0, err
+	}
+	var ownerID sql.NullInt64
+	err = tx.QueryRowx(statement, args...).Scan(&ownerID)
+	return ownerID.Int64, err
+}
+
 func readCalendarSplitReceipt(key string, tx *sqlx.Tx) (requestHash, receipt string, err error) {
 	query := statementbuilder.Squirrel.Select("request_hash", "receipt").From(calendarSplitReceiptTable).
 		Where(goqu.Ex{"operation_key": key}).Prepared(true)

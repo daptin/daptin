@@ -68,6 +68,18 @@ During restart, `/ready` can return 503 or the connection can be unavailable.
 Wait for the new runtime to become ready before sending application traffic;
 check the configuration you changed to confirm it was loaded. The restart
 request acknowledges the request, not completion of the restart.
+
+To recover from a lost reply, generate a UUID for each intentional restart and
+include it in the action body as `{"attributes":{"attempt_id":"<uuid>"}}`.
+After reconnecting, the submitting administrator can call
+`POST /action/world/restart_attempt_status` with the same action body and their
+authorization token. An existing receipt returns HTTP 200 with a
+`restart.accepted` response containing `attempt_id` and `status: "accepted"`.
+An unknown attempt returns HTTP 404. Retrying `restart_daptin` with the same ID
+returns a `restart.accepted` response containing the original receipt and leaves
+the restart marker unchanged. Use a fresh ID for a later intentional restart.
+`/ready` separately reports current runtime availability.
+
 If the configured drain deadline expires, active work is cancelled and the
 accepted process restart still proceeds. Interrupted agent attempts use the
 normal saved-run recovery and reconciliation behavior.

@@ -615,26 +615,23 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	}()
 
 	restartRequests := make(chan struct{}, 1)
-	requestRestart := func(tx *sqlx.Tx) error {
-		if err := restartState.Request(tx); err != nil {
-			return err
-		}
-		wakeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		// The marker is committed by the action owner. A notification is only a hint.
-		_, _ = tablesPubSub.Publish(wakeCtx, restartTopic, "restart")
-		return nil
-	}
-
 	agentService, err := agent.New(cruds, llmGateway, rateLimitClient, restartState)
 	if err != nil {
 		return nil, fmt.Errorf("initialize agent service: %w", err)
 	}
-	actionPerformers := getActionPerformers(
-		&initConfig, configStore, cruds, mailDaemon, hostSwitch, certificateManager,
-		integrationRuntimeInstanceID, llmGateway, requestRestart,
-		func() interface{} { return mailStatus.snapshot() }, agentService,
-	)
+	actionPerformers := getActionPerformers(actionPerformerDependencies{
+		initConfig:                   &initConfig,
+		configStore:                  configStore,
+		cruds:                        cruds,
+		mailDaemon:                   mailDaemon,
+		hostSwitch:                   hostSwitch,
+		certificateManager:           certificateManager,
+		integrationRuntimeInstanceID: integrationRuntimeInstanceID,
+		llmGateway:                   llmGateway,
+		mailStatusSnapshot:           func() interface{} { return mailStatus.snapshot() },
+		agentService:                 agentService,
+		restart:                      restartState,
+	})
 	initConfig.ActionPerformers = actionPerformers
 	transaction, err = db.Beginx()
 	encryptionSecret, _ := configStore.GetConfigValueFor("encryption.secret", "backend", transaction)
@@ -783,7 +780,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 		}
 		log.WithError(templateErr).Error("Template HTTP routes not mounted; repair template url_pattern configuration and restart")
 	}
-	restartCancel, restartDone := monitorRuntimeRestart(ctx, restartState, tablesPubSub, restartRequests)
+	restartCancel, restartDone := actions.MonitorRuntimeRestart(ctx, restartState, tablesPubSub, restartRequests)
 	workCtx, cancelWork := context.WithCancel(context.WithoutCancel(ctx))
 	agentService.Start(workCtx)
 	llmGateway.StartBatchProcessing(workCtx)

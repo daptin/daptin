@@ -8,15 +8,25 @@ import (
 	"github.com/daptin/daptin/server/hostswitch"
 	"github.com/daptin/daptin/server/llm"
 	"github.com/daptin/daptin/server/resource"
-	"github.com/jmoiron/sqlx"
 	log "github.com/sirupsen/logrus"
 )
 
-func getActionPerformers(initConfig *resource.CmsConfig, configStore *resource.ConfigStore,
-	cruds map[string]*resource.DbResource, mailDaemon *guerrilla.Daemon,
-	hostSwitch hostswitch.HostSwitch, certificateManager *resource.CertificateManager, integrationRuntimeInstanceID string,
-	llmGateway *llm.Gateway, requestRestart func(*sqlx.Tx) error,
-	mailStatusSnapshot func() interface{}, agentService *agent.Service) []actionresponse.ActionPerformerInterface {
+type actionPerformerDependencies struct {
+	initConfig                   *resource.CmsConfig
+	configStore                  *resource.ConfigStore
+	cruds                        map[string]*resource.DbResource
+	mailDaemon                   *guerrilla.Daemon
+	hostSwitch                   hostswitch.HostSwitch
+	certificateManager           *resource.CertificateManager
+	integrationRuntimeInstanceID string
+	llmGateway                   *llm.Gateway
+	mailStatusSnapshot           func() interface{}
+	agentService                 *agent.Service
+	restart                      *resource.RuntimeRestart
+}
+
+func getActionPerformers(deps actionPerformerDependencies) []actionresponse.ActionPerformerInterface {
+	initConfig, configStore, cruds := deps.initConfig, deps.configStore, deps.cruds
 	log.Tracef("GetActionPerformers")
 	transaction, err := cruds["world"].Connection().Beginx()
 	resource.CheckErr(err, "Failed to begin transaction [14]")
@@ -45,13 +55,13 @@ func getActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 	performers = append(performers, resource.NewITIPDeliveryStatusAction(cruds))
 	performers = append(performers, resource.NewITIPReconcileDeliveryAction(cruds))
 
-	becomeAdminPerformer, err := actions.NewBecomeAdminPerformer(initConfig, cruds, requestRestart)
+	becomeAdminPerformer, err := actions.NewBecomeAdminPerformer(cruds, deps.restart)
 	resource.CheckErr(err, "Failed to create become admin performer")
 	performers = append(performers, becomeAdminPerformer)
 
-	restartPerformer, err := actions.NewRestartSystemPerformer(requestRestart)
+	restartPerformer, err := actions.NewRestartSystemPerformer(deps.restart, cruds[resource.RestartAttemptTable], cruds["world"].PubSub)
 	resource.CheckErr(err, "Failed to create restart performer")
-	performers = append(performers, restartPerformer)
+	performers = append(performers, restartPerformer, actions.NewRestartAttemptStatusPerformer(deps.restart))
 
 	cloudStoreFileImportPerformer, err := actions.NewImportCloudStoreFilesPerformer(initConfig, cruds)
 	resource.CheckErr(err, "Failed to create cloudStoreFileImportPerformer")
@@ -131,11 +141,11 @@ func getActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 	resource.CheckErr(err, "Failed to create generate network request performer")
 	performers = append(performers, NewNetworkRequestPerformer)
 
-	llmChatPerformer, err := actions.NewLLMChatPerformer(cruds, llmGateway)
+	llmChatPerformer, err := actions.NewLLMChatPerformer(cruds, deps.llmGateway)
 	resource.CheckErr(err, "Failed to create LLM chat performer")
 	performers = append(performers, llmChatPerformer)
 
-	llmEmbeddingPerformer, err := actions.NewLLMEmbeddingPerformer(cruds, llmGateway)
+	llmEmbeddingPerformer, err := actions.NewLLMEmbeddingPerformer(cruds, deps.llmGateway)
 	resource.CheckErr(err, "Failed to create LLM embedding performer")
 	performers = append(performers, llmEmbeddingPerformer)
 
@@ -175,11 +185,11 @@ func getActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 	//resource.CheckErr(err, "Failed to create marketplace package install performer")
 	//performers = append(performers, marketplacePackage)
 
-	mailServerSync, err := actions.NewMailServersSyncActionPerformer(cruds, mailDaemon, certificateManager)
+	mailServerSync, err := actions.NewMailServersSyncActionPerformer(cruds, deps.mailDaemon, deps.certificateManager)
 	resource.CheckErr(err, "Failed to create mail server sync performer")
 	performers = append(performers, mailServerSync)
 
-	mailSendAction, err := actions.NewMailSendActionPerformer(cruds, mailDaemon, certificateManager)
+	mailSendAction, err := actions.NewMailSendActionPerformer(cruds, deps.mailDaemon, deps.certificateManager)
 	resource.CheckErr(err, "Failed to create mail send performer")
 	performers = append(performers, mailSendAction)
 
@@ -200,7 +210,7 @@ func getActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 	}
 
 	for _, operation := range []string{"submit", "status"} {
-		performer, err := actions.NewMailSubmissionActionPerformer(cruds, certificateManager, operation)
+		performer, err := actions.NewMailSubmissionActionPerformer(cruds, deps.certificateManager, operation)
 		resource.CheckErr(err, "Failed to create mail submission performer")
 		performers = append(performers, performer)
 	}
@@ -223,7 +233,7 @@ func getActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 	resource.CheckErr(err, "Failed to create data exchange execution retry performer")
 	performers = append(performers, dataExchangeExecutionRetryPerformer)
 
-	awsMailSendActionPerformer, err := actions.NewAwsMailSendActionPerformer(cruds, mailDaemon, configStore, transaction)
+	awsMailSendActionPerformer, err := actions.NewAwsMailSendActionPerformer(cruds, deps.mailDaemon, configStore, transaction)
 	resource.CheckErr(err, "Failed to create mail send performer")
 	performers = append(performers, awsMailSendActionPerformer)
 
@@ -279,15 +289,15 @@ func getActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 	resource.CheckErr(err, "Failed to create cloudStoreSiteCreateActionPerformer")
 	performers = append(performers, cloudStoreSiteCreateActionPerformer)
 
-	acmeTlsCertificateGenerateActionPerformer, err := actions.NewAcmeTlsCertificateGenerateActionPerformer(cruds, configStore, hostSwitch.HandlerMap["api"], transaction)
+	acmeTlsCertificateGenerateActionPerformer, err := actions.NewAcmeTlsCertificateGenerateActionPerformer(cruds, configStore, deps.hostSwitch.HandlerMap["api"], transaction)
 	resource.CheckErr(err, "Failed to create acme tls certificate generator")
 	performers = append(performers, acmeTlsCertificateGenerateActionPerformer)
 
-	selfTlsCertificateGenerateActionPerformer, err := actions.NewSelfTlsCertificateGenerateActionPerformer(cruds, configStore, certificateManager, transaction)
+	selfTlsCertificateGenerateActionPerformer, err := actions.NewSelfTlsCertificateGenerateActionPerformer(cruds, configStore, deps.certificateManager, transaction)
 	resource.CheckErr(err, "Failed to create self tls certificate generator")
 	performers = append(performers, selfTlsCertificateGenerateActionPerformer)
 
-	integrationInstallationPerformer, err := actions.NewIntegrationInstallationPerformer(initConfig, cruds, configStore, transaction, integrationRuntimeInstanceID)
+	integrationInstallationPerformer, err := actions.NewIntegrationInstallationPerformer(initConfig, cruds, configStore, transaction, deps.integrationRuntimeInstanceID)
 	resource.CheckErr(err, "Failed to create integration installation performer")
 	performers = append(performers, integrationInstallationPerformer)
 
@@ -312,10 +322,10 @@ func getActionPerformers(initConfig *resource.CmsConfig, configStore *resource.C
 	publishToTopicPerformer, err := actions.NewPublishToTopicPerformer(initConfig, cruds)
 	resource.CheckErr(err, "Failed to create publish to topic performer")
 	performers = append(performers, publishToTopicPerformer)
-	mailStatusPerformer, err := actions.NewMailServiceStatusActionPerformer(cruds, mailStatusSnapshot)
+	mailStatusPerformer, err := actions.NewMailServiceStatusActionPerformer(cruds, deps.mailStatusSnapshot)
 	resource.CheckErr(err, "Failed to create mail service status performer")
 	performers = append(performers, mailStatusPerformer)
-	performers = append(performers, agentService.Performers()...)
+	performers = append(performers, deps.agentService.Performers()...)
 
 	log.Tracef("Completed GetActionPerformers")
 
