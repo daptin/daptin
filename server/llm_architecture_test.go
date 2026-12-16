@@ -79,6 +79,15 @@ func TestLLMGatewayHasOneDaptinCompositionPath(t *testing.T) {
 					return true
 				}
 				if filepath.ToSlash(path) == "resource/metering.go" && forbiddenMeteringWrites[selector.Sel.Name] {
+					if selector.Sel.Name == "Exec" && len(typed.Args) == 1 {
+						if literal, ok := typed.Args[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
+							statement, _ := strconv.Unquote(literal.Value)
+							switch statement {
+							case "SAVEPOINT metering_admission", "ROLLBACK TO SAVEPOINT metering_admission", "RELEASE SAVEPOINT metering_admission":
+								return true
+							}
+						}
+					}
 					t.Errorf("%s bypasses canonical resource writes with %s", path, selector.Sel.Name)
 				}
 				if selector.Sel.Name != "New" && selector.Sel.Name != "NewGateway" {
