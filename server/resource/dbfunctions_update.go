@@ -857,6 +857,15 @@ func RecoverStartupActions(explicitActions map[[2]string]struct{}, tx *sqlx.Tx) 
 }
 
 func UpdateActionTable(initConfig *CmsConfig, transaction *sqlx.Tx) error {
+	return updateActionTable(initConfig.Actions, auth.ALLOW_ALL_PERMISSIONS, transaction)
+}
+
+// UpdateIntegrationActions registers operations with no default execution grants.
+func UpdateIntegrationActions(actions []actionresponse.Action, transaction *sqlx.Tx) error {
+	return updateActionTable(actions, auth.None, transaction)
+}
+
+func updateActionTable(actions []actionresponse.Action, newActionPermission auth.AuthPermission, transaction *sqlx.Tx) error {
 
 	log.Tracef("UpdateActionTable")
 	var err error
@@ -879,7 +888,7 @@ func UpdateActionTable(initConfig *CmsConfig, transaction *sqlx.Tx) error {
 	}
 
 	actionCheckCount := 0
-	for _, action := range initConfig.Actions {
+	for _, action := range actions {
 		actionCheckCount += 1
 
 		world, ok := worldTableMap[action.OnType]
@@ -944,7 +953,7 @@ func UpdateActionTable(initConfig *CmsConfig, transaction *sqlx.Tx) error {
 			actionSchema, _ := json.Marshal(action)
 
 			u, _ := uuid.NewV7()
-			actionPermission := auth.ALLOW_ALL_PERMISSIONS
+			actionPermission := newActionPermission
 			if action.Permission != nil {
 				actionPermission = *action.Permission
 			}

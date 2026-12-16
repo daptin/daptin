@@ -313,9 +313,7 @@ func (d *integrationInstallationPerformer) DoAction(request actionresponse.Outco
 
 	}
 
-	err = resource.UpdateActionTable(&resource.CmsConfig{
-		Actions: actions,
-	}, transaction)
+	err = resource.UpdateIntegrationActions(actions, transaction)
 	if err != nil {
 		log.Errorf("install_integration failed updating action table provider=[%v]: %v", integration["name"], err)
 		return nil, []actionresponse.ActionResponse{}, []error{err}

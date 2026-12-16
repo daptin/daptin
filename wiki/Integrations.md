@@ -577,6 +577,8 @@ curl -X POST http://localhost:6336/api/integration \
 ## Install Integration
 
 After creating an integration record, install it to create actions for each API operation.
+Newly generated actions are executable by administrators. To delegate execution,
+grant access through the existing integration and action permissions.
 
 **Action**: `install_integration`
 **OnType**: `integration`

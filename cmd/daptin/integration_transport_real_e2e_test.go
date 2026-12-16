@@ -288,10 +288,12 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 
 	worldReference := accessGroupsE2EFindResourceID(t, client, baseURL, adminToken, "world", "table_name", "integration")
 	actionReference := accessGroupsE2EFindResourceID(t, client, baseURL, adminToken, "action", "action_name", providerName+"/invoke")
+	accessGroupsE2EAssertStatus(t, client, http.MethodPost, baseURL+"/integration/"+providerName+"/invoke", "",
+		map[string]interface{}{"input": map[string]interface{}{}}, http.StatusForbidden)
+	accessGroupsE2EAssertStatus(t, client, http.MethodPost, baseURL+"/action/integration/"+providerName+"/invoke", "",
+		map[string]interface{}{"attributes": map[string]interface{}{}}, http.StatusForbidden)
 	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/world/"+worldReference, adminToken, accessGroupsE2ERecordPayload("world", worldReference, map[string]interface{}{"permission": int64(auth.None)}), http.StatusOK)
 	accessGroupsE2EGrantUsersExecute(t, client, baseURL, adminToken, "world", worldReference)
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseURL+"/api/action/"+actionReference, adminToken,
-		accessGroupsE2ERecordPayload("action", actionReference, map[string]interface{}{"permission": int64(auth.None)}), http.StatusOK)
 
 	directPayload := map[string]interface{}{"credential_id": credentialReference, "input": map[string]interface{}{}}
 	directStatus, _ := postLLMActionForStatus(t, client, baseURL+"/integration/"+providerName+"/invoke", userToken, directPayload)
@@ -303,6 +305,7 @@ func TestIntegrationOperationActionAuthorizationRealE2E(t *testing.T) {
 	}
 
 	actionGroup := accessGroupsE2EGrantUsersExecute(t, client, baseURL, adminToken, "action", actionReference)
+	transportE2EInstallIntegration(t, client, baseURL, adminToken, integrationReference)
 	allowedStatus, _ := postLLMActionForStatus(t, client, baseURL+"/integration/"+providerName+"/invoke", userToken, directPayload)
 	if allowedStatus != http.StatusOK || upstreamCalls.Load() != 1 {
 		t.Fatalf("allowed integration execution: status=%d upstream=%d", allowedStatus, upstreamCalls.Load())
