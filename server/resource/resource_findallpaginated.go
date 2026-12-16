@@ -1052,7 +1052,23 @@ func (dbResource *DbResource) PaginatedFindAllWithoutFilters(req api2go.Request,
 		}
 	}
 
-	if !isAdmin && tableModel.GetTableName() != "usergroup" {
+	if !isAdmin && tableModel.GetTableName() == "usergroup" {
+		// Usergroups have no owner. Match the row Read check before paginating.
+		var readable exp.Expression = goqu.L("(usergroup.permission & ?) = ?", int64(auth.GuestRead), int64(auth.GuestRead))
+		if len(sessionUser.Groups) > 0 {
+			groupReferences := make([][]byte, 0, 2*len(sessionUser.Groups))
+			for i := range sessionUser.Groups {
+				group := &sessionUser.Groups[i]
+				groupReferences = append(groupReferences, group.GroupReferenceId[:], group.RelationReferenceId[:])
+			}
+			readable = goqu.Or(readable, goqu.And(
+				goqu.I("usergroup.reference_id").In(groupReferences),
+				goqu.L("(usergroup.permission & ?) = ?", int64(auth.GroupRead), int64(auth.GroupRead)),
+			))
+		}
+		queryBuilder = queryBuilder.Where(readable)
+		countQueryBuilder = countQueryBuilder.Where(readable)
+	} else if !isAdmin {
 
 		groupReferenceIds := make([]daptinid.DaptinReferenceId, 0)
 		groupIds := make(map[daptinid.DaptinReferenceId]int64)

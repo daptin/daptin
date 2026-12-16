@@ -190,6 +190,53 @@ func TestAccessGroupsRealAuthorizationScenariosE2E(t *testing.T) {
 	})
 }
 
+func TestUsergroupListReadPermissionsRealE2E(t *testing.T) {
+	fixture := startDaptinE2E(t, transportE2EDaptinOptions{})
+	client, base := fixture.Client, fixture.URL
+	admin := fixture.SignupAdmin(t)
+	member := accessGroupsE2ESignupSigninUser(t, client, base, admin, "group-list-member")
+	memberID := accessGroupsE2EFindResourceID(t, client, base, admin, "user_account", "email", "group-list-member@test.local")
+
+	createGroup := func(name string, permission auth.AuthPermission) string {
+		t.Helper()
+		id := accessGroupsE2ECreateUsergroup(t, client, base, admin, name)
+		accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/usergroup/"+id, admin,
+			accessGroupsE2ERecordPayload("usergroup", id, map[string]interface{}{"permission": int64(permission)}), http.StatusOK)
+		return id
+	}
+	peekOnly := createGroup("list-fixture-a-peek", auth.GuestPeek)
+	membersOnly := createGroup("list-fixture-b-members", auth.GroupRead)
+	public := createGroup("list-fixture-c-public", auth.GuestRead)
+	accessGroupsE2EAssertStatus(t, client, http.MethodPost, base+"/api/user_account/"+memberID+"/relationships/usergroup_id", admin,
+		map[string]interface{}{"data": []map[string]string{{"type": "usergroup", "id": membersOnly}}}, http.StatusNoContent)
+
+	assertPage := func(token, page, filter string, wantTotal int, wantID string) {
+		t.Helper()
+		query := url.Values{"page[number]": {page}, "page[size]": {"1"}, "sort": {"name"}, "query": {filter}}
+		response := accessGroupsE2ERequestJSON(t, client, http.MethodGet, base+"/api/usergroup?"+query.Encode(), token, nil, http.StatusOK)
+		rows := accessGroupsE2EDataArray(t, response)
+		links := response.(map[string]interface{})["links"].(map[string]interface{})
+		if links["total"] != float64(wantTotal) {
+			t.Fatalf("page %s total = %v, want %d", page, links["total"], wantTotal)
+		}
+		if wantID == "" {
+			if len(rows) != 0 {
+				t.Fatalf("page %s returned rows without a Read grant: %#v", page, rows)
+			}
+		} else if len(rows) != 1 || rows[0].(map[string]interface{})["id"] != wantID {
+			t.Fatalf("page %s rows = %#v, want only %s", page, rows, wantID)
+		}
+	}
+	const fixtureGroups = `[{"column":"name","operator":"contains_literal","value":"list-fixture-"}]`
+	const peekGroup = `[{"column":"name","operator":"eq","value":"list-fixture-a-peek"}]`
+	assertPage("", "1", fixtureGroups, 1, public)
+	assertPage("", "1", peekGroup, 0, "")
+	assertPage(member, "1", fixtureGroups, 2, membersOnly)
+	assertPage(member, "2", fixtureGroups, 2, public)
+	assertPage(member, "1", peekGroup, 0, "")
+	assertPage(admin, "1", fixtureGroups, 3, peekOnly)
+}
+
 func accessGroupsE2ESignupSigninAdmin(t *testing.T, client *http.Client, baseURL string) string {
 	t.Helper()
 
