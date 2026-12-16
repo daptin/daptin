@@ -9,7 +9,6 @@ import (
 	"github.com/daptin/daptin/server/resource"
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
-	"time"
 )
 
 // importCloudStoreFilesPerformer daptin action implementation
@@ -66,7 +65,6 @@ func (d *importCloudStoreFilesPerformer) DoAction(request actionresponse.Outcome
 		}
 
 		defaltValues["version"] = 1
-		defaltValues["created_at"] = time.Now()
 		defaltValues["permission"] = cacheFolder.CloudStore.Permission.Permission.String()
 		userId, err := d.cruds[resource.USER_ACCOUNT_TABLE_NAME].GetReferenceIdToId(resource.USER_ACCOUNT_TABLE_NAME, cacheFolder.CloudStore.UserId, transaction)
 		if err != nil {

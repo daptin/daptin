@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -514,7 +515,7 @@ func TestMailDeletedFolderDetailRealE2E(t *testing.T) {
 	boxRef := created["reference_id"].(string)
 	detail := fixture.URL + "/api/mail_box/" + boxRef
 	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodGet, detail, alice, nil, http.StatusOK)
-	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodGet, detail, bob, nil, http.StatusForbidden)
+	privateResponse := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodGet, detail, bob, nil, http.StatusNotFound)
 
 	filter, err := json.Marshal([]map[string]string{{"column": "mail_account_id", "operator": "is", "value": accountRef}})
 	if err != nil {
@@ -537,6 +538,10 @@ func TestMailDeletedFolderDetailRealE2E(t *testing.T) {
 	call("delete", map[string]interface{}{"account_ref": accountRef, "folder_ref": boxRef, "expected_version": created["version"]})
 	if listContainsFolder() {
 		t.Fatal("deleted folder still present in the account list")
+	}
+	missingResponse := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodGet, detail, bob, nil, http.StatusNotFound)
+	if !reflect.DeepEqual(privateResponse, missingResponse) {
+		t.Fatal("mailbox detail distinguishes inaccessible and missing folders")
 	}
 	t.Run("owner", func(t *testing.T) {
 		accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodGet, detail, alice, nil, http.StatusNotFound)

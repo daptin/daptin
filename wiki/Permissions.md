@@ -267,6 +267,9 @@ open `/api/mail`, `/api/mail_account`, or `/api/mail_box`. The table gate lets
 the request reach the table; the row permission should still keep each user's
 mail rows owner-scoped unless a mailbox is intentionally shared.
 
+After the table gate, a mailbox detail read returns HTTP 404 for both a
+missing mailbox and a mailbox the caller cannot read.
+
 If old mail rows were created with overly broad permissions, repair those rows
 explicitly after deploying the schema. Use permissioned JSON:API updates or a
 named action to set the affected rows' `permission` and revoke unintended sharing

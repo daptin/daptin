@@ -110,6 +110,9 @@ The action handler checks execute permission on the selected `world` record,
 the `world` resource, and the `import_data` action, using its normal
 administrator rules. Importing a file with an invalid row fails the action and
 rolls back all files in that request, including any requested truncation.
+The importer ignores supplied `created_at` and `updated_at` values. Imported
+records receive the database creation timestamp, and `updated_at` is set
+when Daptin subsequently updates the record.
 
 **Action**: `import_data`
 **OnType**: `world`

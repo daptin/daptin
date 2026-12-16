@@ -187,12 +187,9 @@ func (pc *ObjectAccessPermissionChecker) InterceptBefore(dr *DbResource, req *ap
 		if table := result["__type"].(string); req.PlainRequest.Method == "GET" && mailHasScopedReads(table) {
 			if err := dr.checkMailResourceRead(table, referenceId, sessionUser, transaction); err != nil {
 				var accessErr api2go.HTTPError
-				if table == "mail_box" && referenceId != daptinid.NullReferenceId &&
+				if table == "mail_box" &&
 					(errors.Is(err, sql.ErrNoRows) || (errors.As(err, &accessErr) && accessErr.Status() == http.StatusForbidden)) {
-					// A missing mailbox can fail either the grant check or the row lookup.
-					if _, lookupErr := dr.GetReferenceIdToId(table, referenceId, transaction); errors.Is(lookupErr, sql.ErrNoRows) {
-						return nil, api2go.NewHTTPError(nil, "Cannot find this object", http.StatusNotFound)
-					}
+					return nil, api2go.NewHTTPError(nil, "Cannot find this object", http.StatusNotFound)
 				}
 				return nil, err
 			}

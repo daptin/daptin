@@ -20,7 +20,6 @@ import (
 
 	"github.com/doug-martin/goqu/v9"
 
-	"github.com/araddon/dateparse"
 	"github.com/artpar/api2go/v2"
 	"github.com/buraksezer/olric"
 	"github.com/daptin/daptin/server/auth"
@@ -1970,10 +1969,10 @@ func (dbResource *DbResource) DirectInsert(typeName string, data map[string]inte
 	vals := make([]interface{}, 0)
 
 	for columnName, value := range data {
-		if columnName == "id" {
+		switch columnName {
+		case "id", "created_at", "updated_at":
 			continue
-		}
-		if columnName == "__type" {
+		case "__type":
 			if value != typeName {
 				return fmt.Errorf("import row type %q does not match table %q", value, typeName)
 			}
@@ -1988,15 +1987,15 @@ func (dbResource *DbResource) DirectInsert(typeName string, data map[string]inte
 		}
 		switch colInfo.ColumnType {
 		case "datetime":
-			if value != nil {
-				valStr, ok := value.(string)
-				if ok {
-					var err error
-					value, err = dateparse.ParseLocal(valStr)
-					if err != nil {
-						return fmt.Errorf("invalid datetime for %s: %w", columnName, err)
-					}
+			if text, ok := value.(string); ok {
+				var err error
+				value, err = fieldtypes.ParseLocalDateTime(text)
+				if err != nil {
+					return fmt.Errorf("invalid datetime for %s: %w", columnName, err)
 				}
+			}
+			if parsed, ok := value.(time.Time); ok {
+				value = parsed.UTC()
 			}
 		case "truefalse":
 			if text, ok := value.(string); ok {
@@ -2385,10 +2384,18 @@ func (dbResource *DbResource) GetReferenceIdToObjectColumnWithTransaction(typeNa
 
 	start := time.Now()
 	responseArray, err := RowsToMap(row, dbResource.model.GetName())
-	err = stmt.Close()
-	err = row.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := row.Err(); err != nil {
+		return nil, err
+	}
 
-	results, _, err := dbResource.ResultToArrayOfMapWithTransaction(responseArray, dbResource.Cruds[typeName].model.GetColumnMap(), nil, transaction)
+	source := dbResource
+	if typeName != dbResource.model.GetName() {
+		source = dbResource.Cruds[typeName]
+	}
+	results, _, err := dbResource.ResultToArrayOfMapWithTransaction(responseArray, source.model.GetColumnMap(), nil, transaction)
 	duration := time.Since(start)
 	log.Tracef("[TIMING] GetReferenceIdToColumn ResultToArray: %v", duration)
 

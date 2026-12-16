@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/araddon/dateparse"
 	//"fmt"
 	//	"fmt"
 )
@@ -140,6 +142,26 @@ func GetDateTime(t string) (time.Time, string, error) {
 		}
 	}
 	return time.Now(), "", errors.New("Unrecognised time format - " + t)
+}
+
+// ParseLocalDateTime preserves explicit RFC3339 offsets and uses the server
+// timezone for local formats accepted by resource writes.
+func ParseLocalDateTime(value string) (time.Time, error) {
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err == nil {
+		return parsed, nil
+	}
+	parsed, err = dateparse.ParseLocal(value)
+	if err == nil {
+		return parsed, nil
+	}
+
+	// Keep the additional formats supported by the resource update parser.
+	_, layout, formatErr := GetDateTime(value)
+	if formatErr != nil {
+		return time.Time{}, err
+	}
+	return time.ParseInLocation(layout, value, time.Local)
 }
 
 func GetTimeByFormat(t string, f string) (time.Time, error) {

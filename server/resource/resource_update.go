@@ -91,6 +91,8 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 	attrs := data.GetAllAsAttributes()
 
 	if !data.HasVersion() {
+		delete(attrs, "created_at")
+		delete(attrs, "updated_at")
 		originalData, err := dbResource.GetReferenceIdToObjectWithTransaction(dbResource.model.GetTableName(),
 			daptinid.DaptinReferenceId(updateObjectReferenceId), updateTransaction)
 		if err != nil {
@@ -99,6 +101,12 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 		data = api2go.NewApi2GoModelWithData(dbResource.model.GetTableName(), nil, 0, nil, originalData)
 		data.SetAttributes(attrs)
 	}
+
+	// Restore the stored audit timestamps before calculating changes or replying.
+	attrs["created_at"] = data.GetColumnOriginalValue("created_at")
+	attrs["updated_at"] = data.GetColumnOriginalValue("updated_at")
+	data.Set("created_at", attrs["created_at"])
+	data.Set("updated_at", attrs["updated_at"])
 
 	allChanges := data.GetChanges()
 	if linkageName == "" && req.PlainRequest.Method != http.MethodPost {
@@ -122,7 +130,8 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 	var colsList []string
 	var valsList []interface{}
 	passwordChanged := false
-	if len(allChanges) > 0 || len(data.DeleteIncludes) > 0 {
+	hasChanges := len(allChanges) > 0 || len(data.DeleteIncludes) > 0
+	if hasChanges {
 		for _, col := range allColumns {
 
 			//log.Printf("Add column: %v", col.ColumnName)
@@ -268,8 +277,7 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 					valString, ok := val.(string)
 					if ok {
 
-						//val, err = time.Parse("2006-01-02T15:04:05.999Z", valString)
-						val, _, err = fieldtypes.GetDateTime(valString)
+						val, err = fieldtypes.ParseLocalDateTime(valString)
 						CheckErr(err, fmt.Sprintf("Failed to parse string as date time in update [%v]", val))
 						if err != nil {
 							ok = false
@@ -284,7 +292,10 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 				} else {
 					val = parsedTime
 				}
-				// 2017-07-13T18:30:00.000Z
+				if parsed, ok := val.(time.Time); ok {
+					val = parsed.UTC()
+					attrs[col.ColumnName] = val
+				}
 
 			} else if col.ColumnType == "enum" {
 				valString, ok := val.(string)
@@ -467,6 +478,11 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 			} else if rowsAffected == 0 {
 				return nil, versionConflictError(fmt.Sprintf("failed to update %s [%s]: no rows matched current version", dbResource.model.GetName(), updateObjectReferenceId.String()))
 			}
+			attrs["updated_at"], err = dbResource.GetReferenceIdToObjectColumnWithTransaction(
+				dbResource.model.GetName(), daptinid.DaptinReferenceId(updateObjectReferenceId), "updated_at", updateTransaction)
+			if err != nil {
+				return nil, err
+			}
 
 		} else if len(languagePreferences) > 0 {
 
@@ -560,7 +576,7 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 		}
 	}
 
-	if data.IsDirty() && dbResource.tableInfo.IsAuditEnabled {
+	if hasChanges && data.IsDirty() && dbResource.tableInfo.IsAuditEnabled {
 
 		auditModel := data.GetAuditModel()
 		log.Tracef("Object [%v][%v] has been changed, trying to audit in %v", data.GetTableName(), data.GetID(), auditModel.GetTableName())
@@ -1128,7 +1144,8 @@ func (dbResource *DbResource) updateWithTransaction(obj interface{}, req api2go.
 	if err != nil || ref == uuid.Nil {
 		return nil, api2go.NewHTTPError(nil, "invalid resource reference ID", http.StatusBadRequest)
 	}
-	data.Set("reference_id", ref)
+	// Match the stored reference type so it does not count as a field change.
+	data.Set("reference_id", daptinid.DaptinReferenceId(ref))
 
 	updateRequest := &http.Request{
 		Method: "PATCH",
@@ -1142,9 +1159,15 @@ func (dbResource *DbResource) updateWithTransaction(obj interface{}, req api2go.
 	for _, bf := range before {
 		//log.Printf("Invoke BeforeUpdate [%v][%v] on FindAll Request", bf.String(), dbResource.model.GetName())
 
-		finalData, err := bf.InterceptBefore(dbResource, &updateAPIRequest, []map[string]interface{}{
-			data.GetAllAsAttributes(),
-		}, transaction)
+		attributes := data.GetAllAsAttributes()
+		if data.HasVersion() {
+			attributes["created_at"] = data.GetColumnOriginalValue("created_at")
+			attributes["updated_at"] = data.GetColumnOriginalValue("updated_at")
+		} else {
+			delete(attributes, "created_at")
+			delete(attributes, "updated_at")
+		}
+		finalData, err := bf.InterceptBefore(dbResource, &updateAPIRequest, []map[string]interface{}{attributes}, transaction)
 		if err != nil {
 			log.Errorf("Error From BeforeUpdate middleware: %v", err)
 			return nil, err

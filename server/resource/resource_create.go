@@ -22,6 +22,7 @@ import (
 
 	"github.com/araddon/dateparse"
 	"github.com/daptin/daptin/server/auth"
+	fieldtypes "github.com/daptin/daptin/server/columntypes"
 	"github.com/daptin/daptin/server/statementbuilder"
 	"github.com/pkg/errors"
 
@@ -259,7 +260,7 @@ func (dbResource *DbResource) insertResource(obj interface{}, req api2go.Request
 			// 2017-07-13T18:30:00.000Z
 			valString, ok := columnValue.(string)
 			if ok {
-				columnValue, err = dateparse.ParseLocal(valString)
+				columnValue, err = fieldtypes.ParseLocalDateTime(valString)
 				CheckErr(err, fmt.Sprintf("Failed to parse string as date time in create [%v] = [%v]", col.ColumnName, columnValue))
 			} else {
 				floatVal, ok := columnValue.(float64)
@@ -273,6 +274,9 @@ func (dbResource *DbResource) insertResource(obj interface{}, req api2go.Request
 						err = nil
 					}
 				}
+			}
+			if parsed, ok := columnValue.(time.Time); ok {
+				columnValue = parsed.UTC()
 			}
 
 		} else if col.ColumnType == "date" {
@@ -434,11 +438,12 @@ func (dbResource *DbResource) insertResource(obj interface{}, req api2go.Request
 	colsList = append(colsList, "permission")
 	valsList = append(valsList, initialPermission)
 
+	now := time.Now()
 	colsList = append(colsList, "created_at")
-	valsList = append(valsList, time.Now())
+	valsList = append(valsList, now)
 
 	colsList = append(colsList, "updated_at")
-	valsList = append(valsList, time.Now())
+	valsList = append(valsList, now)
 
 	if sessionUser.UserId != 0 && dbResource.model.HasColumn(USER_ACCOUNT_ID_COLUMN) && dbResource.model.GetName() != "user_account_user_account_id_has_usergroup_usergroup_id" {
 
