@@ -11,6 +11,7 @@ import (
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/daptin/server/permission"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"strconv"
@@ -2989,7 +2990,7 @@ func (dbResource *DbResource) ResultToArrayOfMapWithTransaction(
 	}
 
 	var err error
-	objectCache := make(map[string]interface{})
+	objectCache := make(map[string]map[string]interface{})
 	referenceIdCache := make(map[string]daptinid.DaptinReferenceId)
 	includes := make([][]map[string]interface{}, 0)
 
@@ -3040,13 +3041,6 @@ func (dbResource *DbResource) ResultToArrayOfMapWithTransaction(
 					referenceIdInt, err = strconv.ParseInt(stringIntId, 10, 64)
 					CheckErr(err, "Failed to convert string id to int id")
 				}
-				cacheKey := fmt.Sprintf("%v-%v", namespace, referenceIdInt)
-				objCached, ok := objectCache[cacheKey]
-				if ok {
-					localInclude = append(localInclude, objCached.(map[string]interface{}))
-					continue
-				}
-
 				idCacheKey := fmt.Sprintf("%s_%d", namespace, referenceIdInt)
 				refId, ok := referenceIdCache[idCacheKey]
 
@@ -3066,17 +3060,20 @@ func (dbResource *DbResource) ResultToArrayOfMapWithTransaction(
 				row[key] = refId
 
 				if includedRelationMap != nil && (includedRelationMap[namespace] || includedRelationMap[columnInfo.ColumnName] || includedRelationMap["*"]) {
-					start := time.Now()
-					obj, err := dbResource.GetIdToObjectWithTransaction(namespace, referenceIdInt, transaction)
-					if err != nil || obj == nil {
-						return nil, nil, fmt.Errorf("failed to get related object [%v][%v][%v]", namespace, referenceIdInt, err)
+					obj, cached := objectCache[idCacheKey]
+					if !cached {
+						start := time.Now()
+						var err error
+						obj, err = dbResource.GetIdToObjectWithTransaction(namespace, referenceIdInt, transaction)
+						if err != nil || obj == nil {
+							return nil, nil, fmt.Errorf("failed to get related object [%v][%v][%v]", namespace, referenceIdInt, err)
+						}
+						log.Tracef("[TIMING] RowsToMap IdToObject: %v", time.Since(start))
+						obj["__type"] = namespace
+						objectCache[idCacheKey] = obj
 					}
-					duration := time.Since(start)
-					log.Tracef("[TIMING] RowsToMap IdToObject: %v", duration)
-
-					obj["__type"] = namespace
-
-					localInclude = append(localInclude, obj)
+					// Each include slot is independently filtered and may be mutated.
+					localInclude = append(localInclude, maps.Clone(obj))
 				}
 
 			case "cloud_store":
