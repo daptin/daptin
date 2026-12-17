@@ -77,6 +77,9 @@ with the existing product invariant and the path that already enforces it.
 
 ### Resources and persistence
 
+- Prefer short names for built-in entities. Check the generated table names
+  against the 63-byte portability limit, including relationship tables and
+  any tables added by state tracking. The resource schema test checks this limit.
 - Feature and adapter packages use `DbResource` operations and normal relation
   resources. They do not issue SQL to bypass resource behavior.
 - Preserve validation, conformation, ownership, permissions, audit, events,

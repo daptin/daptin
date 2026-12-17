@@ -2,12 +2,7 @@
 
 ## Supported Versions
 
-| Version | Supported |
-|---------|-----------|
-| Latest (main) | ✅ |
-| < 0.11.4 | ❌ |
-
-Only the latest release receives security fixes. Update to the latest version.
+Only the [latest Daptin release](https://github.com/daptin/daptin/releases/latest) receives security fixes.
 
 ## Reporting a Vulnerability
 
@@ -23,16 +18,20 @@ Include:
 
 You will receive a response within **72 hours**. If the vulnerability is accepted, a fix will be prioritized and a CVE requested. You will be credited in the advisory and release notes unless you prefer otherwise.
 
+### Bootstrap permissions
+
+Fresh Daptin instances have broad bootstrap permissions. Keep the instance private
+until first-admin setup and access verification are complete. See the
+[First Admin Setup guide](https://github.com/daptin/daptin/wiki/First-Admin-Setup#why-this-matters).
+
+Reports about bootstrap permissions should show that the issue still occurs after
+first-admin setup is complete or after a supported upgrade on an instance that
+has already completed setup. Include the Daptin version and, for an upgrade, both
+the source and target versions.
+
 ## Security Advisories
 
-Published advisories are listed at:
-https://github.com/daptin/daptin/security/advisories
-
-| Advisory | CVE | Severity | Fixed In | Summary |
-|----------|-----|----------|----------|---------|
-| [GHSA-f242-2qrw-v5q2](https://github.com/daptin/daptin/security/advisories/GHSA-f242-2qrw-v5q2) | Pending | High (7.1) | v0.13.67 | Query-string confusion bypasses entity Create, Update, and Delete permissions (CWE-863) |
-| [GHSA-prjc-j9jh-g82q](https://github.com/daptin/daptin/security/advisories/GHSA-prjc-j9jh-g82q) | Pending | Medium (6.5) | v0.13.59 | Asset image processing resource exhaustion through unbounded dimensions and filter parameters (CWE-770, CWE-789) |
-| [GHSA-rw2c-8rfq-gwfv](https://github.com/daptin/daptin/security/advisories/GHSA-rw2c-8rfq-gwfv) | Pending | High (8.3) | v0.11.4 | SQL injection via unvalidated `goqu.L()` calls in aggregate API (CWE-89) |
+See the [published Daptin security advisories on GitHub](https://github.com/daptin/daptin/security/advisories).
 
 ## Scope
 
