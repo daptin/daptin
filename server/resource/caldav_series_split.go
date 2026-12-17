@@ -27,8 +27,6 @@ import (
 	"github.com/mattn/go-sqlite3"
 )
 
-const calendarSplitReceiptTable = "calendar_split"
-
 type calendarSplitAction struct {
 	cruds map[string]*DbResource
 }
@@ -150,7 +148,7 @@ func (collectionCRUD *DbResource) splitRecurringCalendarSeries(ctx context.Conte
 		return result, err
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(canonical))
-	previousHash, receipt, err := readCalendarSplitReceipt(key, tx)
+	previousHash, receipt, err := readCalendarReceipt(key, true, tx)
 	if err != nil {
 		return result, err
 	}
@@ -259,15 +257,7 @@ func (collectionCRUD *DbResource) splitRecurringCalendarSeries(ctx context.Conte
 		Source:      calendarSplitObject{firstRef.String(), (&url.URL{Path: first.Path}).EscapedPath(), strconv.Quote(first.ETag)},
 		Successor:   calendarSplitObject{secondRef.String(), (&url.URL{Path: second.Path}).EscapedPath(), strconv.Quote(second.ETag)},
 	}
-	encoded, err := encodingjson.Marshal(result)
-	if err != nil {
-		return result, err
-	}
-	receiptModel := api2go.NewApi2GoModelWithData(calendarSplitReceiptTable, nil, 0, nil, map[string]interface{}{
-		"operation_key": key, "request_hash": fingerprint, "receipt": string(encoded),
-	})
-	_, err = collectionCRUD.Cruds[calendarSplitReceiptTable].createAfterAuthorizationWithTransaction(receiptModel, backend.request(http.MethodPost, collectionPath), tx)
-	return result, err
+	return result, backend.storeCalendarReceipt(key, fingerprint, collectionPath, result, tx)
 }
 
 func prepareCalendarSplit(ctx context.Context, previous []byte, input calendarSplitRequest) (*ical.Calendar, *ical.Calendar, error) {

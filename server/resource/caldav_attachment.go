@@ -3,6 +3,7 @@ package resource
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +32,11 @@ type calendarMailAttachment struct {
 	filename    string
 	contentType string
 	data        []byte
+}
+
+type managedAttachmentReceipt struct {
+	ManagedID string `json:"managed_id"`
+	ETag      string `json:"etag"`
 }
 
 // prepareITIPAttachments reads bounded attachment bytes before the calendar
@@ -129,6 +135,10 @@ func (b *DaptinDAVBackend) ServeManagedAttachment(w http.ResponseWriter, r *http
 		b.changeManagedAttachment(w, r, action)
 		return true
 	}
+	if r.Method == http.MethodGet && action == "attachment-lookup" {
+		b.lookupManagedAttachment(w, r)
+		return true
+	}
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && attachment != "" {
 		b.getManagedAttachment(w, r, attachment)
 		return true
@@ -186,17 +196,26 @@ func (b *DaptinDAVBackend) attachmentStore() (*assetcachepojo.AssetFolderCache, 
 }
 
 func (b *DaptinDAVBackend) attachmentEvent(requestPath string, tx *sqlx.Tx, edit bool) (map[string]interface{}, map[string]interface{}, []byte, error) {
-	owner, name, err := b.calendarPath(requestPath, true)
+	collection, event, err := b.attachmentEventRow(requestPath, tx, edit)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	content, err := b.contentBytes(calendarObjectTable, event)
+	return collection, event, content, err
+}
+
+func (b *DaptinDAVBackend) attachmentEventRow(requestPath string, tx *sqlx.Tx, edit bool) (map[string]interface{}, map[string]interface{}, error) {
+	owner, name, err := b.calendarPath(requestPath, true)
+	if err != nil {
+		return nil, nil, err
 	}
 	collection, err := b.calendarCollection(owner, name, requestPath, tx)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	event, err := b.calendarObjectRow(requestPath, collection, tx)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if edit {
 		crud := b.cruds[calendarObjectTable]
@@ -204,11 +223,10 @@ func (b *DaptinDAVBackend) attachmentEvent(requestPath string, tx *sqlx.Tx, edit
 		table := crud.GetTablePermission(calendarObjectTable, tx)
 		row := GetObjectPermissionByReferenceIdWithTransaction(calendarObjectTable, daptinid.InterfaceToDIR(event["reference_id"]), tx)
 		if !b.calendarEditAllowed(collection, tx, false) || !table.CanUpdate(user, groups, admin) || !row.CanUpdate(user, groups, admin) {
-			return nil, nil, nil, errors.New("calendar event edit access denied")
+			return nil, nil, errors.New("calendar event edit access denied")
 		}
 	}
-	content, err := b.contentBytes(calendarObjectTable, event)
-	return collection, event, content, err
+	return collection, event, nil
 }
 
 func managedAttachmentFilename(header string) (string, error) {
@@ -255,9 +273,19 @@ func addManagedAttachmentProps(calendar *ical.Calendar, id, filename, contentTyp
 }
 
 func (b *DaptinDAVBackend) addManagedAttachment(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("rid") != "" || r.URL.Query().Get("managed-id") != "" {
+	query := r.URL.Query()
+	if query.Get("rid") != "" || query.Get("managed-id") != "" {
 		http.Error(w, "unsupported attachment selector", http.StatusBadRequest)
 		return
+	}
+	var operation uuid.UUID
+	if query.Has("operation-id") {
+		var err error
+		operation, err = uuid.Parse(query.Get("operation-id"))
+		if err != nil || operation == uuid.Nil {
+			http.Error(w, "invalid attachment operation-id", http.StatusBadRequest)
+			return
+		}
 	}
 	store, err := b.attachmentStore()
 	if err != nil {
@@ -285,7 +313,7 @@ func (b *DaptinDAVBackend) addManagedAttachment(w http.ResponseWriter, r *http.R
 		return
 	}
 	_, event, previous, err := b.attachmentEvent(r.URL.Path, preflight, true)
-	_ = preflight.Rollback()
+	defer preflight.Rollback()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
@@ -294,6 +322,21 @@ func (b *DaptinDAVBackend) addManagedAttachment(w http.ResponseWriter, r *http.R
 		http.Error(w, err.Error(), http.StatusPreconditionFailed)
 		return
 	}
+	eventRef := daptinid.InterfaceToDIR(event["reference_id"])
+	key := ""
+	if operation != uuid.Nil {
+		key = b.managedAttachmentOperationKey(eventRef, operation)
+		_, receipt, err := readCalendarReceipt(key, false, preflight)
+		if err != nil {
+			http.Error(w, "attachment receipt unavailable", http.StatusInternalServerError)
+			return
+		}
+		if receipt != "" {
+			http.Error(w, "attachment operation-id already used", http.StatusConflict)
+			return
+		}
+	}
+	_ = preflight.Rollback()
 	currentCalendar, err := ical.NewDecoder(bytes.NewReader(previous)).Decode()
 	if err != nil {
 		http.Error(w, "invalid calendar event", http.StatusInternalServerError)
@@ -317,7 +360,6 @@ func (b *DaptinDAVBackend) addManagedAttachment(w http.ResponseWriter, r *http.R
 		return
 	}
 	id := uuid.NewString()
-	eventRef := daptinid.InterfaceToDIR(event["reference_id"])
 	storedName := eventRef.String() + "/" + id
 	size, err := store.PutStoredFile(r.Context(), storedName, bytes.NewReader(body))
 	if err != nil {
@@ -340,7 +382,7 @@ func (b *DaptinDAVBackend) addManagedAttachment(w http.ResponseWriter, r *http.R
 		b.itipAttachments = make(map[string]calendarMailAttachment)
 	}
 	b.itipAttachments[id] = newFile
-	data, tag, err := b.commitManagedAttachmentChange(r, eventRef, previous, "", &newFile)
+	data, tag, err := b.commitManagedAttachmentChange(r, eventRef, previous, "", &newFile, key)
 	if err != nil {
 		writeSchedulingError(w, err, http.StatusConflict)
 		return
@@ -450,7 +492,7 @@ func (b *DaptinDAVBackend) removeStoredAttachments(ctx context.Context, keys []s
 	}
 }
 
-func (b *DaptinDAVBackend) commitManagedAttachmentChange(r *http.Request, eventRef daptinid.DaptinReferenceId, previous []byte, oldID string, newFile *calendarMailAttachment) ([]byte, string, error) {
+func (b *DaptinDAVBackend) commitManagedAttachmentChange(r *http.Request, eventRef daptinid.DaptinReferenceId, previous []byte, oldID string, newFile *calendarMailAttachment, operationKey string) ([]byte, string, error) {
 	crud := b.cruds[calendarObjectTable]
 	tx, err := crud.Connection().Beginx()
 	if err != nil {
@@ -474,6 +516,15 @@ func (b *DaptinDAVBackend) commitManagedAttachmentChange(r *http.Request, eventR
 	}
 	if daptinid.InterfaceToDIR(event["reference_id"]) != eventRef || !bytes.Equal(current, previous) {
 		return nil, "", newSchedulingHTTPError(http.StatusPreconditionFailed, errors.New("calendar event changed during attachment upload"))
+	}
+	if operationKey != "" {
+		_, receipt, err := readCalendarReceipt(operationKey, true, tx)
+		if err != nil {
+			return nil, "", err
+		}
+		if receipt != "" {
+			return nil, "", newSchedulingHTTPError(http.StatusConflict, errors.New("attachment operation-id already used"))
+		}
 	}
 	calendar, err := ical.NewDecoder(bytes.NewReader(current)).Decode()
 	if err != nil {
@@ -537,6 +588,15 @@ func (b *DaptinDAVBackend) commitManagedAttachmentChange(r *http.Request, eventR
 	data, err = b.scheduleAndStoreCalendarChange(collection, event, r.URL.Path, calendar, previous, data, tx)
 	if err != nil {
 		return nil, "", err
+	}
+	if operationKey != "" {
+		bodyHash := sha256.Sum256(newFile.data)
+		input := fmt.Sprintf("%s\x00%s\x00%x", newFile.filename, newFile.contentType, bodyHash)
+		fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(input)))
+		receipt := managedAttachmentReceipt{ManagedID: newFile.id, ETag: strconv.Quote(GetMD5Hash(data))}
+		if err := b.storeCalendarReceipt(operationKey, fingerprint, r.URL.Path, receipt, tx); err != nil {
+			return nil, "", err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, "", err
@@ -641,7 +701,7 @@ func (b *DaptinDAVBackend) changeManagedAttachment(w http.ResponseWriter, r *htt
 			b.removeStoredAttachments(r.Context(), []string{eventRef.String() + "/" + newFile.id})
 		}
 	}()
-	data, tag, err := b.commitManagedAttachmentChange(r, eventRef, previous, oldID, newFile)
+	data, tag, err := b.commitManagedAttachmentChange(r, eventRef, previous, oldID, newFile, "")
 	if err != nil {
 		writeSchedulingError(w, err, http.StatusConflict)
 		return
@@ -653,6 +713,43 @@ func (b *DaptinDAVBackend) changeManagedAttachment(w http.ResponseWriter, r *htt
 		return
 	}
 	writeManagedAttachmentResponse(w, r, http.StatusOK, newFile.id, tag, data)
+}
+
+func (b *DaptinDAVBackend) managedAttachmentOperationKey(eventRef daptinid.DaptinReferenceId, operation uuid.UUID) string {
+	scope := fmt.Sprintf("attachment-add/%s/%s/%s", b.sessionUser.UserReferenceId, eventRef, operation)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(scope)))
+}
+
+func (b *DaptinDAVBackend) lookupManagedAttachment(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	operation, err := uuid.Parse(r.URL.Query().Get("operation-id"))
+	if err != nil || operation == uuid.Nil {
+		http.Error(w, "invalid attachment operation-id", http.StatusBadRequest)
+		return
+	}
+	tx, err := b.cruds[calendarObjectTable].Connection().Beginx()
+	if err != nil {
+		http.Error(w, "calendar unavailable", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+	_, event, err := b.attachmentEventRow(r.URL.Path, tx, false)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	key := b.managedAttachmentOperationKey(daptinid.InterfaceToDIR(event["reference_id"]), operation)
+	_, receipt, err := readCalendarReceipt(key, false, tx)
+	if err != nil {
+		http.Error(w, "attachment receipt unavailable", http.StatusInternalServerError)
+		return
+	}
+	if receipt == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, receipt)
 }
 
 func (b *DaptinDAVBackend) getManagedAttachment(w http.ResponseWriter, r *http.Request, id string) {

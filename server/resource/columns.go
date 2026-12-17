@@ -2809,7 +2809,7 @@ var StandardTables = []table_info.TableInfo{
 		},
 	},
 	{
-		TableName: calendarSplitReceiptTable, IsHidden: true, DefaultGroups: adminsGroup,
+		TableName: calendarReceiptTable, IsHidden: true, DefaultGroups: adminsGroup,
 		Permission: auth.UserPeek, DefaultPermission: auth.UserPeek,
 		Columns: []api2go.ColumnInfo{
 			{Name: "operation_key", ColumnName: "operation_key", ColumnType: "label", DataType: "varchar(64)", IsUnique: true, IsNullable: false, ExcludeFromApi: true},

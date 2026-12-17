@@ -734,6 +734,21 @@ the `ATTACH` URL downloads the file only for an account allowed to read the
 collection and event. The event's normal edit grants govern uploads, updates,
 and removals.
 
+To recover a lost upload acknowledgement, add an `operation-id` query
+parameter containing a client-generated UUID to the original
+`POST ?action=attachment-add`. The uploading account can then send
+`GET ?action=attachment-lookup&operation-id=UUID` on the event URL while it
+still has read access to the event and calendar. A successful lookup returns
+JSON with `managed_id` and `etag`, the values from the original upload's
+`Cal-Managed-ID` and `ETag` headers. Later edits and attachment removal do
+not change the receipt. Use a fresh CalDAV read for the event's current ETag.
+
+HTTP 404 means the caller has no visible receipt. An unresolved request can
+still commit after that read. Keep `If-Match` on uploads. A stale precondition
+returns HTTP 412, and a second upload with a committed operation ID returns
+HTTP 409 when its precondition passes. Use lookup to recover the receipt
+without resending the file.
+
 To replace a file, `POST ?action=attachment-update&managed-id=ID` with the new
 bytes and headers. To remove it, `POST ?action=attachment-remove&managed-id=ID`.
 Both accept `If-Match`; an ordinary event `PUT` that removes its managed

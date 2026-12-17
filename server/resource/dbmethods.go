@@ -2427,10 +2427,10 @@ func restartAttemptOwner(id uuid.UUID, tx *sqlx.Tx, afterClaim bool) (int64, err
 	return ownerID.Int64, err
 }
 
-func readCalendarSplitReceipt(key string, tx *sqlx.Tx) (requestHash, receipt string, err error) {
-	query := statementbuilder.Squirrel.Select("request_hash", "receipt").From(calendarSplitReceiptTable).
+func readCalendarReceipt(key string, locked bool, tx *sqlx.Tx) (requestHash, receipt string, err error) {
+	query := statementbuilder.Squirrel.Select("request_hash", "receipt").From(calendarReceiptTable).
 		Where(goqu.Ex{"operation_key": key}).Prepared(true)
-	if tx.DriverName() == "mysql" {
+	if locked && tx.DriverName() == "mysql" {
 		// Observe receipts committed while waiting for the collection lock even
 		// if the action transaction already established a consistent snapshot.
 		query = query.ForUpdate(goqu.Wait)

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/daptin/daptin/server/auth"
 	"github.com/emersion/go-ical"
+	"github.com/google/uuid"
 )
 
 var davAttachmentE2ESchema = strings.Replace(davE2EAccessSchema, "  - TableName: collection", `    Columns:
@@ -29,6 +33,29 @@ var davAttachmentE2ESchema = strings.Replace(davE2EAccessSchema, "  - TableName:
           Namespace: dav-attachment-e2e
           KeyName: calendar-files
   - TableName: collection`, 1)
+
+func loseManagedAttachmentAcknowledgement(t *testing.T, client *http.Client, url, token string, headers http.Header) davE2EResponse {
+	t.Helper()
+	upstream := make(chan davE2EResponse, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		upstream <- davE2ERequest(client, http.MethodPost, url, token, "text/plain", string(body), headers)
+		connection, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = connection.Close()
+		}
+	}))
+	defer proxy.Close()
+	lost := davE2ERequest(proxy.Client(), http.MethodPost, proxy.URL, token, "text/plain", "first agenda", headers)
+	if !errors.Is(lost.err, io.EOF) || lost.header.Get("Cal-Managed-ID") != "" {
+		t.Fatalf("expected lost upload acknowledgement: status=%d error=%v", lost.status, lost.err)
+	}
+	return davE2EExpect(t, <-upstream, http.StatusCreated)
+}
 
 func TestDAVManagedAttachmentRealE2E(t *testing.T) {
 	requireRealE2E(t)
@@ -84,13 +111,33 @@ func TestDAVManagedAttachmentRealE2E(t *testing.T) {
 	if denied.err != nil || denied.status == http.StatusCreated {
 		t.Fatalf("unshared user added an attachment: %+v", denied)
 	}
-	result := davE2EExpect(t, davE2ERequest(client, http.MethodPost, eventURL+"?action=attachment-add", owner,
-		"text/plain", "first agenda", http.Header{"Content-Disposition": {`attachment; filename="agenda.txt"`}, "If-Match": {before.header.Get("ETag")}}), http.StatusCreated)
+	operation := uuid.NewString()
+	addURL := eventURL + "?action=attachment-add&operation-id=" + operation
+	lookupURL := eventURL + "?action=attachment-lookup&operation-id=" + operation
+	downloadClient := &http.Client{Timeout: 20 * time.Second}
+	lookup := func(token string, status int) davE2EResponse {
+		t.Helper()
+		return davE2EExpect(t, davE2ERequest(downloadClient, http.MethodGet, lookupURL, token, "", "", nil), status)
+	}
+	lookup(owner, http.StatusNotFound)
+	result := loseManagedAttachmentAcknowledgement(t, client, addURL, owner,
+		http.Header{"Content-Disposition": {`attachment; filename="agenda.txt"`}, "If-Match": {before.header.Get("ETag")}})
 	id := result.header.Get("Cal-Managed-ID")
 	if id == "" || result.header.Get("ETag") == before.header.Get("ETag") {
 		t.Fatalf("attachment response omitted managed ID or new ETag: %+v", result.header)
 	}
-	stored := filepath.Join(root, "calendar-files", accessGroupsE2EFindResourceID(t, client, base, admin, "calendar", "rpath", strings.TrimPrefix(eventURL, base)), id)
+	receipt := lookup(owner, http.StatusOK)
+	var receiptFields map[string]string
+	if err := json.Unmarshal([]byte(receipt.body), &receiptFields); err != nil ||
+		receiptFields["managed_id"] != id || receiptFields["etag"] != result.header.Get("ETag") {
+		t.Fatalf("receipt does not match upload acknowledgement: %v, %v", receiptFields, err)
+	}
+	if receipt.header.Get("Cache-Control") != "private, no-store" {
+		t.Fatal("attachment receipt response is cacheable")
+	}
+	lookup(other, http.StatusNotFound)
+	eventID := accessGroupsE2EFindResourceID(t, client, base, admin, "calendar", "rpath", strings.TrimPrefix(eventURL, base))
+	stored := filepath.Join(root, "calendar-files", eventID, id)
 	storedBytes, err := os.ReadFile(stored)
 	if err != nil || string(storedBytes) != "first agenda" {
 		t.Fatalf("attachment bytes not stored under event: %q, %v", storedBytes, err)
@@ -103,15 +150,27 @@ func TestDAVManagedAttachmentRealE2E(t *testing.T) {
 	if download.body != "first agenda" {
 		t.Fatalf("attachment download = %q", download.body)
 	}
+	if updated.header.Get("ETag") != receiptFields["etag"] {
+		t.Fatal("attachment receipt did not record the committed event ETag")
+	}
+	freshHeaders := http.Header{"Content-Disposition": {`attachment; filename="agenda.txt"`}, "If-Match": {updated.header.Get("ETag")}}
+	davE2EExpect(t, davE2ERequest(client, http.MethodPost, addURL, owner, "text/plain", "different agenda", freshHeaders), http.StatusConflict)
+	afterDuplicate := davE2EExpect(t, davE2ERequest(downloadClient, http.MethodGet, eventURL, owner, "", "", nil), http.StatusOK)
+	if afterDuplicate.header.Get("ETag") != updated.header.Get("ETag") || afterDuplicate.body != updated.body {
+		t.Fatal("duplicate operation changed the event")
+	}
 	denied = davE2ERequest(client, http.MethodGet, eventURL+"?attachment="+id, other, "", "", nil)
 	if denied.err != nil || denied.status == http.StatusOK {
 		t.Fatalf("unshared user downloaded attachment: %+v", denied)
 	}
-	stale := davE2ERequest(client, http.MethodPost, eventURL+"?action=attachment-add", owner,
+	staleOperation := uuid.NewString()
+	stale := davE2ERequest(client, http.MethodPost, eventURL+"?action=attachment-add&operation-id="+staleOperation, owner,
 		"text/plain", "stale", http.Header{"Content-Disposition": {`attachment; filename="agenda.txt"`}, "If-Match": {before.header.Get("ETag")}})
 	if stale.err != nil || stale.status != http.StatusPreconditionFailed {
 		t.Fatalf("stale attachment upload: %+v", stale)
 	}
+	davE2EExpect(t, davE2ERequest(downloadClient, http.MethodGet,
+		eventURL+"?action=attachment-lookup&operation-id="+staleOperation, owner, "", "", nil), http.StatusNotFound)
 	replaced := davE2EExpect(t, davE2ERequest(client, http.MethodPost,
 		eventURL+"?action=attachment-update&managed-id="+id, owner, "text/plain", "revised agenda",
 		http.Header{"Content-Disposition": {`attachment; filename="agenda-v2.txt"`}, "If-Match": {updated.header.Get("ETag")}}), http.StatusOK)
@@ -134,6 +193,21 @@ func TestDAVManagedAttachmentRealE2E(t *testing.T) {
 	if removed := davE2ERequest(client, http.MethodGet, eventURL+"?attachment="+newID, owner, "", "", nil); removed.err != nil || removed.status != http.StatusNotFound {
 		t.Fatalf("removed attachment remained accessible: %+v", removed)
 	}
+	process.stopProcess()
+	process = startTransportE2EDaptin(t, port, httpsPort, base, options)
+	defer process.stopProcess()
+	if got := lookup(owner, http.StatusOK); got.body != receipt.body {
+		t.Fatal("receipt changed after attachment removal and restart")
+	}
+	eventAPI := base + "/api/calendar/" + eventID
+	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, eventAPI, admin,
+		accessGroupsE2ERecordPayload("calendar", eventID, map[string]interface{}{"permission": 0}), http.StatusOK)
+	lookup(owner, http.StatusNotFound)
+	if response := davE2ERequest(downloadClient, http.MethodGet, eventURL, owner, "", "", nil); response.err != nil || response.status == http.StatusOK {
+		t.Fatalf("revoked account retained event read access: status=%d error=%v", response.status, response.err)
+	}
+	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, eventAPI, admin,
+		accessGroupsE2ERecordPayload("calendar", eventID, map[string]interface{}{"permission": int64(auth.UserCRUD)}), http.StatusOK)
 	mailServer := accessGroupsE2ECreateRecord(t, client, base, admin, "mail_server", map[string]interface{}{
 		"hostname": "localhost", "is_enabled": false, "listen_interface": "127.0.0.1:0",
 		"max_size": 10000, "max_clients": 1, "xclient_on": false,
@@ -160,8 +234,13 @@ func TestDAVManagedAttachmentRealE2E(t *testing.T) {
 	scheduled = strings.Replace(scheduled, "SUMMARY:Attachments\r\n", "SUMMARY:Attachments\r\nORGANIZER:mailto:attachment-organizer@localhost\r\nATTENDEE:mailto:"+recipient+"\r\n", 1)
 	scheduledURL := calendarPath + "scheduled.ics"
 	davE2EExpect(t, davE2ERequest(client, http.MethodPut, scheduledURL, owner, "text/calendar", scheduled, nil), http.StatusCreated)
-	davE2EExpect(t, davE2ERequest(client, http.MethodPost, scheduledURL+"?action=attachment-add", owner,
+	scheduledAddURL := scheduledURL + "?action=attachment-add&operation-id=" + uuid.NewString()
+	scheduledUpload := davE2EExpect(t, davE2ERequest(client, http.MethodPost, scheduledAddURL, owner,
 		"text/plain", "external agenda", http.Header{"Content-Disposition": {`attachment; filename="external-agenda.txt"`}}), http.StatusCreated)
+	davE2EExpect(t, davE2ERequest(client, http.MethodPost, scheduledAddURL, owner,
+		"text/plain", "changed agenda", http.Header{
+			"Content-Disposition": {`attachment; filename="external-agenda.txt"`}, "If-Match": {scheduledUpload.header.Get("ETag")},
+		}), http.StatusConflict)
 	outbox := accessGroupsE2EDataArray(t, accessGroupsE2ERequestJSON(t, client, http.MethodGet,
 		base+"/api/outbox?included_relations=mail&page%5Bsize%5D=100", admin, nil, http.StatusOK))
 	if len(outbox) != 2 {
