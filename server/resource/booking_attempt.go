@@ -2,13 +2,16 @@ package resource
 
 import (
 	"crypto/hmac"
+	encodingjson "encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/mail"
 	"strings"
 	"time"
 
 	"github.com/artpar/api2go/v2"
+	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/daptin/server/statementbuilder"
 	"github.com/doug-martin/goqu/v9"
@@ -17,8 +20,8 @@ import (
 )
 
 const (
-	bookingAttemptRejectionTable = "booking_fence"
-	maxBookingAttemptRejections  = 4096
+	bookingAttemptTable         = "booking_fence"
+	maxBookingAttemptRejections = 4096
 )
 
 type bookingAttempt struct {
@@ -27,12 +30,71 @@ type bookingAttempt struct {
 	hash, requestHash    string
 }
 
-func bookingAttemptHash(page daptinid.DaptinReferenceId, value interface{}) (string, error) {
+func bookingAttemptHash(scope daptinid.DaptinReferenceId, value interface{}) (string, error) {
 	key, err := uuid.Parse(StringOrEmpty(value))
 	if err != nil || key.Version() != 4 {
 		return "", bookingHTTP(http.StatusBadRequest, "attempt_key must be a UUIDv4")
 	}
-	return bookingHash(page.String(), key.String()), nil
+	return bookingHash(scope.String(), key.String()), nil
+}
+
+func (a *bookableAction) retryableChange(fields, row, page map[string]interface{}, owner *auth.SessionUser, tx *sqlx.Tx) (map[string]interface{}, error) {
+	ref := bookingRef(row["reference_id"])
+	key, err := bookingAttemptHash(ref, fields["attempt_key"])
+	if err != nil {
+		return nil, err
+	}
+	// A reservation fence and a booking change can use the same UUID.
+	key = bookingHash("booking-change", key)
+	requestHash := bookingHash(a.name)
+	if a.name == "reschedule" {
+		start, err := bookingTime(StringOrEmpty(fields["start"]))
+		if err != nil {
+			return nil, err
+		}
+		requestHash = bookingHash(a.name, start.Format(time.RFC3339Nano))
+	}
+
+	// The booking row stays locked until the caller commits both the change and its receipt.
+	attempt, err := readBookingAttempt(tx, bookingAttemptTable, key, true)
+	if err != nil {
+		return nil, err
+	}
+	if attempt != nil {
+		if StringOrEmpty(attempt["request_hash"]) != requestHash {
+			return nil, bookingHTTP(http.StatusConflict, "attempt key was used for another request")
+		}
+		var result map[string]interface{}
+		if err := encodingjson.Unmarshal([]byte(StringOrEmpty(attempt["receipt"])), &result); err != nil {
+			return nil, err
+		}
+		if result == nil {
+			return nil, errors.New("booking change receipt is missing")
+		}
+		result["token"] = a.token(ref)
+		return result, nil
+	}
+
+	result, err := a.change(fields, row, page, owner, tx)
+	if err != nil {
+		return nil, err
+	}
+	receipt := maps.Clone(result)
+	delete(receipt, "token")
+	encoded, err := encodingjson.Marshal(receipt)
+	if err != nil {
+		return nil, err
+	}
+	crud := a.cruds[bookingAttemptTable]
+	model := api2go.NewApi2GoModelWithData(bookingAttemptTable, nil, int64(crud.TableInfo().DefaultPermission), nil, map[string]interface{}{
+		"bookable_ref": bookingRef(page["reference_id"]).String(),
+		"attempt_hash": key, "request_hash": requestHash, "receipt": string(encoded),
+	})
+	req := bookingRequest(bookingContext(fields), http.MethodPost, "/api/"+bookingAttemptTable, owner)
+	if _, err := crud.createAfterAuthorizationWithTransaction(model, req, tx); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func parseBookingAttempt(page daptinid.DaptinReferenceId, fields map[string]interface{}) (bookingAttempt, error) {
@@ -68,7 +130,7 @@ func bookingAttemptRows(hash string, locked bool, tx *sqlx.Tx) (booking, rejecti
 	if err != nil || booking != nil {
 		return booking, nil, err
 	}
-	rejection, err = readBookingAttempt(tx, bookingAttemptRejectionTable, hash, locked)
+	rejection, err = readBookingAttempt(tx, bookingAttemptTable, hash, locked)
 	return nil, rejection, err
 }
 
@@ -157,7 +219,7 @@ func (a *bookableAction) resolveAttempt(fields map[string]interface{}, tx *sqlx.
 		if err != nil {
 			return nil, err
 		}
-		if err := a.rejectBookingAttempt(bookingRequest(bookingContext(fields), http.MethodPost, "/api/"+bookingAttemptRejectionTable, owner), pageRef, attempt, tx); err != nil {
+		if err := a.rejectBookingAttempt(bookingRequest(bookingContext(fields), http.MethodPost, "/api/"+bookingAttemptTable, owner), pageRef, attempt, tx); err != nil {
 			return nil, err
 		}
 		rejected = true
@@ -170,15 +232,15 @@ func (a *bookableAction) resolveAttempt(fields map[string]interface{}, tx *sqlx.
 }
 
 func (a *bookableAction) rejectBookingAttempt(req api2go.Request, page daptinid.DaptinReferenceId, attempt bookingAttempt, tx *sqlx.Tx) error {
-	records, err := readBookingRows(tx, bookingAttemptRejectionTable, goqu.Ex{"bookable_ref": page.String()}, maxBookingAttemptRejections, true, "id")
+	records, err := readBookingRows(tx, bookingAttemptTable, goqu.Ex{"bookable_ref": page.String(), "receipt": nil}, maxBookingAttemptRejections, true, "id")
 	if err != nil {
 		return err
 	}
 	if len(records) >= maxBookingAttemptRejections {
 		return bookingHTTP(http.StatusTooManyRequests, "reservation attempt rejection limit reached")
 	}
-	crud := a.cruds[bookingAttemptRejectionTable]
-	model := api2go.NewApi2GoModelWithData(bookingAttemptRejectionTable, nil, int64(crud.TableInfo().DefaultPermission), nil, map[string]interface{}{
+	crud := a.cruds[bookingAttemptTable]
+	model := api2go.NewApi2GoModelWithData(bookingAttemptTable, nil, int64(crud.TableInfo().DefaultPermission), nil, map[string]interface{}{
 		"bookable_ref": page.String(), "attempt_hash": attempt.hash, "request_hash": attempt.requestHash,
 	})
 	_, err = crud.createAfterAuthorizationWithTransaction(model, req, tx)

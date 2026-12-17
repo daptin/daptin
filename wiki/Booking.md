@@ -114,6 +114,16 @@ the event to `STATUS:CANCELLED`. If either resource update fails, both changes
 are rolled back. After success, the booking status action and an authorized
 CalDAV `GET` reflect the same result.
 
+To retry a cancellation or reschedule after a timeout, include an
+`attempt_key` (a UUIDv4) in the first request and reuse it for the same
+operation and, for rescheduling, the same start instant. Each key is scoped to
+one booking. If the change committed, the retry returns the original receipt
+without changing the event or queuing another notification, even after a
+restart or a later booking change. If the first request never committed, the
+retry can apply the change. A guest token or signed-in offer owner is required
+on every request. Reusing a committed key for a different operation or start
+returns HTTP 409.
+
 The destination collection's optional `scheduling_mail_account` relationship controls invitations and cancellations through the existing CalDAV scheduling path. Booking works without a connected mail account; then no email invitation is queued. A mail account remains an independent resource and has no booking-specific field.
 
 DAV clients may read booking events according to their normal grants. They cannot directly change, move, copy, overwrite, or delete a booking-linked event; cancellation and rescheduling use the booking actions. Direct JSON:API writes to resources are ordinary resource operations and do not invoke the booking protocol.
@@ -127,7 +137,7 @@ Use a registered booking performer as an `EXECUTE` outcome in a [[Custom-Actions
 | `bookable.slots` | `bookable_ref`, local `date` | Available starts and form questions for a published offer. |
 | `bookable.reserve` | `bookable_ref`, `start`, `guest_name`, `guest_email`, UUIDv4 `attempt_key`, optional `answers` | Booking receipt with a private token. The outcome reference also exposes `created`, true only when this call writes a new booking. |
 | `bookable.lookup_attempt`, `bookable.fence_attempt` | The original reservation inputs | `attempt_state` and the receipt if the reservation committed. A fence can close an unresolved attempt. |
-| `bookable.status`, `bookable.cancel`, `bookable.reschedule` | `booking_ref` and guest `token`. Reschedule also takes `start`. | Booking receipt. The signed-in offer owner can omit the token. Status also reports delivery. |
+| `bookable.status`, `bookable.cancel`, `bookable.reschedule` | `booking_ref` and guest `token`. Reschedule also takes `start`. Cancel and reschedule accept an optional UUIDv4 `attempt_key`. | Booking receipt. The signed-in offer owner can omit the token. Status also reports delivery. |
 | `bookable.set_calendar` | `bookable_ref`, `calendar_ref`, boolean `enabled` | Updated linkage state. The offer owner must have the permissions described under [Configure an offer](#configure-an-offer). |
 
 For example, define the inputs on your action and create a record in your application's `appointment_log` resource when the reservation is first made.

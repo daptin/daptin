@@ -1256,6 +1256,13 @@ func (a *bookableAction) manage(fields map[string]interface{}, tx *sqlx.Tx) (map
 		result["mail_configured"] = bookingRef(collection["scheduling_mail_account_id"]) != daptinid.NullReferenceId
 		return result, nil
 	}
+	if fields["attempt_key"] != nil {
+		return a.retryableChange(fields, row, page, owner, tx)
+	}
+	return a.change(fields, row, page, owner, tx)
+}
+
+func (a *bookableAction) change(fields, row, page map[string]interface{}, owner *auth.SessionUser, tx *sqlx.Tx) (map[string]interface{}, error) {
 	if StringOrEmpty(row["state"]) != "confirmed" {
 		if a.name == "cancel" {
 			return a.bookingResult(row, page)

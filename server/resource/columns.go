@@ -203,14 +203,27 @@ var SystemActions = []actionresponse.Action{
 	{
 		Name: "cancel", Label: "Cancel appointment", OnType: "bookable", InstanceOptional: true,
 		Permission: &publicBookingActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "booking_ref", ColumnName: "booking_ref", ColumnType: "alias"}, {Name: "token", ColumnName: "token", ColumnType: "label"}},
-		OutFields:  []actionresponse.Outcome{{Type: "bookable.cancel", Method: "EXECUTE", Attributes: map[string]interface{}{"booking_ref": "~booking_ref", "token": "~token"}}},
+		InFields: []api2go.ColumnInfo{
+			{Name: "booking_ref", ColumnName: "booking_ref", ColumnType: "alias"},
+			{Name: "token", ColumnName: "token", ColumnType: "label"},
+			{Name: "attempt_key", ColumnName: "attempt_key", ColumnType: "label", IsNullable: true},
+		},
+		OutFields: []actionresponse.Outcome{{Type: "bookable.cancel", Method: "EXECUTE", Attributes: map[string]interface{}{
+			"booking_ref": "~booking_ref", "token": "~token", "attempt_key": "~attempt_key",
+		}}},
 	},
 	{
 		Name: "reschedule", Label: "Reschedule appointment", OnType: "bookable", InstanceOptional: true,
 		Permission: &publicBookingActionPermission,
-		InFields:   []api2go.ColumnInfo{{Name: "booking_ref", ColumnName: "booking_ref", ColumnType: "alias"}, {Name: "token", ColumnName: "token", ColumnType: "label"}, {Name: "start", ColumnName: "start", ColumnType: "label"}},
-		OutFields:  []actionresponse.Outcome{{Type: "bookable.reschedule", Method: "EXECUTE", Attributes: map[string]interface{}{"booking_ref": "~booking_ref", "token": "~token", "start": "~start"}}},
+		InFields: []api2go.ColumnInfo{
+			{Name: "booking_ref", ColumnName: "booking_ref", ColumnType: "alias"},
+			{Name: "token", ColumnName: "token", ColumnType: "label"},
+			{Name: "start", ColumnName: "start", ColumnType: "label"},
+			{Name: "attempt_key", ColumnName: "attempt_key", ColumnType: "label", IsNullable: true},
+		},
+		OutFields: []actionresponse.Outcome{{Type: "bookable.reschedule", Method: "EXECUTE", Attributes: map[string]interface{}{
+			"booking_ref": "~booking_ref", "token": "~token", "start": "~start", "attempt_key": "~attempt_key",
+		}}},
 	},
 	{
 		Name:             "share",
@@ -2699,13 +2712,15 @@ var StandardTables = []table_info.TableInfo{
 		},
 	},
 	{
-		TableName: bookingAttemptRejectionTable, IsHidden: true, DefaultGroups: adminsGroup,
+		TableName: bookingAttemptTable, IsHidden: true, DefaultGroups: adminsGroup,
 		Permission: auth.UserPeek, DefaultPermission: auth.UserPeek,
 		Columns: []api2go.ColumnInfo{
 			// Keep the original scope even if the bookable is retired.
 			{Name: "bookable_ref", ColumnName: "bookable_ref", ColumnType: "label", DataType: "varchar(36)", IsIndexed: true, IsNullable: false},
 			{Name: "attempt_hash", ColumnName: "attempt_hash", ColumnType: "label", DataType: "varchar(64)", IsUnique: true, IsNullable: false, ExcludeFromApi: true},
 			{Name: "request_hash", ColumnName: "request_hash", ColumnType: "label", DataType: "varchar(64)", IsNullable: false, ExcludeFromApi: true},
+			// A receipt records a committed booking change. Reservation rejections leave it null.
+			{Name: "receipt", ColumnName: "receipt", ColumnType: "content", DataType: "text", IsNullable: true, ExcludeFromApi: true},
 		},
 	},
 	{
