@@ -91,7 +91,7 @@ func parseContactBatch(body []byte) ([]contactBatchUpdate, error) {
 		if _, decodeErr := hex.DecodeString(etag); err != nil || decodeErr != nil || len(etag) != 32 || item.ETag != strconv.Quote(etag) {
 			return nil, fmt.Errorf("update %d requires the strong ETag returned by CardDAV", i+1)
 		}
-		decoder := vcard.NewDecoder(strings.NewReader(item.VCard))
+		decoder := vcard.NewDecoder(normalizeCardDAVCategories(strings.NewReader(item.VCard)))
 		card, err := decoder.Decode()
 		if err != nil {
 			return nil, fmt.Errorf("update %d has an invalid vCard", i+1)

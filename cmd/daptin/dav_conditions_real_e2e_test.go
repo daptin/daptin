@@ -258,6 +258,11 @@ func TestDAVConditionalWritesRealE2E(t *testing.T) {
 				t.Fatalf("PROPPATCH left an unexpected description: %s", properties.body)
 			}
 			objectURL := test.collectionURL + test.objectName
+			if test.collectionTable == "address_book" {
+				t.Run("category lists", func(t *testing.T) {
+					testCardDAVCategoryLists(t, client, base, test.collectionURL, token)
+				})
+			}
 			if test.name == "calendar" {
 				recurringURL := test.collectionURL + "recurring.ics"
 				recurring := davE2EExpect(t, davE2ERequest(client, http.MethodPut, recurringURL, token,

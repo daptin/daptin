@@ -51,6 +51,9 @@ func InitializeCaldavResources(
 			} else {
 				backend := resource.NewCardDAVBackend(cruds, sessionUser, modifiedRequest.Header)
 				if !backend.ServeAddressBookBatch(c.Writer, modifiedRequest) {
+					if modifiedRequest.Method == http.MethodPut {
+						resource.NormalizeCardDAVPut(modifiedRequest)
+					}
 					(&carddav.Handler{Backend: backend, Prefix: "/carddav"}).ServeHTTP(c.Writer, modifiedRequest)
 				}
 			}
