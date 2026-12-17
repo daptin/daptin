@@ -60,6 +60,7 @@ func TestBookingAttemptResolutionRealE2E(t *testing.T) {
 			ftpE2ESetConfig(t, fixture.Client, fixture.URL, admin, "graphql.enable", "true")
 			fixture.Process.stopProcess()
 			fixture = start()
+			accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "bookable", "set_calendar")
 			owner := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "attempt-owner")
 			foreign := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "foreign-account")
 			principal := davE2EExpect(t, davE2ERequest(fixture.Client, "PROPFIND", fixture.URL+"/caldav/", owner,

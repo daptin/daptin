@@ -47,6 +47,9 @@ func runDAVAccountShareRosterRealE2E(t *testing.T, databaseType, connectionStrin
 	process.stopProcess()
 	base, process = start()
 	defer func() { process.stopProcess() }()
+	accessGroupsE2EGrantActionsExecute(t, client, base, adminToken, "collection", "share", "share_user")
+	listActionID := accessGroupsE2EFindActionID(t, client, base, adminToken, "collection", "list_shares")
+	listActionGroup := accessGroupsE2EGrantUsersExecute(t, client, base, adminToken, "action", listActionID)
 
 	ownerToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "roster-owner")
 	delegateToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "roster-delegate")
@@ -191,9 +194,7 @@ func runDAVAccountShareRosterRealE2E(t *testing.T, databaseType, connectionStrin
 	if shares := readShares(ownerToken); len(shares) != 0 {
 		t.Fatalf("revoked account remained in roster: %#v", shares)
 	}
-	listActionID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "action", "action_name", "list_shares")
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/action/"+listActionID, adminToken,
-		accessGroupsE2ERecordPayload("action", listActionID, map[string]interface{}{"permission": 0}), http.StatusOK)
+	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", listActionID, listActionGroup, auth.None)
 	if response := list(ownerToken, collectionID, ""); response.err != nil || response.status != http.StatusForbidden {
 		t.Fatalf("list shares bypassed its action permission: %+v", response)
 	}

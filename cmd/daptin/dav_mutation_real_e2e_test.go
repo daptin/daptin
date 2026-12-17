@@ -33,6 +33,7 @@ func TestDAVCalendarPropertiesAndTransfersRealE2E(t *testing.T) {
 	first.stopProcess()
 	base, process := start()
 	defer process.stopProcess()
+	accessGroupsE2EGrantActionsExecute(t, client, base, adminToken, "collection", "share")
 	ownerToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-mutation-owner")
 	otherToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-mutation-other")
 	destinationReaderToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-mutation-destination-reader")

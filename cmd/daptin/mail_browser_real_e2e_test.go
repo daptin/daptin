@@ -20,6 +20,12 @@ import (
 func TestMailBrowserReadRevocationRealE2E(t *testing.T) {
 	fixture := startDaptinE2E(t, transportE2EDaptinOptions{})
 	admin := fixture.SignupAdmin(t)
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail_box", "status")
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail", "unpack", "source")
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail_account",
+		"draft_save", "draft_status", "draft_delete", "submit", "submission_status",
+		"message_state", "message_flags", "message_move", "message_archive", "message_trash", "message_delete",
+		"folder_create", "folder_rename", "folder_delete")
 	alice := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "mail-alice")
 	bob := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "mail-bob")
 	aliceRef := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "user_account", "email", "mail-alice@test.local")

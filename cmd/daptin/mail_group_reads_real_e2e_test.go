@@ -10,24 +10,15 @@ import (
 	"time"
 
 	"github.com/daptin/daptin/server/auth"
-	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
 )
 
 func TestMailGroupReadsRealE2E(t *testing.T) {
 	requireRealE2E(t)
 	options := mailProtocolDatabase(t)
 	f := startDaptinE2E(t, options)
-	driver := options.databaseType
-	if driver == "" {
-		driver = "sqlite3"
-	}
-	db, err := sqlx.Connect(driver, options.connectionString)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
 	admin := f.SignupAdmin(t)
+	accessGroupsE2EGrantActionsExecute(t, f.Client, f.URL, admin, "mail", "unpack")
+	accessGroupsE2EGrantActionsExecute(t, f.Client, f.URL, admin, "mail_box", "status")
 	member := accessGroupsE2ESignupSigninUser(t, f.Client, f.URL, admin, "mail-groups-member")
 	user := accessGroupsE2EFindResourceID(t, f.Client, f.URL, admin, "user_account", "email", "mail-groups-member@test.local")
 	other := accessGroupsE2ESignupSigninUser(t, f.Client, f.URL, admin, "mail-groups-other")
@@ -58,33 +49,17 @@ func TestMailGroupReadsRealE2E(t *testing.T) {
 	first, second := addMail(1), addMail(2)
 	groupA := accessGroupsE2ECreateUsergroup(t, f.Client, f.URL, admin, "group_mail_a")
 	groupB := accessGroupsE2ECreateUsergroup(t, f.Client, f.URL, admin, "group_mail_b")
-	const membership = "user_account_user_account_id_has_usergroup_usergroup_id"
-	// Internal join resources are not exposed by the Office package. Seed
-	// their grants in the disposable database and verify every read over HTTP.
-	link := func(table, ref, group string, permission int64) uuid.UUID {
+	setMembership := func(method, group string) {
 		t.Helper()
-		dest := uuid.New()
-		src, gid := uuid.MustParse(ref), uuid.MustParse(group)
-		joinTable := table + "_" + table + "_id_has_usergroup_usergroup_id"
-		query := fmt.Sprintf("INSERT INTO %s (%s_id, usergroup_id, reference_id, permission) SELECT r.id, g.id, ?, ? FROM %s r, usergroup g WHERE r.reference_id = ? AND g.reference_id = ?", joinTable, table, table)
-		result, err := db.Exec(db.Rebind(query), dest[:], permission, src[:], gid[:])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if count, err := result.RowsAffected(); err != nil || count != 1 {
-			t.Fatalf("seed fixture grant: count=%d err=%v", count, err)
-		}
-		return dest
+		link := map[string]interface{}{"data": []map[string]string{{"type": "usergroup", "id": group}}}
+		accessGroupsE2EAssertStatus(t, f.Client, method, f.URL+"/api/user_account/"+user+"/relationships/usergroup_id",
+			admin, link, http.StatusNoContent)
 	}
-	unlink := func(ref uuid.UUID) {
-		t.Helper()
-		if _, err := db.Exec(db.Rebind("DELETE FROM "+membership+" WHERE reference_id = ?"), ref[:]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	joinA, joinB := link("user_account", user, groupA, 0), link("user_account", user, groupB, 0)
+	setMembership(http.MethodPost, groupA)
+	setMembership(http.MethodPost, groupB)
 	grant := func(table, ref, group string) {
-		link(table, ref, group, int64(auth.GroupPeek|auth.GroupRead))
+		t.Helper()
+		accessGroupsE2ESetGrantPermission(t, f.Client, f.URL, admin, table, ref, group, auth.GroupPeek|auth.GroupRead)
 	}
 	for _, group := range []string{groupA, groupB} {
 		grant("mail_account", account, group)
@@ -139,7 +114,7 @@ func TestMailGroupReadsRealE2E(t *testing.T) {
 	list(member, 2, 2, second)
 	read(first, http.StatusOK)
 	status(member, 2, 1, 1, second)
-	unlink(joinB)
+	setMembership(http.MethodDelete, groupB)
 	list(member, 1, 1, first)
 	list(member, 2, 1, "")
 	status(member, 1, 0, 0, first)
@@ -148,11 +123,11 @@ func TestMailGroupReadsRealE2E(t *testing.T) {
 	patch("mail_box", box, int64(auth.GuestRead))
 	status(other, 0, 0, 0, "")
 	read(second, http.StatusForbidden)
-	unlink(joinA)
+	setMembership(http.MethodDelete, groupA)
 	list(member, 1, 0, "")
 	read(first, http.StatusForbidden)
 	status(member, 0, 0, 0, "")
-	link("user_account", user, groupB, 0)
+	setMembership(http.MethodPost, groupB)
 	list(member, 1, 2, first)
 	list(member, 2, 2, second)
 	read(second, http.StatusOK)

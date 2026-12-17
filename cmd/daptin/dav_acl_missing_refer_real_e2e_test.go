@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+
+	"github.com/daptin/daptin/server/auth"
 )
 
 func TestDAVACLMissingAccountReferRealE2E(t *testing.T) {
@@ -29,6 +31,7 @@ func TestDAVACLMissingAccountReferRealE2E(t *testing.T) {
 	first.stopProcess()
 	base, process := start()
 	defer process.stopProcess()
+	accessGroupsE2EGrantActionsExecute(t, client, base, adminToken, "collection", "share", "share_user")
 	ownerToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-acl-owner")
 	delegateToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-acl-delegate")
 	principal := davE2EExpect(t, davE2ERequest(client, "PROPFIND", base+"/caldav/", ownerToken,
@@ -59,4 +62,18 @@ func TestDAVACLMissingAccountReferRealE2E(t *testing.T) {
 	if response.err != nil || response.status != http.StatusForbidden {
 		t.Fatalf("ACL without group reference permission returned %+v", response)
 	}
+
+	grantRefer := func(table, ref string) {
+		t.Helper()
+		accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/"+table+"/"+ref, adminToken,
+			accessGroupsE2ERecordPayload(table, ref, map[string]interface{}{"permission": int64(auth.GuestRefer)}), http.StatusOK)
+	}
+	grantRefer("usergroup", groupID)
+	davE2EExpect(t, davE2ERequest(client, "ACL", collectionURL, ownerToken, "application/xml", groupACL, nil), http.StatusOK)
+
+	accountWorld := accessGroupsE2EFindResourceID(t, client, base, adminToken, "world", "table_name", "user_account")
+	grantRefer("world", accountWorld)
+	grantRefer("user_account", delegateID)
+	davE2EExpect(t, davE2ERequest(client, "ACL", collectionURL, ownerToken, "application/xml", acl, nil), http.StatusOK)
+	davE2EExpect(t, davE2ERequest(client, http.MethodGet, eventURL, delegateToken, "", "", nil), http.StatusOK)
 }

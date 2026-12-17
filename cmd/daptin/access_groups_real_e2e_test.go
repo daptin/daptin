@@ -316,6 +316,15 @@ func accessGroupsE2EGrantUsersExecute(t *testing.T, client *http.Client, baseURL
 	return group
 }
 
+func accessGroupsE2EGrantActionsExecute(t *testing.T, client *http.Client, baseURL, admin, entity string, names ...string) {
+	t.Helper()
+	group := accessGroupsE2EFindResourceID(t, client, baseURL, admin, "usergroup", "name", "users")
+	for _, name := range names {
+		action := accessGroupsE2EFindActionID(t, client, baseURL, admin, entity, name)
+		accessGroupsE2ESetGrantPermission(t, client, baseURL, admin, "action", action, group, auth.GroupExecute)
+	}
+}
+
 func accessGroupsE2ESetGrantPermission(t *testing.T, client *http.Client, baseURL, admin, entity, ref, group string, permission auth.AuthPermission) {
 	t.Helper()
 	payload := map[string]interface{}{"data": []map[string]interface{}{

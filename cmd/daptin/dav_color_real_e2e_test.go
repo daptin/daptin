@@ -47,6 +47,7 @@ func runDAVCalendarColorRealE2E(t *testing.T, databaseType, connectionString str
 	first.stopProcess()
 	base, process := start()
 	defer func() { process.stopProcess() }()
+	accessGroupsE2EGrantActionsExecute(t, client, base, adminToken, "collection", "share", "discover")
 	ownerToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-color-owner")
 	readerToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-color-reader")
 	otherToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-color-other")

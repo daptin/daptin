@@ -72,6 +72,7 @@ func TestCalendarAvailabilityHistoryRealE2E(t *testing.T) {
 	ftpE2ESetConfig(t, firstServer.Client, firstServer.URL, admin, "caldav.enable", "true")
 	firstServer.Process.stopProcess()
 	fixture := startServer()
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "bookable", "set_calendar")
 	ownerToken := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "booking-owner")
 	principal := davE2EExpect(t, davE2ERequest(fixture.Client, "PROPFIND", fixture.URL+"/caldav/", ownerToken,
 		"application/xml", `<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>`, nil), http.StatusMultiStatus)

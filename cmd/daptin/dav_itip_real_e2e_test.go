@@ -65,6 +65,7 @@ func TestDAVSchedulingExternalFailureRealE2E(t *testing.T) {
 	first.stopProcess()
 	base, process := start()
 	defer process.stopProcess()
+	accessGroupsE2EGrantActionsExecute(t, client, base, adminToken, "collection", "scheduling_status")
 	ownerToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "itip-external-owner")
 	otherToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "itip-external-other")
 	principal := davE2EExpect(t, davE2ERequest(client, "PROPFIND", base+"/caldav/", ownerToken,
@@ -207,6 +208,8 @@ func runDAVConnectedCalendarSchedulingRealE2E(t *testing.T, databaseType, connec
 	first.stopProcess()
 	base, process := start()
 	defer process.stopProcess()
+	accessGroupsE2EGrantActionsExecute(t, client, base, adminToken, "collection", "scheduling_status")
+	accessGroupsE2EGrantActionsExecute(t, client, base, adminToken, "cal_mail", "acknowledge")
 	token := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "itip-owner")
 	principal := davE2EExpect(t, davE2ERequest(client, "PROPFIND", base+"/caldav/", token,
 		"application/xml", `<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>`, nil), http.StatusMultiStatus)

@@ -22,6 +22,9 @@ func TestMailInboundSMTPRealE2E(t *testing.T) {
 	options := mailProtocolDatabase(t)
 	fixture := startDaptinE2E(t, options)
 	admin := fixture.SignupAdmin(t)
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail_box", "status")
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail", "unpack", "source")
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail_account", "message_flags")
 	alice := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "inbound-alice")
 	bob := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "inbound-bob")
 	server := accessGroupsE2ECreateRecord(t, fixture.Client, fixture.URL, admin, "mail_server", map[string]interface{}{

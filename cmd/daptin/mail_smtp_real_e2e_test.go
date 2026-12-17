@@ -146,6 +146,8 @@ func TestMailLoopbackSMTPAndCrashRealE2E(t *testing.T) {
 	options := mailProtocolDatabase(t)
 	fixture := startDaptinE2E(t, options)
 	admin := fixture.SignupAdmin(t)
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail", "source")
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail_account", "draft_save", "submit", "submission_status")
 	configurePort := func(value string) {
 		request, err := http.NewRequest(http.MethodPost, fixture.URL+"/_config/backend/outbox.smtp_port", strings.NewReader(value))
 		if err != nil {

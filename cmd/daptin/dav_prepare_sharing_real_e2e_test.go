@@ -46,6 +46,7 @@ func runDAVPrepareSharingRealE2E(t *testing.T, databaseType, connectionString st
 	process.stopProcess()
 	base, process = start()
 	defer process.stopProcess()
+	accessGroupsE2EGrantActionsExecute(t, client, base, adminToken, "collection", "share", "share_user", "share_capabilities", "prepare_sharing", "list_shares")
 
 	ownerToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "prepare-owner")
 	delegateToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "prepare-delegate")

@@ -127,6 +127,7 @@ func TestDAVConfiguredGroupDefaultsRealE2E(t *testing.T) {
 			first.stopProcess()
 			base, second := start()
 			defer second.stopProcess()
+			accessGroupsE2EGrantActionsExecute(t, client, base, adminToken, "collection", "share_capabilities", "prepare_sharing", "discover", "event_capabilities")
 
 			ownerToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "calendar-owner-"+grant.name)
 			delegateToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "calendar-delegate-"+grant.name)
@@ -388,29 +389,29 @@ func runDAVSharedThroughOrdinaryRelationshipsRealE2E(t *testing.T, databaseType,
 	client := &http.Client{Timeout: 20 * time.Second}
 	firstURL, first := start()
 	adminToken := transportE2ESignupSigninAdmin(t, client, firstURL)
-	collectionActionID := func(name string) string {
-		t.Helper()
-		return accessGroupsE2EFindActionID(t, client, firstURL, adminToken, "collection", name)
-	}
-	shareUserActionID := collectionActionID("share_user")
-	shareUserGroup := accessGroupsE2EGrantUsersExecute(t, client, firstURL, adminToken, "action", shareUserActionID)
-	shareActionID := collectionActionID("share")
-	shareActionGroup := accessGroupsE2EGrantUsersExecute(t, client, firstURL, adminToken, "action", shareActionID)
-	for _, name := range []string{"discover", "share_capabilities", "prepare_sharing", "list_shares", "event_capabilities"} {
-		accessGroupsE2EGrantUsersExecute(t, client, firstURL, adminToken, "action", collectionActionID(name))
-	}
-
 	ftpE2ESetConfig(t, client, firstURL, adminToken, "caldav.enable", "true")
 	first.stopProcess()
 	base, second := start()
 	defer second.stopProcess()
+
+	collectionActionID := func(name string) string {
+		t.Helper()
+		return accessGroupsE2EFindActionID(t, client, base, adminToken, "collection", name)
+	}
+	shareUserActionID := collectionActionID("share_user")
+	shareActionID := collectionActionID("share")
+	discoverActionID := collectionActionID("discover")
+	usersGroupID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "usergroup", "name", "users")
+	for _, actionID := range []string{shareUserActionID, shareActionID, discoverActionID} {
+		accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", actionID, usersGroupID, auth.GroupExecute)
+	}
+	accessGroupsE2EGrantActionsExecute(t, client, base, adminToken, "collection", "share_capabilities", "prepare_sharing", "list_shares", "event_capabilities")
 
 	ownerToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-share-owner")
 	delegateToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-share-delegate")
 	unrelatedToken := accessGroupsE2ESignupSigninUser(t, client, base, adminToken, "dav-share-unrelated")
 	ownerGroupID := accessGroupsE2ECreateUsergroup(t, client, base, adminToken, "dav-share-owner-private")
 	groupID := accessGroupsE2ECreateUsergroup(t, client, base, adminToken, "dav-share-team")
-	usersGroupID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "usergroup", "name", "users")
 	ownerID := accessGroupsE2EFindResourceID(t, client, base, adminToken, "user_account", "email", "dav-share-owner@test.local")
 	davE2EExpect(t, davE2ERequest(client, http.MethodPatch, base+"/api/user_account/"+ownerID+"/relationships/usergroup_id", adminToken,
 		"application/vnd.api+json", fmt.Sprintf(`{"data":[{"type":"usergroup","id":%q},{"type":"usergroup","id":%q}]}`, usersGroupID, ownerGroupID), nil), http.StatusNoContent)
@@ -1065,7 +1066,7 @@ func runDAVSharedThroughOrdinaryRelationshipsRealE2E(t *testing.T, databaseType,
 	davE2EExpect(t, davE2ERequest(client, http.MethodGet, eventURL, unrelatedToken, "", "", nil), http.StatusOK)
 	davE2EExpect(t, shareUser(unrelatedID, 0, ownerToken), http.StatusOK)
 	davE2EExpect(t, shareUser(delegateID, 0, ownerToken), http.StatusOK)
-	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", shareUserActionID, shareUserGroup, auth.None)
+	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", shareUserActionID, usersGroupID, auth.None)
 	assertCapabilities(ownerToken, true, false, true, true)
 	if response := shareUser(delegateID, auth.GroupRead, ownerToken); response.err != nil || response.status != http.StatusForbidden {
 		t.Fatalf("account sharing bypassed action permission: %+v", response)
@@ -1073,9 +1074,9 @@ func runDAVSharedThroughOrdinaryRelationshipsRealE2E(t *testing.T, databaseType,
 	if response := davE2ERequest(client, "ACL", collectionURL, ownerToken, "application/xml", aclBody, nil); response.err != nil || response.status != http.StatusForbidden {
 		t.Fatalf("calendar ACL bypassed account sharing action permission: %+v", response)
 	}
-	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", shareUserActionID, shareUserGroup, auth.GroupExecute)
+	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", shareUserActionID, usersGroupID, auth.GroupExecute)
 	assertCapabilities(ownerToken, true, true, true, true)
-	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", shareActionID, shareActionGroup, auth.None)
+	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", shareActionID, usersGroupID, auth.None)
 	assertCapabilities(ownerToken, false, true, true, true)
 	if response := shareGroup(ownerGroupID, auth.GroupRead, ownerToken); response.err != nil || response.status != http.StatusForbidden {
 		t.Fatalf("group sharing bypassed action permission: %+v", response)
@@ -1099,9 +1100,7 @@ func runDAVSharedThroughOrdinaryRelationshipsRealE2E(t *testing.T, databaseType,
 		"application/json", fmt.Sprintf(`{"attributes":{"cursor":%q}}`, cursor), nil); response.err != nil || response.status != http.StatusBadRequest {
 		t.Fatalf("calendar discovery accepted another account's cursor: %+v", response)
 	}
-	discoverActionID := collectionActionID("discover")
-	accessGroupsE2EAssertStatus(t, client, http.MethodPatch, base+"/api/action/"+discoverActionID, adminToken,
-		accessGroupsE2ERecordPayload("action", discoverActionID, map[string]interface{}{"permission": 0}), http.StatusOK)
+	accessGroupsE2ESetGrantPermission(t, client, base, adminToken, "action", discoverActionID, usersGroupID, auth.None)
 	if response := davE2ERequest(client, http.MethodPost, base+"/action/collection/discover", ownerToken,
 		"application/json", `{"attributes":{}}`, nil); response.err != nil || response.status != http.StatusForbidden {
 		t.Fatalf("calendar discovery bypassed action permission: %+v", response)

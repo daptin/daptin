@@ -32,6 +32,8 @@ func TestMailNativeRoundTripRealE2E(t *testing.T) {
 	options := mailProtocolDatabase(t)
 	fixture := startDaptinE2E(t, options)
 	admin := fixture.SignupAdmin(t)
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail", "unpack", "source")
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail_account", "draft_save", "message_state", "message_flags")
 	alice := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "native-alice")
 	aliceRef := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "user_account", "email", "native-alice@test.local")
 	private := int64(auth.UserCRUD | auth.UserExecute)
