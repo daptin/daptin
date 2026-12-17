@@ -63,5 +63,11 @@ jobs:
           DAPTIN_E2E_BINARY: ${{ github.workspace }}/daptin
         run: go test -tags "$GOTAGS" ./cmd/daptin -count=1 -timeout=5m -run '^TestRelationship(Workflows|LinkFields|Grant)RealE2E$/^sqlite$'
 
+      - name: Test public booking on SQLite
+        env:
+          DAPTIN_REAL_E2E: '1'
+          DAPTIN_E2E_BINARY: ${{ github.workspace }}/daptin
+        run: go test -tags "$GOTAGS" ./cmd/daptin -count=1 -timeout=5m -run '^TestPublicBookingRealE2E$'
+
       - name: Compile live provider certification
         run: go test -tags 'cmount live' -run '^$' ./...

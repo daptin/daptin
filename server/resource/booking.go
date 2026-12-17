@@ -1256,7 +1256,8 @@ func (a *bookableAction) manage(fields map[string]interface{}, tx *sqlx.Tx) (map
 		result["mail_configured"] = bookingRef(collection["scheduling_mail_account_id"]) != daptinid.NullReferenceId
 		return result, nil
 	}
-	if fields["attempt_key"] != nil {
+	// The action handler supplies an empty string for omitted REST inputs.
+	if key := fields["attempt_key"]; key != nil && key != "" {
 		return a.retryableChange(fields, row, page, owner, tx)
 	}
 	return a.change(fields, row, page, owner, tx)
