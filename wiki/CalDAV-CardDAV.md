@@ -543,6 +543,27 @@ use `acl-principal-prop-set`, `principal-match`, `principal-property-search`,
 `principal-search-property-set`, and `expand-property` reports for principal
 discovery. Search results follow Daptin's account and group reference grants.
 
+## Update several CardDAV contacts atomically
+
+Send `POST ?action=contact-batch&operation-id=<UUID>` to one address book URL
+with a JSON body containing an `updates` array. Each update supplies the
+contact's `name` (its filename in that book), `etag` (the quoted ETag from
+CardDAV), and `vcard` (the complete replacement vCard). A batch can update up to
+100 existing contacts with a total request body of at most 4 MiB. Contact
+content must be database-backed.
+
+Daptin checks the address-book and contact write permissions and every ETag.
+If any preconditions fail, it returns HTTP 412 with a `conflicts` array of
+filenames and commits no contact or sync changes. A successful response
+contains `operation_id` and an `updates` array with each contact's `name` and
+new `etag`.
+
+After a lost response, the same account can call
+`GET ?action=contact-batch-lookup&operation-id=<UUID>` on the address book to
+retrieve the original receipt while it can still read the book and all
+listed contacts. A lookup returning HTTP 404 leaves the outcome unresolved.
+Reusing a committed operation ID returns HTTP 409.
+
 ## Share a CardDAV address book
 
 CardDAV uses the same group-link authority for `address_book` and `contact`.

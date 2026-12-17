@@ -1369,17 +1369,13 @@ func (b *DaptinDAVBackend) PutAddressObject(_ context.Context, requestPath strin
 	}
 	etag := ""
 	if exists {
-		grant := GetObjectPermissionByReferenceIdWithTransaction(addressObjectTable, daptinid.InterfaceToDIR(existing["reference_id"]), tx)
-		table := crud.GetTablePermission(addressObjectTable, tx)
-		user, groups, admin := b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId
-		if !table.CanUpdate(user, groups, admin) || !grant.CanUpdate(user, groups, admin) {
-			return nil, webdav.NewHTTPError(http.StatusForbidden, errors.New("contact update denied"))
+		etag, err = b.addressObjectUpdateETag(existing, tx)
+		if errors.Is(err, errContactUpdateDenied) {
+			return nil, webdav.NewHTTPError(http.StatusForbidden, err)
 		}
-		current, err := b.contentBytes(addressObjectTable, existing)
 		if err != nil {
 			return nil, err
 		}
-		etag = GetMD5Hash(current)
 	} else if !IsAdminWithTransaction(b.sessionUser, tx) {
 		table := crud.GetTablePermission(addressObjectTable, tx)
 		if !table.CanCreate(b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId) {
@@ -1389,17 +1385,10 @@ func (b *DaptinDAVBackend) PutAddressObject(_ context.Context, requestPath strin
 	if err := checkDAVConditions(exists, etag, opts.IfMatch, opts.IfNoneMatch); err != nil {
 		return nil, err
 	}
-	value := b.contentValue(addressObjectTable, requestPath, vcard.MIMEType, data)
 	if exists {
-		model := api2go.NewApi2GoModelWithData(addressObjectTable, nil, 0, nil, existing)
-		updated := make(map[string]interface{}, len(existing)+1)
-		for key, old := range existing {
-			updated[key] = old
-		}
-		updated["content"] = value
-		model.SetAttributes(updated)
-		_, err = crud.updateAfterAuthorizationWithTransaction(model, b.request(http.MethodPatch, requestPath), tx)
+		err = b.updateAddressObject(requestPath, existing, data, tx)
 	} else {
+		value := b.contentValue(addressObjectTable, requestPath, vcard.MIMEType, data)
 		model := api2go.NewApi2GoModelWithData(addressObjectTable, nil, int64(crud.TableInfo().DefaultPermission), nil,
 			map[string]interface{}{"rpath": path.Clean(requestPath), "content": value,
 				"address_book_id": daptinid.InterfaceToDIR(collection["reference_id"]).String()})

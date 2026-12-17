@@ -11,8 +11,39 @@ import (
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/go-webdav"
 	"github.com/daptin/go-webdav/carddav"
+	"github.com/emersion/go-vcard"
 	"github.com/jmoiron/sqlx"
 )
+
+var errContactUpdateDenied = errors.New("contact update denied")
+
+func (b *DaptinDAVBackend) addressObjectUpdateETag(existing map[string]interface{}, tx *sqlx.Tx) (string, error) {
+	crud := b.cruds[addressObjectTable]
+	grant := GetObjectPermissionByReferenceIdWithTransaction(addressObjectTable, daptinid.InterfaceToDIR(existing["reference_id"]), tx)
+	table := crud.GetTablePermission(addressObjectTable, tx)
+	user, groups, admin := b.sessionUser.UserReferenceId, b.sessionUser.Groups, crud.AdministratorGroupId
+	if !table.CanUpdate(user, groups, admin) || !grant.CanUpdate(user, groups, admin) {
+		return "", errContactUpdateDenied
+	}
+	current, err := b.contentBytes(addressObjectTable, existing)
+	if err != nil {
+		return "", err
+	}
+	return GetMD5Hash(current), nil
+}
+
+func (b *DaptinDAVBackend) updateAddressObject(requestPath string, existing map[string]interface{}, data []byte, tx *sqlx.Tx) error {
+	crud := b.cruds[addressObjectTable]
+	model := api2go.NewApi2GoModelWithData(addressObjectTable, nil, 0, nil, existing)
+	updated := make(map[string]interface{}, len(existing)+1)
+	for key, old := range existing {
+		updated[key] = old
+	}
+	updated["content"] = b.contentValue(addressObjectTable, requestPath, vcard.MIMEType, data)
+	model.SetAttributes(updated)
+	_, err := crud.updateAfterAuthorizationWithTransaction(model, b.request(http.MethodPatch, requestPath), tx)
+	return err
+}
 
 func (b *DaptinDAVBackend) addressBookEditAllowed(book map[string]interface{}, tx *sqlx.Tx, create bool) bool {
 	crud := b.cruds[addressBookTable]

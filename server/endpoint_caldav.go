@@ -49,7 +49,10 @@ func InitializeCaldavResources(
 					(&caldav.Handler{Backend: backend, Prefix: "/caldav"}).ServeHTTP(c.Writer, modifiedRequest)
 				}
 			} else {
-				(&carddav.Handler{Backend: resource.NewCardDAVBackend(cruds, sessionUser, modifiedRequest.Header), Prefix: "/carddav"}).ServeHTTP(c.Writer, modifiedRequest)
+				backend := resource.NewCardDAVBackend(cruds, sessionUser, modifiedRequest.Header)
+				if !backend.ServeAddressBookBatch(c.Writer, modifiedRequest) {
+					(&carddav.Handler{Backend: backend, Prefix: "/carddav"}).ServeHTTP(c.Writer, modifiedRequest)
+				}
 			}
 		}
 	}
@@ -63,6 +66,14 @@ func InitializeCaldavResources(
 	defaultRouter.Handle("ACL", "/caldav/*path", davHandler("caldav"))
 	defaultRouter.Handle("ACL", "/carddav/*path", davHandler("carddav"))
 	defaultRouter.POST("/caldav/*path", davHandler("caldav"))
+	cardDAV := davHandler("carddav")
+	defaultRouter.POST("/carddav/*path", func(c *gin.Context) {
+		if c.Query("action") != "contact-batch" {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		cardDAV(c)
+	})
 
 	// Well-known URIs for service discovery (RFC 6764)
 	// Allows clients to auto-discover CalDAV/CardDAV endpoints
