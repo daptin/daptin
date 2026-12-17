@@ -1150,25 +1150,32 @@ func (b *DaptinDAVBackend) ListAddressBooks(context.Context) ([]carddav.AddressB
 	return result, tx.Commit()
 }
 
-func (b *DaptinDAVBackend) GetAddressBook(_ context.Context, requestPath string) (*carddav.AddressBook, error) {
+func (b *DaptinDAVBackend) GetAddressBook(ctx context.Context, requestPath string) (*carddav.AddressBook, error) {
+	book, _, err := b.getAddressBook(ctx, requestPath)
+	return book, err
+}
+
+func (b *DaptinDAVBackend) getAddressBook(ctx context.Context, requestPath string) (*carddav.AddressBook, string, error) {
 	if _, _, err := b.addressBookPath(requestPath, false); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	tx, err := b.cruds[addressBookTable].Connection().Beginx()
+	tx, err := b.cruds[addressBookTable].BeginTransaction(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer tx.Rollback()
 	row, err := b.addressBookWithTransaction(requestPath, false, tx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	book := b.addressBookInfo(row, requestPath, tx)
-	err = tx.Commit()
-	if err != nil {
-		return nil, err
+	if err := tx.Commit(); err != nil {
+		return nil, "", err
 	}
-	return &book, nil
+	if book.Read {
+		return &book, addressBookETag(row), nil
+	}
+	return &book, "", nil
 }
 
 func (b *DaptinDAVBackend) addressBookInfo(row map[string]interface{}, requestPath string, tx *sqlx.Tx) carddav.AddressBook {

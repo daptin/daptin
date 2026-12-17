@@ -6,7 +6,6 @@ import (
 	"github.com/daptin/daptin/server/auth"
 	"github.com/daptin/daptin/server/resource"
 	"github.com/daptin/go-webdav/caldav"
-	"github.com/daptin/go-webdav/carddav"
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
 )
@@ -54,7 +53,7 @@ func InitializeCaldavResources(
 					if modifiedRequest.Method == http.MethodPut {
 						resource.NormalizeCardDAVPut(modifiedRequest)
 					}
-					(&carddav.Handler{Backend: backend, Prefix: "/carddav"}).ServeHTTP(c.Writer, modifiedRequest)
+					backend.ServeCardDAV(c.Writer, modifiedRequest)
 				}
 			}
 		}

@@ -347,7 +347,12 @@ curl -X PROPPATCH "$CALENDAR_HOME/personal/" \
 CardDAV `PROPPATCH` likewise updates `DAV:displayname` and
 `CARDDAV:addressbook-description` through `address_book`. Its display name is
 separate from the URL name, and removal restores the URL name as the display
-fallback. The JSON:API route remains available for both resources. After obtaining a
+fallback. A `Depth: 0` PROPFIND on the address book returns its metadata
+revision in `DAV:getetag` and the HTTP `ETag` header. Send that value as
+`If-Match` on PROPPATCH to reject stale edits with `412 Precondition Failed`. A
+metadata edit through JSON:API also advances the revision.
+
+The JSON:API route remains available for both resources. After obtaining a
 calendar's public `reference_id` from `/api/collection`:
 
 ```bash
