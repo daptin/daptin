@@ -161,40 +161,7 @@ func (d *acmeTlsCertificateGenerateActionPerformer) DoAction(request actionrespo
 
 	log.Printf("User loaded: %v ", myUser.Email)
 
-	config := lego.NewConfig(&myUser)
-
-	// This CA URL is configured for a local dev instance of Boulder running in Docker in a VM.
-	//config.CADirURL = "https://localhost:14000/dir"
-	config.CADirURL = lego.LEDirectoryProduction
-	config.Certificate.KeyType = certcrypto.RSA2048
-	config.HTTPClient = &http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   30 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			TLSHandshakeTimeout:   15 * time.Second,
-			ResponseHeaderTimeout: 15 * time.Second,
-			ExpectContinueTimeout: 1 * time.Second,
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: true,
-			},
-		},
-	}
-
-	// A client facilitates communication with the CA server.
-	client, err := lego.NewClient(config)
-	if err != nil {
-		log.Printf("Failed to create client: %v", err)
-	}
-
-	// We specify an http port of 5002 and an tls port of 5001 on all interfaces
-	// because we aren't running as root and can't bind a listener to port 80 and 443
-	// (used later when we attempt to pass challenges). Keep in mind that you still
-	// need to proxy challenge traffic to port 5002 and 5001.
-	err = client.Challenge.SetHTTP01Provider(d)
-
+	client, err := d.newACMEClient(newACMEConfig(&myUser))
 	if err != nil {
 		log.Printf("Failed to create client: %v", err)
 		return nil, []actionresponse.ActionResponse{}, []error{err}
@@ -272,6 +239,39 @@ func (d *acmeTlsCertificateGenerateActionPerformer) DoAction(request actionrespo
 	}
 
 	return nil, []actionresponse.ActionResponse{}, nil
+}
+
+func newACMEConfig(user *acmeUser) *lego.Config {
+	config := lego.NewConfig(user)
+	config.CADirURL = lego.LEDirectoryProduction
+	config.Certificate.KeyType = certcrypto.RSA2048
+	config.HTTPClient = &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   30 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+			TLSClientConfig: &tls.Config{
+				MinVersion: tls.VersionTLS12,
+			},
+		},
+	}
+	return config
+}
+
+func (d *acmeTlsCertificateGenerateActionPerformer) newACMEClient(config *lego.Config) (*lego.Client, error) {
+	client, err := lego.NewClient(config)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.Challenge.SetHTTP01Provider(d); err != nil {
+		return nil, err
+	}
+	return client, nil
 }
 
 func ParseRsaPrivateKeyFromPemStr(privPEM string) (*rsa.PrivateKey, error) {

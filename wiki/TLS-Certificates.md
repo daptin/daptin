@@ -301,6 +301,7 @@ Before generating ACME certificates:
 3. **Port 80 Access**: Let's Encrypt requires port 80 accessible from internet for HTTP-01 challenge
 4. **Valid Email**: User email must exist in `user_account` table (used for Let's Encrypt notifications)
 5. **HTTPS Hostname**: Set `backend.hostname` to the certificate hostname or configure an enabled site for it; enable HTTPS and restart after issuance
+6. **Outbound TLS** — Daptin requires TLS 1.2 or later and uses the system CA trust store to verify the ACME server's certificate chain and hostname. Keep the trust store current on the host or in the container running Daptin.
 
 ### Complete Workflow
 
