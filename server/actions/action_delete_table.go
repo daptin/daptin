@@ -3,6 +3,8 @@ package actions
 import (
 	"context"
 	"fmt"
+	"net/http"
+
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/actionresponse"
 	daptinid "github.com/daptin/daptin/server/id"
@@ -13,7 +15,6 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
-	"net/http"
 )
 
 type deleteWorldPerformer struct {
@@ -58,60 +59,65 @@ func (d *deleteWorldPerformer) DoAction(request actionresponse.Outcome, inFields
 		return nil, nil, []error{errors.New("failed to find the table")}
 	}
 
-	schemaJson := tableData.GetAttributes()["world_schema_json"]
+	attributes := tableData.GetAttributes()
+	tableName := resource.StringOrEmpty(attributes["table_name"])
+	if !schemaActionIdentifier.MatchString(tableName) {
+		return nil, nil, []error{api2go.NewHTTPError(nil, "invalid table identifier", http.StatusBadRequest)}
+	}
 
 	var tableSchema table_info.TableInfo
-	err = json.Unmarshal([]byte(schemaJson.(string)), &tableSchema)
-	if err != nil {
-		return nil, nil, []error{err}
+	if err := json.Unmarshal([]byte(resource.StringOrEmpty(attributes["world_schema_json"])), &tableSchema); err != nil {
+		return nil, nil, []error{api2go.NewHTTPError(nil, "invalid table schema", http.StatusBadRequest)}
 	}
-	relations := tableSchema.Relations
+	if tableSchema.TableName != tableName {
+		return nil, nil, []error{api2go.NewHTTPError(nil, "table schema does not match world table name", http.StatusBadRequest)}
+	}
+
+	// Validate all DDL identifiers before applying any changes.
+	for _, relation := range tableSchema.Relations {
+		switch relation.Relation {
+		case "belongs_to", "has_one":
+			if relation.Subject != tableName && (!schemaActionIdentifier.MatchString(relation.Subject) || !schemaActionIdentifier.MatchString(relation.ObjectName)) {
+				return nil, nil, []error{api2go.NewHTTPError(nil, "invalid relation table or column identifier", http.StatusBadRequest)}
+			}
+		case "has_many":
+			if !schemaActionIdentifier.MatchString(relation.GetJoinTableName()) {
+				return nil, nil, []error{api2go.NewHTTPError(nil, "invalid join table identifier", http.StatusBadRequest)}
+			}
+		}
+	}
 
 	var tablesToRemove []daptinid.DaptinReferenceId
 
-	for _, relation := range relations {
+	for _, relation := range tableSchema.Relations {
 		switch relation.Relation {
-
-		case "belongs_to":
-			if relation.Subject == tableSchema.TableName {
-				// nothing to do
-			} else {
-				// we can delete just the index or the index and the referencing column as well
-				_, err = transaction.ExecContext(sourceRequest.Context(), "alter table "+relation.Subject+" drop column "+relation.ObjectName)
-				if err != nil {
-					return nil, nil, []error{err}
-				}
-			}
-		case "has_one":
-			if relation.Subject == tableSchema.TableName {
-				// nothing to do
-			} else {
-				// we can delete just the index or the index and the referencing column as well
+		case "belongs_to", "has_one":
+			if relation.Subject != tableName {
 				_, err = transaction.ExecContext(sourceRequest.Context(), "alter table "+relation.Subject+" drop column "+relation.ObjectName)
 				if err != nil {
 					return nil, nil, []error{err}
 				}
 			}
 
-		case "has_many_and_belongs_to_many":
 		case "has_many":
-			_, err = transaction.ExecContext(sourceRequest.Context(), "drop table "+relation.GetJoinTableName())
+			joinTableName := relation.GetJoinTableName()
+			_, err = transaction.ExecContext(sourceRequest.Context(), "drop table "+joinTableName)
 			if err != nil {
 				return nil, nil, []error{err}
 			}
-			refId, err := resource.GetReferenceIdByWhereClauseWithTransaction("world", transaction, goqu.Ex{"table_name": relation.GetJoinTableName()})
+			refId, err := resource.GetReferenceIdByWhereClauseWithTransaction("world", transaction, goqu.Ex{"table_name": joinTableName})
 			if err != nil {
 				return nil, nil, []error{err}
 			}
 			if len(refId) < 1 {
-				return nil, nil, []error{fmt.Errorf("failed to find reference id of the join table '%s' when deleting table '%s'", relation.GetJoinTableName(), tableSchema.TableName)}
+				return nil, nil, []error{fmt.Errorf("failed to find reference id of the join table '%s' when deleting table '%s'", joinTableName, tableName)}
 			}
 			tablesToRemove = append(tablesToRemove, refId[0])
 
 		}
 
 		otherTable := relation.Subject
-		if relation.Subject == tableSchema.TableName {
+		if relation.Subject == tableName {
 			otherTable = relation.Object
 		}
 
@@ -156,7 +162,7 @@ func (d *deleteWorldPerformer) DoAction(request actionresponse.Outcome, inFields
 	uuidVal := uuid.MustParse(tableData.GetID())
 	tablesToRemove = append(tablesToRemove, daptinid.DaptinReferenceId(uuidVal))
 
-	_, err = transaction.ExecContext(sourceRequest.Context(), "drop table "+tableData.GetAttributes()["table_name"].(string))
+	_, err = transaction.ExecContext(sourceRequest.Context(), "drop table "+tableName)
 	if err != nil {
 		return nil, nil, []error{err}
 	}
