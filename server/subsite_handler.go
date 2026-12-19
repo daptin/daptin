@@ -152,6 +152,12 @@ func serveIndexWithMemoryCache(c *gin.Context, host, filePath string, assetCache
 		return
 	}
 
+	if len(content) == 0 || int64(len(content)) != fileInfo.Size() {
+		c.Header("Cache-Control", "no-store")
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+
 	// Create cache entry
 	etag := generateETagFromStat(fileInfo)
 	cacheEntry := &IndexCacheEntry{

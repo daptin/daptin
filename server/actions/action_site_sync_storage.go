@@ -2,6 +2,7 @@ package actions
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"github.com/artpar/api2go/v2"
@@ -80,20 +81,22 @@ func (d *syncSiteStorageActionPerformer) DoAction(request actionresponse.Outcome
 			return nil
 		}
 
-		ctx := context.Background()
+		ctx, syncConfig := fs.AddConfig(context.Background())
 		if fsrc == nil || fdst == nil {
 			log.Errorf("Source[%s] or destination[%s] is null", storagePath, tempDirectoryPath)
 			return nil
 		}
 		log.Infof("[97] Starting to copy drive for site base from [%v] to [%v]", fsrc.String(), fdst.String())
 
-		defaultConfig := fs.GetConfig(ctx)
-		defaultConfig.LogLevel = fs.LogLevelDebug
-		//defaultConfig.DeleteMode = fs.DeleteModeAfter
-		defaultConfig.AutoConfirm = true
-		defaultConfig.NoUpdateModTime = true
-		defaultConfig.Inplace = true
+		syncConfig.LogLevel = fs.LogLevelDebug
+		syncConfig.AutoConfirm = true
+		syncConfig.NoUpdateModTime = true
+		// Requests read the same directory. Publish each transfer by rename and
+		// give overlapping syncs distinct temporary files.
+		syncConfig.Inplace = false
+		syncConfig.PartialSuffix = rand.Text()[:8] + ".partial"
 
+		var err error
 		if srcFileName == "" {
 			err = sync.Sync(ctx, fdst, fsrc, true)
 		} else {

@@ -330,6 +330,11 @@ changes invalidate the cached representation. These internal sidecars are cache
 artifacts and are not written back to the configured cloud store. Cached index
 HTML keeps its compressed representation in memory.
 
+Site storage sync publishes each downloaded file to the local cache once its
+transfer completes. An empty `index.html` returns `503 Service Unavailable`
+with `Cache-Control: no-store`. Requests can serve the completed file as soon
+as it is available.
+
 Already-compressed or binary formats with these extensions are not compressed:
 `.pdf`, `.mp4`, `.jpg`, `.png`, `.wav`, `.gif`, and `.mp3`. Requests containing a
 `Range` header are also served without compression so that `206 Partial Content`

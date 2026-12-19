@@ -71,6 +71,43 @@ func TestSubsiteStatisticsRequireAdministratorWithoutRestrictingPages(t *testing
 	}
 }
 
+func TestSubsiteEngineDoesNotCacheEmptyIndex(t *testing.T) {
+	const host = "empty-index.example.test"
+	t.Cleanup(func() {
+		indexCache.Delete(host)
+		negativeCache.Delete(host + ":/client-route")
+	})
+	root := t.TempDir()
+	indexPath := filepath.Join(root, "index.html")
+	if err := os.WriteFile(indexPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	engine := CreateSubsiteEngine(subsite.SubSite{}, &assetcachepojo.AssetFolderCache{
+		CloudStore: rootpojo.CloudStore{RootPath: root, StoreType: "local"},
+	}, nil)
+	request := func(path string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+path, nil))
+		return response
+	}
+	for _, path := range []string{"/", "/index.html", "/client-route"} {
+		response := request(path)
+		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("ETag") != "" {
+			t.Errorf("empty index for %s returned status %d with headers %v", path, response.Code, response.Header())
+		}
+	}
+	const page = "<html>Site ready</html>"
+	if err := os.WriteFile(indexPath, []byte(page), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/", "/index.html", "/client-route"} {
+		response := request(path)
+		if response.Code != http.StatusOK || response.Body.String() != page || response.Header().Get("Cache-Control") != "public, max-age=300" {
+			t.Errorf("completed index for %s returned status %d, headers %v, body %q", path, response.Code, response.Header(), response.Body.String())
+		}
+	}
+}
+
 func TestSubsiteEngineGzipEnabledByConfiguration(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
