@@ -104,6 +104,30 @@ func TestDocumentActionsQualificationRealE2E(t *testing.T) {
 	for _, target := range []string{"sf", "docx", "pptx", "pdf"} {
 		sources[target] = convert(t, "txt", target, text, target == "pptx")
 	}
+	t.Run("docx_utf8_bom", func(t *testing.T) {
+		control := call(t, "extract", input("docx", sources["docx"]), http.StatusOK)["text"].(string)
+		controlText := convert(t, "docx", "txt", sources["docx"], false)
+		if !strings.Contains(control, "Hello world, κόσμος, Привет.") || !bytes.Contains(controlText, []byte("Hello world, κόσμος, Привет.")) {
+			t.Fatalf("control DOCX text missing from extraction %q or conversion %q", control, controlText)
+		}
+		for _, part := range []string{"[Content_Types].xml", "_rels/.rels", "word/document.xml"} {
+			t.Run(part, func(t *testing.T) {
+				raw := documentQualificationPrefixZIPPart(t, sources["docx"], part, "\uFEFF")
+				result := call(t, "extract", input("docx", raw), http.StatusOK)
+				if result["text"] != control {
+					t.Fatalf("extracted text differs from control: %q", result["text"])
+				}
+				if converted := convert(t, "docx", "txt", raw, false); !bytes.Equal(converted, controlText) {
+					t.Fatalf("converted text differs from control: %q", converted)
+				}
+			})
+		}
+		raw := documentQualificationPrefixZIPPart(t, sources["docx"], "[Content_Types].xml", "stray text")
+		fields := input("docx", raw)
+		call(t, "extract", fields, http.StatusBadRequest)
+		fields["target_format"] = "txt"
+		call(t, "convert", fields, http.StatusBadRequest)
+	})
 	t.Run("anonymous_denial", func(t *testing.T) {
 		for _, operation := range []string{"extract", "convert"} {
 			fields := input("txt", text)
@@ -587,6 +611,32 @@ func documentQualificationParts(t *testing.T, raw []byte) map[string][]byte {
 		parts[part.Name] = content
 	}
 	return parts
+}
+
+func documentQualificationPrefixZIPPart(t *testing.T, raw []byte, name, prefix string) []byte {
+	t.Helper()
+	parts := documentQualificationParts(t, raw)
+	content, ok := parts[name]
+	if !ok {
+		t.Fatalf("missing ZIP part %q", name)
+	}
+	parts[name] = append([]byte(prefix), content...)
+
+	var buffer bytes.Buffer
+	archive := zip.NewWriter(&buffer)
+	for name, content := range parts {
+		writer, err := archive.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
 }
 
 func documentQualificationZip(t *testing.T, count, expanded int) []byte {

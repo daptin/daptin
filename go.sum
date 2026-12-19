@@ -343,6 +343,8 @@ github.com/artpar/manifold v0.1.0 h1:b88Nl3OutTD3WJUvumWsuMT3eHW3rWw9dFG62dpsCno
 github.com/artpar/manifold v0.1.0/go.mod h1:w8exPZxhc4RFUIz/Derq+NRDPGPhFTHsxRdyTSvs0Ls=
 github.com/artpar/manifold v0.4.1 h1:oIleF99QU0Z74YpaU9j+Tp0bCM2fXBqdQozIbC9az1M=
 github.com/artpar/manifold v0.4.1/go.mod h1:qgVQFFxQFzWC1QNNdKFhUHP9CHtFSx9RVaNwhDQ/wR8=
+github.com/artpar/manifold v0.4.2 h1:DNq2CuD4mE6FwGPgvnPqL0l3BLm6H3FsGCZL9bolhqo=
+github.com/artpar/manifold v0.4.2/go.mod h1:qgVQFFxQFzWC1QNNdKFhUHP9CHtFSx9RVaNwhDQ/wR8=
 github.com/artpar/parsemail v0.0.0-20190115161936-abc648830b9a h1:W3JRCnyixXReLtgazoi45+mXLosITx/juCTy9IPs5kE=
 github.com/artpar/parsemail v0.0.0-20190115161936-abc648830b9a/go.mod h1:P/AQ+7EvskopP7BmztqwWtb8WLxGXlJnFpQWlru1cKg=
 github.com/artpar/parsemail v0.0.0-20260922110859-a096334436b5 h1:FiECA3DXiC6odW6JuqW1ok6boK4yyCtUAirMRKxX5wg=
