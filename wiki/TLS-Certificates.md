@@ -101,8 +101,8 @@ certificate record for another hostname exists.
 
 ### Verification gotchas
 
-- HTTPS starts only after `enable_https=true` and a restart. Issuing or
-  renewing a certificate also requires a restart before HTTPS serves it.
+- HTTPS starts only after `enable_https=true` and a restart. An existing HTTPS
+  listener picks up renewals for its configured names automatically.
 - SNI is selected before HTTP routing. Changing only the HTTP `Host` header
   cannot make a failed TLS handshake succeed. Use `curl --resolve` or
   `openssl s_client -servername` to test the intended hostname.
@@ -450,20 +450,17 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 ### Server Configuration
 
-The primary hostname's certificate and enabled sites' certificates are loaded
-from the database at server startup. To use a newly issued or renewed
-certificate for one of these hostnames, restart Daptin:
+At startup, HTTPS loads certificates for the primary hostname and enabled
+sites. Each running HTTPS node checks the shared database for certificate
+updates every 15 to 20 seconds. New handshakes use the replacement once that
+node has loaded it. Established HTTPS connections continue using their
+negotiated TLS session. A database read failure or an invalid replacement
+leaves the node's loaded certificate in place while it retries. Deleting a
+certificate record removes it from the running HTTPS selector on refresh.
 
-**Restart Daptin through your process supervisor**
-```bash
-docker restart daptin
-```
-
-**Option 2: Manual Restart**
-```bash
-./scripts/testing/test-runner.sh stop
-./scripts/testing/test-runner.sh start
-```
+Verify the renewal with a fresh TLS connection to each node if you need to
+confirm that every node has picked up the new certificate. This refresh
+applies to Daptin's HTTPS listener.
 
 ### HTTPS Configuration
 

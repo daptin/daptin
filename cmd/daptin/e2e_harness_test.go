@@ -94,6 +94,7 @@ type transportE2EDaptinOptions struct {
 
 type transportE2EDaptinProcess struct {
 	processGroupID int
+	httpsURL       string
 	stop           func(syscall.Signal) error
 	stopOnce       sync.Once
 	stopErr        error
@@ -202,7 +203,7 @@ func startTransportE2EDaptin(t testing.TB, port int, httpsPort int, baseURL stri
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode < 500 {
-				process := &transportE2EDaptinProcess{processGroupID: cmd.Process.Pid, logs: logs, stop: func(signal syscall.Signal) error {
+				process := &transportE2EDaptinProcess{processGroupID: cmd.Process.Pid, httpsURL: fmt.Sprintf("https://127.0.0.1:%d", httpsPort), logs: logs, stop: func(signal syscall.Signal) error {
 					defer cancel()
 					_ = syscall.Kill(-cmd.Process.Pid, signal)
 					select {

@@ -286,16 +286,11 @@ func (cm *CertificateManager) GetTLSConfig(hostname string, createIfNotFound boo
 		publicPEM := StringOrEmpty(certMap["public_key_pem"])
 		rootCert := StringOrEmpty(certMap["root_certificate"])
 
-		privatePEMDecrypted, err := Decrypt([]byte(cm.encryptionSecret), privatePEM)
-		publicPEMDecrypted := publicPEM
-
+		cert, privatePEMDecrypted, err := cm.loadTLSKeyPair(certPEM, privatePEM, rootCert)
 		if err != nil {
-			log.Printf("Failed to load cert: %v", err)
 			return nil, err
 		}
 
-		certChainPEM := certificateChainPEM([]byte(certPEM), []byte(rootCert))
-		cert, err := tls.X509KeyPair(certChainPEM, []byte(privatePEMDecrypted))
 		rootCaCert := x509.NewCertPool()
 		rootCaCert.AppendCertsFromPEM([]byte(rootCert))
 
@@ -309,14 +304,24 @@ func (cm *CertificateManager) GetTLSConfig(hostname string, createIfNotFound boo
 		tlsCertificate := &TLSCertificate{
 			TLSConfig:           tlsConfig,
 			CertPEM:             []byte(certPEM),
-			PrivatePEMDecrypted: []byte(privatePEMDecrypted),
-			PublicPEMDecrypted:  []byte(publicPEMDecrypted),
+			PrivatePEMDecrypted: privatePEMDecrypted,
+			PublicPEMDecrypted:  []byte(publicPEM),
 			RootCert:            []byte(rootCert),
 		}
 
 		return tlsCertificate, nil
 	}
 	return nil, errors.New("certificate not found [" + hostname + "]")
+}
+
+func (cm *CertificateManager) loadTLSKeyPair(certificate, privateKey, issuer string) (tls.Certificate, []byte, error) {
+	decrypted, err := Decrypt([]byte(cm.encryptionSecret), privateKey)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	keyPEM := []byte(decrypted)
+	pair, err := tls.X509KeyPair(certificateChainPEM([]byte(certificate), []byte(issuer)), keyPEM)
+	return pair, keyPEM, err
 }
 
 func certificateChainPEM(certPEM, rootCertPEM []byte) []byte {

@@ -643,33 +643,27 @@ func main() {
 		}
 	}()
 
+	var stopCertificateRefresh context.CancelFunc
+	var certificateRefreshDone chan struct{}
 	if enableHttps == "true" {
-		keyPairMap := make(map[string]tls.Certificate)
-		backendCertKeyPair, pairErr := CreateKeyPairFromTLSCertificate(backendHostnameCertificate)
-		if pairErr != nil {
-			log.Fatalf("failed to create backend TLS key pair: %v", pairErr)
+		if _, exists := subsitesCertificateMap[hostname]; !exists {
+			subsitesCertificateMap[hostname] = backendHostnameCertificate
 		}
-		keyPairMap[hostname] = backendCertKeyPair
-		for subsiteHostname, subsiteCertificate := range subsitesCertificateMap {
-			certKeyPair, pairErr := CreateKeyPairFromTLSCertificate(subsiteCertificate)
-			if pairErr != nil {
-				log.Fatalf("failed to create TLS key pair for subsite %s: %v", subsiteHostname, pairErr)
-			}
-			keyPairMap[subsiteHostname] = certKeyPair
-		}
-		tlsConfig := &tls.Config{GetCertificate: func(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			cert, ok := keyPairMap[info.ServerName]
-			if !ok {
-				return nil, fmt.Errorf("certificate not found for hostname [%v]", info.ServerName)
-			}
-			return &cert, nil
-		}}
+		certificates := certManager.NewHTTPSCertificates(subsitesCertificateMap)
+		tlsConfig := &tls.Config{GetCertificate: certificates.GetCertificate}
 		httpsListener, listenErr := net.Listen("tcp", *httpsPort)
 		if listenErr != nil {
 			log.Fatalf("failed to listen on HTTPS address %s: %v", *httpsPort, listenErr)
 		}
 		tlsServer := newHTTPServer(*httpsPort, gate, tlsConfig, readHeaderTimeout, idleTimeout)
 		httpServers = append(httpServers, tlsServer)
+		var refreshCtx context.Context
+		refreshCtx, stopCertificateRefresh = context.WithCancel(processCtx)
+		certificateRefreshDone = make(chan struct{})
+		go func() {
+			defer close(certificateRefreshDone)
+			certificates.Run(refreshCtx)
+		}()
 		go func() {
 			listener := tls.NewListener(tracker.Wrap(httpsListener), tlsConfig)
 			if serveErr := tlsServer.Serve(listener); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
@@ -697,6 +691,9 @@ func main() {
 		log.Errorf("Runtime service stopped unexpectedly: %v", lifecycleErr)
 	}
 	gate.SetReady(false)
+	if stopCertificateRefresh != nil {
+		stopCertificateRefresh()
+	}
 	if !restarting {
 		stopSignals()
 	}
@@ -725,6 +722,13 @@ func main() {
 	for range httpServers {
 		if shutdownErr := <-serverShutdownErrors; shutdownErr != nil {
 			lifecycleErr = errors.Join(lifecycleErr, shutdownErr)
+		}
+	}
+	if certificateRefreshDone != nil {
+		select {
+		case <-certificateRefreshDone:
+		case <-shutdownCtx.Done():
+			lifecycleErr = errors.Join(lifecycleErr, shutdownCtx.Err())
 		}
 	}
 	if runtimeErr := runtimeInstance.Drain(shutdownCtx); runtimeErr != nil {
@@ -816,16 +820,4 @@ func validateSchemaCLI(paths []string) error {
 		return server.ValidateSchemaFolder(schemaFolder)
 	}
 	return server.ValidateSchemaFolder(".")
-}
-
-func CreateKeyPairFromTLSCertificate(backendHostnameCertificate *resource.TLSCertificate) (tls.Certificate, error) {
-	certPem := append(backendHostnameCertificate.CertPEM, '\n')
-	certPem = append(certPem, backendHostnameCertificate.RootCert...)
-	keyPem := backendHostnameCertificate.PrivatePEMDecrypted
-
-	backendCertKeyPair, err := tls.X509KeyPair(certPem, keyPem)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	return backendCertKeyPair, nil
 }

@@ -178,7 +178,8 @@ curl http://localhost:6336/api/certificate/CERTIFICATE_REFERENCE_ID \
 
 ### HTTPS Configuration
 
-Once generated, certificates are automatically used for HTTPS:
+Renewals for configured HTTPS names take effect on running listeners. See
+[[TLS-Certificates#server-configuration]] for refresh behavior and verification.
 
 ```bash
 # Set hostname for HTTPS
@@ -264,7 +265,7 @@ Tasks:
 
 1. Verify certificate exists in database
 2. Check hostname matches request
-3. Restart Daptin after generating certificate
+3. Check the certificate on a fresh connection after the HTTPS refresh interval
 4. Verify certificate not expired
 
 ### Self-Signed Certificate Warnings
