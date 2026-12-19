@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -286,8 +287,49 @@ func TestMailOutgoingSavedDraftPreservesMIME(t *testing.T) {
 	}
 }
 
+func TestMailOutgoingQuotedDraftRecipients(t *testing.T) {
+	const quoted = `"last, first"@example.test`
+	const escaped = `"quote\"and\\slash@local"@example.test`
+	value := MailComposition{
+		To:   []MailRecipient{{Address: quoted}, {Address: "plain@example.test"}},
+		Cc:   []MailRecipient{{Address: `"last, first"@EXAMPLE.test`}, {Address: `"plain"@example.test`}},
+		Bcc:  []MailRecipient{{Address: escaped}},
+		Text: "Body",
+	}
+	now := time.Now()
+	raw, err := ComposeDraftMail("owner@example.test", "draft@example.test", now, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte("To: <"+quoted+">, <plain@example.test>\r\n")) {
+		t.Fatalf("draft lost the original mailboxes: %s", raw)
+	}
+	want := []string{quoted, "plain@example.test", escaped}
+	for name, compose := range map[string]func() ([]byte, []string, error){
+		"saved draft": func() ([]byte, []string, error) {
+			return outgoingDraft("owner@example.test", raw, now)
+		},
+		"structured composition": func() ([]byte, []string, error) {
+			return ComposeOutgoingMail("owner@example.test", "draft@example.test", now, value)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outgoing, envelope, err := compose()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(envelope, want) || bytes.Contains(outgoing, []byte("\r\nBcc:")) {
+				t.Fatalf("envelope = %#v, want %#v, without a Bcc header", envelope, want)
+			}
+		})
+	}
+}
+
 func TestMailOutgoingDraftRejectsMissingAndDuplicateRecipients(t *testing.T) {
-	for _, header := range []string{"", "To: first@example.test\r\nTo: second@example.test\r\n", "To: user@\r\n", "To: नमस्ते@example.test\r\n"} {
+	for _, header := range []string{
+		"", "To: first@example.test\r\nTo: second@example.test\r\n", "To: user@\r\n", "To: नमस्ते@example.test\r\n",
+		"To: \"unclosed@example.test\r\n", "To: \"local\tpart\"@example.test\r\n",
+	} {
 		if _, _, err := outgoingDraft("owner@example.test", []byte("From: spoof@example.test\r\n"+header+"\r\nbody"), time.Now()); err == nil {
 			t.Fatalf("accepted recipients %q", header)
 		}

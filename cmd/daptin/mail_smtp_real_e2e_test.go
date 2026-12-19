@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,8 +23,8 @@ import (
 )
 
 type loopbackSMTPReceipt struct {
-	from, to string
-	data     []byte
+	from, to, toPath string
+	data             []byte
 }
 
 // Exercise the production sender against an ephemeral loopback SMTP sink.
@@ -88,7 +89,8 @@ func TestMailLoopbackSMTPAndCrashRealE2E(t *testing.T) {
 							return
 						}
 					case strings.HasPrefix(upper, "RCPT TO:"):
-						receipt.to = strings.Trim(command[len("RCPT TO:"):], "<>")
+						receipt.toPath = command[len("RCPT TO:"):]
+						receipt.to = strings.Trim(receipt.toPath, "<>")
 						if !reply("250 recipient accepted") {
 							return
 						}
@@ -146,7 +148,7 @@ func TestMailLoopbackSMTPAndCrashRealE2E(t *testing.T) {
 	options := mailProtocolDatabase(t)
 	fixture := startDaptinE2E(t, options)
 	admin := fixture.SignupAdmin(t)
-	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail", "source")
+	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail", "source", "unpack")
 	accessGroupsE2EGrantActionsExecute(t, fixture.Client, fixture.URL, admin, "mail_account", "draft_save", "submit", "submission_status")
 	configurePort := func(value string) {
 		request, err := http.NewRequest(http.MethodPost, fixture.URL+"/_config/backend/outbox.smtp_port", strings.NewReader(value))
@@ -185,6 +187,18 @@ func TestMailLoopbackSMTPAndCrashRealE2E(t *testing.T) {
 		response := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/mail_account/"+name, alice, map[string]interface{}{"attributes": map[string]interface{}{family: input}}, http.StatusOK)
 		return response.([]interface{})[0].(map[string]interface{})["Attributes"].(map[string]interface{})
 	}
+	messageInput := func(ref string) map[string]interface{} {
+		return map[string]interface{}{"attributes": map[string]interface{}{"message_ref": ref}}
+	}
+	source := func(ref string) []byte {
+		response := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/mail/source", alice, messageInput(ref), http.StatusOK)
+		encoded, _ := accessGroupsE2EFindString(response, "raw_base64")
+		raw, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
 	const attachedWire = "Subject: Attached original\r\nFrom: original@example.test\r\n\r\n.Dot-start line\r\nExact attached bytes.\r\n"
 	prepare := func(subject string, includeBCC bool, extraParts ...map[string]interface{}) (map[string]interface{}, string, []byte) {
 		key := uuid.NewString()
@@ -205,13 +219,7 @@ func TestMailLoopbackSMTPAndCrashRealE2E(t *testing.T) {
 		if ref != saved["reference_id"] {
 			t.Fatal("submission did not preserve the canonical draft reference")
 		}
-		source := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/mail/source", alice, map[string]interface{}{"attributes": map[string]interface{}{"message_ref": ref}}, http.StatusOK)
-		encoded, _ := accessGroupsE2EFindString(source, "raw_base64")
-		raw, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return submission, ref, raw
+		return submission, ref, source(ref)
 	}
 	process := func() {
 		// One case deliberately waits for the production 30-second attempt deadline.
@@ -301,6 +309,89 @@ func TestMailLoopbackSMTPAndCrashRealE2E(t *testing.T) {
 			t.Fatalf("accepted SMTP not attributed: %#v", status)
 		}
 	}
+
+	const quotedRecipient = `"last, first@local"@localhost`
+	const plainRecipient = "plain-recipient@localhost"
+	quotedContent := map[string]interface{}{
+		"subject": "Quoted loopback recipient", "text": "Saved draft body",
+		"to": []map[string]interface{}{{"address": quotedRecipient}, {"address": plainRecipient}},
+	}
+	quotedDraft := map[string]interface{}{"account_ref": accountRef, "compose_key": uuid.NewString(), "write_key": uuid.NewString(), "content": quotedContent}
+	saved := action("draft_save", "draft", quotedDraft)
+	quotedRef := saved["reference_id"].(string)
+	quotedRaw := source(quotedRef)
+	wantHeader := "\r\nTo: <" + quotedRecipient + ">, <" + plainRecipient + ">\r\n"
+	if !bytes.Contains(quotedRaw, []byte(wantHeader)) {
+		t.Fatalf("draft source missing quoted To header: %q", quotedRaw)
+	}
+	unpacked := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, fixture.URL+"/action/mail/unpack", alice, messageInput(quotedRef), http.StatusOK)
+	envelope := unpacked.([]interface{})[0].(map[string]interface{})["Attributes"].(map[string]interface{})["envelope"].(map[string]interface{})
+	readTo := envelope["to"].([]interface{})
+	wantRecipients := []string{quotedRecipient, plainRecipient}
+	if len(readTo) != len(wantRecipients) {
+		t.Fatalf("unpacked To = %#v, want two recipients", readTo)
+	}
+	for index, want := range wantRecipients {
+		if readTo[index].(map[string]interface{})["address"] != want {
+			t.Fatalf("unpacked To = %#v, want %#v", readTo, wantRecipients)
+		}
+	}
+
+	quotedDraft["draft_ref"] = quotedRef
+	quotedDraft["write_key"] = uuid.NewString()
+	quotedDraft["expected_revision"] = saved["revision"]
+	quotedContent["to"] = []map[string]interface{}{{"address": "last, first@localhost"}, {"address": plainRecipient}}
+	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPost, fixture.URL+"/action/mail_account/draft_save", alice,
+		map[string]interface{}{"attributes": map[string]interface{}{"draft": quotedDraft}}, http.StatusUnprocessableEntity)
+	quotedSubmission := map[string]interface{}{"account_ref": accountRef, "compose_key": quotedDraft["compose_key"]}
+	if pending := action("submission_status", "submission", quotedSubmission); pending["submitted"] != false || !bytes.Equal(quotedRaw, source(quotedRef)) {
+		t.Fatalf("invalid edit changed the saved draft or submission state: %#v", pending)
+	}
+	outbox := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodGet, fixture.URL+"/api/outbox?page%5Bsize%5D=100", admin, nil, http.StatusOK)
+	for _, value := range accessGroupsE2EDataArray(t, outbox) {
+		attributes := value.(map[string]interface{})["attributes"].(map[string]interface{})
+		if attributes["sent_mail_id"] == quotedRef {
+			t.Fatal("invalid edit created an outbox recipient for the draft")
+		}
+	}
+	quotedDraft["write_key"] = uuid.NewString()
+	quotedContent["to"] = readTo
+	resaved := action("draft_save", "draft", quotedDraft)
+	if resaved["reference_id"] != quotedRef || !bytes.Contains(source(quotedRef), []byte(wantHeader)) {
+		t.Fatal("composer readback changed the draft reference or recipients")
+	}
+	quotedSubmission["submission_key"] = uuid.NewString()
+	quotedSubmission["expected_revision"] = resaved["revision"]
+	queued := action("submit", "submission", quotedSubmission)
+	if pending := queued["recipients"].([]interface{}); len(pending) != 2 {
+		t.Fatalf("quoted draft queued recipients = %#v, want two", pending)
+	}
+	process()
+	paths := map[string]bool{"<" + quotedRecipient + ">": true, "<" + plainRecipient + ">": true}
+	for range wantRecipients {
+		receipt := receive()
+		if !paths[receipt.toPath] {
+			t.Fatalf("unexpected or duplicate SMTP recipient path %q", receipt.toPath)
+		}
+		delete(paths, receipt.toPath)
+	}
+	delivered := action("submission_status", "submission", quotedSubmission)
+	for _, value := range delivered["recipients"].([]interface{}) {
+		if value.(map[string]interface{})["state"] != "smtp_accepted" {
+			t.Fatalf("quoted draft SMTP acceptance not attributed: %#v", delivered)
+		}
+	}
+	if replay := action("submit", "submission", quotedSubmission); !reflect.DeepEqual(delivered, replay) {
+		t.Fatalf("replayed submission changed its outbox rows: %#v", replay)
+	}
+	process()
+	select {
+	case extra := <-receipts:
+		t.Fatalf("unexpected additional SMTP recipient after replay: %q", extra.toPath)
+	default:
+	}
+	t.Log("Loopback SMTP received exactly the two saved draft recipient paths, including the quoted local part")
+
 	// Match the file from the Office browser size-recovery qualification and
 	// verify both the signed wire source and the independently decoded file.
 	const largeFilename = "retained.bin"

@@ -556,11 +556,11 @@ func sendOutboxSMTPData(ctx context.Context, mxHost, ehloHostname, from string, 
 }
 
 func splitOutboxAddress(addr string) (local, domain string, err error) {
-	parts := strings.SplitN(addr, "@", 2)
-	if len(parts) != 2 {
+	at := strings.LastIndexByte(addr, '@')
+	if at < 1 || at == len(addr)-1 {
 		return "", "", fmt.Errorf("mta: invalid mail address")
 	}
-	return parts[0], parts[1], nil
+	return addr[:at], addr[at+1:], nil
 }
 
 func NewOutboxProcessActionPerformer(cruds map[string]*resource.DbResource) (actionresponse.ActionPerformerInterface, error) {

@@ -72,7 +72,7 @@ func outgoingDraft(sender string, raw []byte, at time.Time) ([]byte, []string, e
 			return nil, nil, errors.New("invalid recipient header")
 		}
 		for _, address := range addresses {
-			normalized, err := composeMailbox(MailRecipient{Name: address.Name, Address: address.Address})
+			normalized, err := normalizeMailbox(address)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -82,7 +82,7 @@ func outgoingDraft(sender string, raw []byte, at time.Time) ([]byte, []string, e
 			}
 			if !seen[normalized.Address] {
 				seen[normalized.Address] = true
-				envelope = append(envelope, normalized.Address)
+				envelope = append(envelope, MailAddrSpec(normalized))
 			}
 		}
 	}
@@ -132,7 +132,7 @@ func (dbResource *DbResource) QueueOutgoingMail(account map[string]interface{}, 
 			return nil, err
 		}
 		attrs := map[string]interface{}{
-			"from_address": fromAddress.Address, "to_address": address.Address, "to_host": address.Address[strings.LastIndex(address.Address, "@")+1:],
+			"from_address": MailAddrSpec(fromAddress), "to_address": MailAddrSpec(address), "to_host": address.Address[strings.LastIndex(address.Address, "@")+1:],
 			"mail_server_id": serverRef, "sent_mail_id": sentRef, "mail": dbResource.MailColumnValue("outbox", "mail", raw, "outgoing"),
 			"sent": false, "retry_count": 0, "next_retry_at": time.Now(),
 		}

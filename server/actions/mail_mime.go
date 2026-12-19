@@ -107,7 +107,7 @@ func normalizeMail(messageBytes []byte, limits mailUnpackLimitsConfig) (*normali
 			return result
 		}
 		for _, value := range values {
-			result = append(result, map[string]string{"name": value.Name, "address": value.Address})
+			result = append(result, map[string]string{"name": value.Name, "address": resource.MailAddrSpec(value)})
 		}
 		return result
 	}

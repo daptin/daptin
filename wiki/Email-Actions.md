@@ -98,6 +98,11 @@ MIME `Date` header as a UTC RFC 3339 string. The field is omitted when the heade
 is missing or invalid. Mailbox `internal_date` records when the message entered
 the mailbox.
 
+Envelope address entries have a separate display `name` and `address`. The
+`address` is a bare mailbox (addr-spec), with quotes and escapes where the
+local part requires them. For example, `"last, first"@example.test` can be
+used directly as a draft recipient address.
+
 Each part has `index`, `kind`, `media_type`,
 `filename`, `content_id`, `content_disposition`, `presentation`, `decoded_size`, `sha256`, and
 `content`. `content` is a normal Daptin file value with Base64 `contents`, so a

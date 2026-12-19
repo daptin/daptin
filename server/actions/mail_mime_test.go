@@ -2,9 +2,27 @@ package actions
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestNormalizeMailQuotedLocalParts(t *testing.T) {
+	raw := `To: "Last, First" <"last, first"@example.test>, plain@example.test` + "\r\n" +
+		`Reply-To: <"quote\"and\\slash@local"@example.test>` + "\r\n\r\nMessage body"
+	got, err := normalizeMail([]byte(raw), defaultMailUnpackLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTo := []map[string]string{
+		{"name": "Last, First", "address": `"last, first"@example.test`},
+		{"name": "", "address": "plain@example.test"},
+	}
+	wantReplyTo := []map[string]string{{"name": "", "address": `"quote\"and\\slash@local"@example.test`}}
+	if !reflect.DeepEqual(got.Envelope["to"], wantTo) || !reflect.DeepEqual(got.Envelope["reply_to"], wantReplyTo) {
+		t.Fatalf("To = %#v, Reply-To = %#v", got.Envelope["to"], got.Envelope["reply_to"])
+	}
+}
 
 func TestNormalizeDigestKeepsImplicitMessageAsAttachment(t *testing.T) {
 	const nested = "From: sender@example.test\r\nSubject: Attached message\r\n\r\nInner body.\r\n"

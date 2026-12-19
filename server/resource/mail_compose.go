@@ -48,27 +48,44 @@ type MailComposition struct {
 }
 
 func composeMailbox(value MailRecipient) (*mail.Address, error) {
-	if strings.ContainsAny(value.Name+value.Address, "\r\n\x00") {
+	if strings.ContainsAny(value.Address, "\r\n\x00") {
 		return nil, errors.New("invalid address header")
 	}
 	parsed, err := mail.ParseAddress(strings.TrimSpace(value.Address))
 	if err != nil || parsed.Name != "" {
 		return nil, errors.New("enter one mailbox per recipient")
 	}
-	at := strings.LastIndex(parsed.Address, "@")
+	parsed.Name = value.Name
+	return normalizeMailbox(parsed)
+}
+
+func normalizeMailbox(address *mail.Address) (*mail.Address, error) {
+	if strings.ContainsAny(address.Name+address.Address, "\r\n\x00") {
+		return nil, errors.New("invalid address header")
+	}
+	at := strings.LastIndex(address.Address, "@")
 	if at < 1 {
 		return nil, errors.New("mailbox domain required")
 	}
-	for _, r := range parsed.Address[:at] {
+	for _, r := range address.Address[:at] {
 		if r > 127 {
 			return nil, errors.New("SMTPUTF8 local parts are not supported")
 		}
+		if r < ' ' || r == 127 {
+			return nil, errors.New("invalid mailbox local part")
+		}
 	}
-	domain, err := idna.Lookup.ToASCII(parsed.Address[at+1:])
+	domain, err := idna.Lookup.ToASCII(address.Address[at+1:])
 	if err != nil || domain == "" {
 		return nil, errors.New("invalid mailbox domain")
 	}
-	return &mail.Address{Name: value.Name, Address: parsed.Address[:at] + "@" + strings.ToLower(domain)}, nil
+	return &mail.Address{Name: address.Name, Address: address.Address[:at] + "@" + strings.ToLower(domain)}, nil
+}
+
+// MailAddrSpec restores any quoting required by a parsed mailbox's local part.
+func MailAddrSpec(address *mail.Address) string {
+	formatted := (&mail.Address{Address: address.Address}).String()
+	return formatted[1 : len(formatted)-1]
 }
 
 func composeMessageID(value string) (string, error) {
@@ -146,7 +163,7 @@ func composeMail(sender, messageID string, date time.Time, value MailComposition
 			addresses = append(addresses, address)
 			if !seen[address.Address] {
 				seen[address.Address] = true
-				envelope = append(envelope, address.Address)
+				envelope = append(envelope, MailAddrSpec(address))
 			}
 		}
 		if len(addresses) > 0 && (field.name != "Bcc" || draft) {

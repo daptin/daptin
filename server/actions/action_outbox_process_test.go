@@ -13,15 +13,16 @@ func TestSendOutboxMailWithUsesConfiguredEHLOAndRecipientMX(t *testing.T) {
 	var capturedEHLO string
 	var capturedFrom string
 	var capturedTo []string
+	const recipient = `"sales@local"@example.test`
 
 	err := sendOutboxMailWith(
 		"mail.canaster.in",
 		"login@canaster.in",
-		[]string{"artpar@100x.bot"},
+		[]string{recipient},
 		[]byte("message"),
 		func(domain string) ([]*net.MX, error) {
 			lookupDomain = domain
-			return []*net.MX{{Host: "mx.100x.bot."}}, nil
+			return []*net.MX{{Host: "mx.example.test."}}, nil
 		},
 		func(mxHost, ehloHostname, from string, to []string, message []byte) error {
 			capturedMX = mxHost
@@ -35,11 +36,11 @@ func TestSendOutboxMailWithUsesConfiguredEHLOAndRecipientMX(t *testing.T) {
 		t.Fatalf("sendOutboxMailWith returned error: %v", err)
 	}
 
-	if lookupDomain != "100x.bot" {
-		t.Fatalf("MX lookup domain = %q, want %q", lookupDomain, "100x.bot")
+	if lookupDomain != "example.test" {
+		t.Fatalf("MX lookup domain = %q, want %q", lookupDomain, "example.test")
 	}
-	if capturedMX != "mx.100x.bot." {
-		t.Fatalf("MX host = %q, want %q", capturedMX, "mx.100x.bot.")
+	if capturedMX != "mx.example.test." {
+		t.Fatalf("MX host = %q, want %q", capturedMX, "mx.example.test.")
 	}
 	if capturedEHLO != "mail.canaster.in" {
 		t.Fatalf("EHLO hostname = %q, want %q", capturedEHLO, "mail.canaster.in")
@@ -47,8 +48,8 @@ func TestSendOutboxMailWithUsesConfiguredEHLOAndRecipientMX(t *testing.T) {
 	if capturedFrom != "login@canaster.in" {
 		t.Fatalf("from = %q, want %q", capturedFrom, "login@canaster.in")
 	}
-	if len(capturedTo) != 1 || capturedTo[0] != "artpar@100x.bot" {
-		t.Fatalf("to = %#v, want one recipient artpar@100x.bot", capturedTo)
+	if len(capturedTo) != 1 || capturedTo[0] != recipient {
+		t.Fatalf("to = %#v, want one recipient %q", capturedTo, recipient)
 	}
 }
 
