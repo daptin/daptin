@@ -8,6 +8,69 @@ import (
 	"time"
 )
 
+func TestOlricListenerAddress(t *testing.T) {
+	for _, test := range []struct {
+		name, bind, peers, seed, want string
+	}{
+		{name: "standalone defaults to loopback", want: "127.0.0.1"},
+		{name: "standalone explicit IP", bind: "192.0.2.10", want: "192.0.2.10"},
+		{name: "static peers require a bind", peers: "192.0.2.20:5337"},
+		{name: "DNS seed requires a bind", seed: "daptin-headless"},
+		{name: "static peers with a bind", bind: "192.0.2.10", peers: "192.0.2.20:5337", want: "192.0.2.10"},
+		{name: "DNS seed with a bind", bind: "192.0.2.10", seed: "daptin-headless", want: "192.0.2.10"},
+		{name: "local test cluster", bind: "127.0.0.1", peers: "127.0.0.1:5339", want: "127.0.0.1"},
+		{name: "invalid IP", bind: "localhost"},
+		{name: "unspecified IPv4", bind: "0.0.0.0", peers: "192.0.2.20:5337"},
+		{name: "unspecified IPv6", bind: "::", seed: "daptin-headless"},
+		{name: "explicit IPv6 loopback", bind: "::1", want: "::1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := olricListenerAddress(test.bind, test.peers, test.seed)
+			if got != test.want || (err != nil) != (test.want == "") {
+				t.Fatalf("olricListenerAddress() = %q, %v; want %q", got, err, test.want)
+			}
+		})
+	}
+}
+
+func TestOlricStandaloneLoopbackRealE2E(t *testing.T) {
+	requireRealE2E(t)
+	t.Setenv("DAPTIN_OLRIC_BIND_ADDR", "")
+	t.Setenv("DAPTIN_OLRIC_PEERS", "")
+	t.Setenv("DAPTIN_OLRIC_SEED", "")
+	usedPorts := map[int]bool{}
+	httpPort := freeTransportE2EPort(t, usedPorts)
+	httpsPort := freeTransportE2EPort(t, usedPorts)
+	cachePort := freeTransportE2EPortPair(t, usedPorts)
+	startTransportE2EDaptin(t, httpPort, httpsPort, "http://127.0.0.1:"+strconv.Itoa(httpPort),
+		transportE2EDaptinOptions{olricPort: cachePort})
+
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, port := range []int{cachePort, cachePort + 1} {
+		loopback := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		conn, err := net.DialTimeout("tcp4", loopback, time.Second)
+		if err != nil {
+			t.Fatalf("Olric listener %s unreachable: %v", loopback, err)
+		}
+		conn.Close()
+		for _, address := range addresses {
+			ip, _, err := net.ParseCIDR(address.String())
+			if err != nil || ip.To4() == nil || ip.IsLoopback() {
+				continue
+			}
+			endpoint := net.JoinHostPort(ip.String(), strconv.Itoa(port))
+			conn, err := net.DialTimeout("tcp4", endpoint, time.Second)
+			if err == nil {
+				conn.Close()
+				t.Errorf("Olric listener reachable on non-loopback address %s", endpoint)
+			}
+		}
+	}
+}
+
 func TestWaitForOlricReady_UsesStartedCallback(t *testing.T) {
 	ready := make(chan struct{})
 	startErr := make(chan error)

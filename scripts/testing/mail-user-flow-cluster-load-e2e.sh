@@ -240,6 +240,7 @@ start_node() {
 		-e DAPTIN_MAX_IDLE_CONNECTIONS="$NODE_MAX_IDLE_CONNECTIONS" \
 		-w /work \
 		golang:1.25-bookworm \
+		sh -ec 'export DAPTIN_OLRIC_BIND_ADDR="$(hostname -i)"; exec "$@"' sh \
 		/work/daptin \
 		-port ":6336" \
 		-db_type postgres \

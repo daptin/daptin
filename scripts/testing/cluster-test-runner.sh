@@ -47,9 +47,7 @@ TOKEN_FILE="/tmp/daptin-cluster-token.txt"
 CLUSTER_BIN="/tmp/daptin-cluster-test-bin"
 
 # Peers must use MEMBERSHIP ports (not bind ports) — memberlist.Join() connects to these.
-# Olric's SetupNetworkConfig() resolves BindAddr to the primary interface IP (not 127.0.0.1),
-# so peers must use the same IP that memberlist actually binds to.
-OLRIC_HOST=$(python3 -c "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(('8.8.8.8',80)); print(s.getsockname()[0]); s.close()" 2>/dev/null || echo "127.0.0.1")
+OLRIC_HOST=127.0.0.1
 OLRIC_PEERS="$OLRIC_HOST:$NODE1_MEMBER,$OLRIC_HOST:$NODE2_MEMBER,$OLRIC_HOST:$NODE3_MEMBER"
 TIMEOUT=10
 
@@ -201,16 +199,16 @@ start_node() {
     log "Starting Node $node_num (HTTP=$http_port, Olric=$olric_port, Member=$member_port)..."
 
     local pid
-    pid=$(python3 - "$DAPTIN_DIR" "$CLUSTER_BIN" "$http_port" "$olric_port" "$PG_CONN" "$OLRIC_PEERS" "$logfile" <<'PY'
+    pid=$(python3 - "$DAPTIN_DIR" "$CLUSTER_BIN" "$http_port" "$olric_port" "$PG_CONN" "$OLRIC_HOST" "$OLRIC_PEERS" "$logfile" <<'PY'
 import subprocess
 import sys
 
-root, binary, http_port, olric_port, database, peers, logfile = sys.argv[1:]
+root, binary, http_port, olric_port, database, bind_addr, peers, logfile = sys.argv[1:]
 with open(logfile, "wb") as output:
     process = subprocess.Popen(
         [binary, "-port", ":" + http_port, "-db_type", "postgres",
          "-db_connection_string", database, "-olric_peers", peers,
-         "-olric_port", olric_port, "-olric_env", "local"],
+         "-olric_bind_addr", bind_addr, "-olric_port", olric_port, "-olric_env", "local"],
         cwd=root, stdin=subprocess.DEVNULL, stdout=output,
         stderr=subprocess.STDOUT, start_new_session=True,
     )

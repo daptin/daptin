@@ -233,7 +233,7 @@ func main() {
 	var profileDumpPeriod = flag.Int("profile_dump_period", 5, "time period in minutes for triggering profile dump")
 	var olricPeers = flag.String("olric_peers", "", "list of olric peers, comma separated in ip:membership_port")
 	var olricPort = flag.Int("olric_port", 0, "base port for olric cache (membership = olric_port+1). Default: auto-derived from HTTP port")
-	var olricBindAddr = flag.String("olric_bind_addr", "", "IP address for embedded Olric and membership listeners. Default: auto-detected interface")
+	var olricBindAddr = flag.String("olric_bind_addr", "", "IP address for embedded Olric and membership listeners. Defaults to 127.0.0.1 for a single node and is required with olric_peers or olric_seed")
 	var olricSeed = flag.String("olric_seed", "", "hostname to resolve for cluster peer discovery (e.g., daptin-headless.default.svc.cluster.local)")
 	var olricConfigEnv = flag.String("olric_env", "local", "env value for olric: local/lan/wan, default: lan")
 	var shutdownTimeout = flag.Duration("shutdown_timeout", 30*time.Second, "maximum time allowed for graceful shutdown")
@@ -252,6 +252,10 @@ func main() {
 	}
 	if *shutdownTimeout <= 0 || *shutdownReadinessDelay < 0 {
 		log.Fatal("shutdown_timeout must be positive and shutdown_readiness_delay cannot be negative")
+	}
+	cacheBindAddr, err := olricListenerAddress(*olricBindAddr, *olricPeers, *olricSeed)
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	// Daptin drains its services before exit. Embedded rclone copies must
@@ -405,13 +409,8 @@ func main() {
 	olricConfigEnvValue := *olricConfigEnv
 
 	olricConfig1 := olricConfig.New(olricConfigEnvValue)
-	if *olricBindAddr != "" {
-		if net.ParseIP(*olricBindAddr) == nil {
-			log.Fatalf("olric_bind_addr must be an IP address: %q", *olricBindAddr)
-		}
-		olricConfig1.BindAddr = *olricBindAddr
-		olricConfig1.MemberlistConfig.BindAddr = *olricBindAddr
-	}
+	olricConfig1.BindAddr = cacheBindAddr
+	olricConfig1.MemberlistConfig.BindAddr = cacheBindAddr
 	if err := olricConfig1.SetupNetworkConfig(); err != nil {
 		log.Fatalf("failed to configure Olric network: %v", err)
 	}
@@ -762,6 +761,20 @@ func main() {
 			os.Exit(1)
 		}
 	}
+}
+
+func olricListenerAddress(bindAddr, peers, seed string) (string, error) {
+	if bindAddr == "" {
+		if peers != "" || seed != "" {
+			return "", errors.New("olric_bind_addr (or DAPTIN_OLRIC_BIND_ADDR) is required with olric_peers or olric_seed")
+		}
+		return "127.0.0.1", nil
+	}
+	ip := net.ParseIP(bindAddr)
+	if ip == nil || ip.IsUnspecified() {
+		return "", fmt.Errorf("olric_bind_addr must be a specific IP address: %q", bindAddr)
+	}
+	return ip.String(), nil
 }
 
 // resolveOlricPeers resolves a DNS hostname to olric peer addresses.

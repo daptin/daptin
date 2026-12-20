@@ -72,11 +72,14 @@ kubectl apply -k kubernetes/overlays/ingress
 
 The base deliberately uses one replica and `Recreate`: the default asset store
 is a ReadWriteOnce volume and Daptin initializes database schema at startup.
-The base includes a headless Service and configures `DAPTIN_OLRIC_SEED` for
-Olric peer discovery. Before scaling beyond one replica, configure shared
-cloud/RWX asset storage, validate concurrent schema startup and migrations, and
-change the replica count and rollout strategy in a site-specific overlay. Do
-not add an HPA until that topology has been load- and failure-tested.
+Olric binds to loopback in the base. Before scaling beyond one replica,
+configure shared cloud/RWX asset storage, validate concurrent schema startup
+and migrations, and change the replica count and rollout strategy in a
+site-specific overlay. Use the included headless Service by setting
+`DAPTIN_OLRIC_SEED=daptin-headless` and sourcing `DAPTIN_OLRIC_BIND_ADDR`
+from the pod's `status.podIP` through the Downward API. See the
+[cluster network requirements](../wiki/Clustering.md#network-trust-boundary).
+Do not add an HPA until that topology has been load- and failure-tested.
 
 The process marks `/ready` unavailable before draining on SIGTERM. Keep
 `terminationGracePeriodSeconds` greater than `DAPTIN_SHUTDOWN_TIMEOUT` plus

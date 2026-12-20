@@ -24,6 +24,7 @@ DAPTIN_OLRIC_ENABLED=true ./daptin
 |---------------------|-------------|---------|
 | `DAPTIN_OLRIC_ENABLED` | Enable Olric | false |
 | `DAPTIN_OLRIC_PEERS` | Cluster peers | (none) |
+| `DAPTIN_OLRIC_BIND_ADDR` | Listener IP, required with peers or a DNS seed | `127.0.0.1` for a single node |
 | `DAPTIN_OLRIC_PORT` | Olric port | 3320 |
 
 ## Single Node Mode
@@ -38,25 +39,8 @@ In-memory caching works automatically.
 
 ## Cluster Mode
 
-For distributed caching across multiple nodes:
-
-### Node 1
-
-```bash
-DAPTIN_OLRIC_ENABLED=true \
-DAPTIN_OLRIC_PORT=3320 \
-DAPTIN_OLRIC_PEERS="node2:3320,node3:3320" \
-./daptin
-```
-
-### Node 2
-
-```bash
-DAPTIN_OLRIC_ENABLED=true \
-DAPTIN_OLRIC_PORT=3320 \
-DAPTIN_OLRIC_PEERS="node1:3320,node3:3320" \
-./daptin
-```
+For distributed caching across multiple nodes, follow the
+[clustering guide](Clustering.md#network-trust-boundary).
 
 ## Cache Usage
 

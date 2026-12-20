@@ -47,24 +47,17 @@ Exposing these listeners to untrusted clients is outside the supported
 deployment trust boundary; a reachable cache must not be treated as a public
 Daptin API.
 
-For a single-node deployment, bind both Olric listeners to loopback using the
-existing CLI flag (or `DAPTIN_OLRIC_BIND_ADDR` environment variable):
+Single-node deployments bind both Olric listeners to `127.0.0.1` by default.
+The HTTP listener has its own bind address. The `local`, `lan`, and `wan`
+profiles tune networking behavior.
 
-```bash
-./daptin -port :6336 -olric_bind_addr 127.0.0.1
-```
-
-The HTTP and Olric bind addresses are independent. Without `-olric_bind_addr`,
-Daptin auto-detects an interface address; `-olric_env local` does not restrict
-listeners to loopback. The `local`, `lan`, and `wan` settings tune networking
-behavior; they do not enable authentication or encryption.
-
-For a cluster, bind each node to its private interface address and use host
-firewalls, security groups, or container-network policies to allow only the
-other trusted Daptin nodes. A private address or shared network alone does not
-exclude untrusted hosts or workloads. Allow the cache port over TCP and the
-membership port over TCP and UDP. For the default HTTP port these are `5336`
-and `5337`; when `-olric_port` is set, membership is always `olric_port + 1`.
+With static peers (`-olric_peers`) or DNS discovery (`-olric_seed`), startup
+requires a concrete IP in `-olric_bind_addr` or `DAPTIN_OLRIC_BIND_ADDR`. Set
+each node's private IP before upgrading a cluster that used automatic binding.
+Use firewalls, security groups, or container-network policies to allow only
+trusted Daptin nodes. Allow the cache port over TCP and the membership port over
+TCP and UDP. For the default HTTP port these are `5336` and `5337`. When
+`-olric_port` is set, membership uses `olric_port + 1`.
 
 Do not expose either Olric port through a public load balancer, Kubernetes
 NodePort, or published container host port. The container examples below
@@ -212,7 +205,9 @@ Daptin resolves `daptin-headless.default.svc.cluster.local` to the set of pod IP
 
 ### Docker Compose
 
-Docker Compose DNS resolves a service name to the IPs of all its containers. Use the service name as the seed:
+Docker Compose DNS resolves a service name to the IPs of all its containers.
+On the single private Compose network in this example, the entrypoint supplies
+the container's own IP as the bind address.
 
 ```yaml
 version: '3.8'
@@ -221,15 +216,16 @@ services:
     image: daptin/daptin
     deploy:
       replicas: 3
-    command: >
-      -port :6336
-      -db_type postgres
-      -db_connection_string "host=postgres port=5432 user=daptin password=pass dbname=daptin sslmode=disable"
-      -olric_seed "daptin"
-      -olric_port 5336
-      -olric_env lan
+    entrypoint: ["/bin/sh", "-ec", 'exec /usr/local/bin/daptin -olric_bind_addr "$$(hostname -i)" "$$@"', "daptin"]
+    command:
+      - "-port=:6336"
+      - "-db_type=postgres"
+      - "-db_connection_string=host=postgres port=5432 user=daptin password=pass dbname=daptin sslmode=disable"
+      - "-olric_seed=daptin"
+      - "-olric_port=5336"
+      - "-olric_env=lan"
     ports:
-      - "6336:6336"
+      - "127.0.0.1::6336"
 
   postgres:
     image: postgres:15
@@ -239,7 +235,8 @@ services:
       POSTGRES_DB: daptin
 ```
 
-Each Daptin container resolves `daptin` to the IPs of all replicas and joins the cluster.
+Each container resolves `daptin` to all replica IPs. Compose assigns each
+replica a separate loopback HTTP port, listed by `docker compose ps`.
 
 ### How It Works
 
@@ -252,32 +249,10 @@ This replaces the need to manually maintain `-olric_peers` lists. Both flags can
 
 ## Docker Swarm
 
-```yaml
-version: '3.8'
-services:
-  daptin:
-    image: daptin/daptin
-    deploy:
-      replicas: 3
-      update_config:
-        parallelism: 1
-        delay: 10s
-    command: >
-      -port :6336
-      -db_type postgres
-      -db_connection_string "host=postgres port=5432 user=daptin password=pass dbname=daptin sslmode=disable"
-      -olric_seed "daptin"
-      -olric_port 5336
-      -olric_env lan
-    ports:
-      - "6336:6336"
-    networks:
-      - daptin-net
-
-networks:
-  daptin-net:
-    driver: overlay
-```
+Supply each Daptin task's IP on the private overlay network as
+`DAPTIN_OLRIC_BIND_ADDR`. For DNS discovery, set `DAPTIN_OLRIC_SEED` to a
+hostname that returns the individual task IPs. Publish the HTTP port through
+Swarm and restrict the overlay's Olric listeners to trusted Daptin tasks.
 
 ## Kubernetes
 

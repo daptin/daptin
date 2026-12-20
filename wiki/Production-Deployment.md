@@ -157,7 +157,7 @@ an actual burst. `/ping` is outside this limiter.
 #### Configure Firewall
 
 Olric is trusted application infrastructure and must not accept connections
-from untrusted clients. For a single node, use `-olric_bind_addr 127.0.0.1`.
+from untrusted clients. Single-node deployments bind to loopback by default.
 For clusters, permit only trusted peers before denying other sources. Follow
 [[Clustering#network-trust-boundary|Network Trust Boundary]] for the isolation
 requirements, including container and Kubernetes networks.

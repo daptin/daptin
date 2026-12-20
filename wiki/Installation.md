@@ -216,7 +216,7 @@ Run `./daptin -h` to see all available flags.
 | `-profile_dump_period` | 5 | Profile dump interval (minutes) |
 | `-olric_peers` | (empty) | Cluster peers (IP:port list) |
 | `-olric_port` | 5336* | Olric port (membership is olric_port+1) |
-| `-olric_bind_addr` | auto-detected | IP address for Olric and membership listeners; see [[Server-Configuration|Server-Configuration.md]] |
+| `-olric_bind_addr` | `127.0.0.1` for a single node | IP address for Olric and membership listeners, required with peers or a DNS seed. See [[Server-Configuration|Server-Configuration.md]]. |
 | `-olric_seed` | (empty) | DNS hostname for peer discovery |
 | `-olric_env` | local | Environment: local, lan, wan |
 

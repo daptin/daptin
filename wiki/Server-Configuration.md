@@ -29,7 +29,7 @@ canonical encoding table in [[Configuration]].
 | `-database_url_variable` | `DAPTIN_DB_CONNECTION_STRING` | Env var name to read DB connection from |
 | `-olric_peers` | `""` | Comma-separated list of cluster peers |
 | `-olric_port` | `5336` | Olric port (membership is automatically olric_port+1) |
-| `-olric_bind_addr` | auto-detected | IP address for Olric and membership listeners |
+| `-olric_bind_addr` | `127.0.0.1` for a single node | IP address for Olric and membership listeners, required with peers or a DNS seed |
 | `-olric_seed` | `""` | DNS hostname for peer discovery (resolves A records) |
 | `-olric_env` | `local` | Cluster environment: `local`, `lan`, `wan` |
 
@@ -589,7 +589,7 @@ Daptin uses Olric for distributed caching. These flags configure clustering acro
 ### olric_peers
 
 ```bash
-./daptin -olric_peers "192.168.1.10:5337,192.168.1.11:5337"
+./daptin -olric_bind_addr 192.168.1.12 -olric_peers "192.168.1.10:5337,192.168.1.11:5337"
 ```
 
 **Format:** Comma-separated list of `ip:membership_port` addresses of other Daptin instances. The membership port is `olric_port + 1`.
@@ -610,14 +610,14 @@ Daptin uses Olric for distributed caching. These flags configure clustering acro
 ./daptin -port 127.0.0.1:6336 -olric_bind_addr 127.0.0.1
 ```
 
-**Default:** Auto-detect an interface address.
+**Default:** `127.0.0.1` when neither static peers nor a DNS seed is configured.
 
-**Purpose:** Bind both the embedded Olric TCP listener and its membership listener to the given IP address. Use `127.0.0.1` with a loopback HTTP address for a local-only deployment. For a cluster, use each node's private interface address and restrict both ports to trusted peers. HTTP bind settings do not change the Olric bind address. See [[Clustering#network-trust-boundary|Network Trust Boundary]]; the listeners do not provide client authentication.
+**Purpose:** Bind both the embedded Olric TCP listener and its membership listener. With `-olric_peers` or `-olric_seed`, set a specific node IP here or in `DAPTIN_OLRIC_BIND_ADDR`. Startup rejects wildcard addresses such as `0.0.0.0` and `::`. See [[Clustering#network-trust-boundary|Network Trust Boundary]] for cluster network requirements.
 
 ### olric_seed
 
 ```bash
-./daptin -olric_seed "daptin-headless.default.svc.cluster.local"
+./daptin -olric_bind_addr "$POD_IP" -olric_seed "daptin-headless.default.svc.cluster.local"
 ```
 
 **Default:** `""` (disabled)
@@ -637,7 +637,7 @@ When set, `-olric_peers` is not required -- peers are discovered dynamically via
 - `lan` - Local area network timing profile
 - `wan` - Wide area network timing profile
 
-**Effect:** Adjusts timeouts and retry behavior for network latency. These settings do not enable authentication or encryption, and `local` does not imply a loopback bind. Configure `-olric_bind_addr` and follow [[Clustering#network-trust-boundary|Network Trust Boundary]].
+**Effect:** Adjusts timeouts and retry behavior for network latency. All profiles use the same address rules described under [`olric_bind_addr`](#olric_bind_addr).
 
 **Example multi-node setup:**
 

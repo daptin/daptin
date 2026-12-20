@@ -155,7 +155,6 @@ func startTransportE2EDaptin(t testing.TB, port int, httpsPort int, baseURL stri
 	arguments := []string{"run", "./cmd/daptin",
 		"-port", fmt.Sprintf("127.0.0.1:%d", port),
 		"-https_port", fmt.Sprintf("127.0.0.1:%d", httpsPort),
-		"-olric_bind_addr", "127.0.0.1",
 		"-db_type", options.databaseType,
 		"-db_connection_string", options.connectionString,
 		"-local_storage_path", filepath.Join(tmpDir, "storage"),
@@ -166,7 +165,7 @@ func startTransportE2EDaptin(t testing.TB, port int, httpsPort int, baseURL stri
 		arguments = append(arguments, "-olric_port", fmt.Sprint(options.olricPort))
 	}
 	if options.olricPeers != "" {
-		arguments = append(arguments, "-olric_peers", options.olricPeers)
+		arguments = append(arguments, "-olric_bind_addr", "127.0.0.1", "-olric_peers", options.olricPeers)
 	}
 	command := "go"
 	if binary := os.Getenv("DAPTIN_E2E_BINARY"); binary != "" {
