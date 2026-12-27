@@ -57,6 +57,28 @@ For a focused run while developing:
 DAPTIN_REAL_E2E=1 go test -count=1 -run '^TestExampleRealE2E$' ./cmd/daptin
 ```
 
+## Buffered control request deadlines
+
+`TestRequestBodyDeadlineRealE2E` holds incomplete requests open after administrator
+setup and asserts that database-backed requests remain available, each stalled
+control body receives HTTP 408, and no config/attachment mutation is committed.
+It also checks oversize rejection, permission denial, revocation during a body
+read, and successful OAuth code/refresh/introspection/revocation flows. PostgreSQL
+uses the disposable private-socket fixture; both databases use a one-connection
+pool so a retained transaction cannot be hidden by pool capacity.
+
+```bash
+DAPTIN_REAL_E2E=1 DAPTIN_E2E_MAIL_POSTGRES_BIN=/path/to/postgresql/bin \
+  go test ./cmd/daptin -count=1 -v -run '^TestRequestBodyDeadlineRealE2E$'
+```
+
+The `server` package's `TestBufferedRequestReadDeadline` covers HTTP/HTTPS,
+chunked and fixed-length bodies, compressed responses, and oversized lengths.
+`TestBufferedDeadlineHTTP2StreamIsolation` checks timeout responses and reuse of
+the same HTTP/2 connection for a subsequent stream.
+`TestBufferedDeadlinePreservesStreamsAndKeepAlive` verifies long responses,
+connection reuse, and direct upload streaming without the control-body deadline.
+
 ## Cloud-store access check against MinIO
 
 Set `DAPTIN_E2E_MINIO_IMAGE` to a local MinIO image containing the `mc`

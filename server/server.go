@@ -156,6 +156,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	initConfig.Hostname = hostname
 
 	defaultRouter := gin.Default()
+	defaultRouter.Use(requestBodyControllerMiddleware())
 	if hasSynchronousSchemaEvent {
 		defaultRouter.Use(func(c *gin.Context) {
 			waiter := &resource.EventDeliveryWaiter{}
@@ -332,6 +333,18 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 			return nil, err
 		}
 	}
+	bufferedRequestTimeout := defaultBufferedRequestTimeout
+	const bufferedTimeoutSetting = "http.buffered_request_timeout_seconds"
+	configuredBufferedTimeout, err := configStore.GetConfigValueFor(bufferedTimeoutSetting, "backend", transaction)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = configStore.SetConfigValueFor(bufferedTimeoutSetting, int(defaultBufferedRequestTimeout/time.Second), "backend", transaction)
+	} else if err == nil {
+		bufferedRequestTimeout, err = parseBufferedRequestTimeout(configuredBufferedTimeout)
+	}
+	if err != nil {
+		transaction.Rollback()
+		return nil, fmt.Errorf("configure buffered request timeout: %w", err)
+	}
 	const mailDraftRequestSetting = "mail.max_draft_request_bytes"
 	mailDraftRequestBodyLimit := maxMailDraftRequestBodyLimit
 	configuredMailDraftRequestBodyLimit, err := configStore.GetConfigValueFor(mailDraftRequestSetting, "backend", transaction)
@@ -365,11 +378,11 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	authMiddleware := auth.NewAuthMiddlewareBuilder(db)
 	auth.InitJwtMiddleware([]byte(jwtSecret), jwtTokenIssuer, olricDb)
 	defaultRouter.Use(authMiddleware.AuthCheckMiddleware)
-	defaultRouter.Use(bufferedRequestBodyMiddleware(bufferedRequestBodyLimit, mailDraftRequestBodyLimit))
+	defaultRouter.Use(bufferedRequestBodyMiddleware(bufferedRequestBodyLimit, mailDraftRequestBodyLimit, bufferedRequestTimeout))
 
 	cruds := make(map[string]*resource.DbResource)
 	crudsInterface := make(map[string]dbresourceinterface.DbResourceInterface)
-	defaultRouter.Use(meteringPayloadMiddleware(&cruds, graphqlRequestBodyLimit))
+	defaultRouter.Use(meteringPayloadMiddleware(&cruds, graphqlRequestBodyLimit, bufferedRequestTimeout))
 	defaultRouter.GET("/actions", resource.CreateGuestActionListHandler(&initConfig))
 
 	api := api2go.NewAPIWithRouting(

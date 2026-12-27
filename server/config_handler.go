@@ -25,13 +25,36 @@ func CreateConfigHandler(initConfig *resource.CmsConfig, cruds map[string]*resou
 			return
 		}
 
-		defer transaction.Commit()
+		defer func() { _ = transaction.Rollback() }()
 
 		if !resource.IsAdminWithTransaction(sessionUser, transaction) {
 			c.AbortWithError(403, fmt.Errorf("unauthorized"))
 			return
 		}
 		log.Tracef("User [%v] has access to config", sessionUser.UserReferenceId)
+
+		var newVal []byte
+		if c.Request.Method == "POST" || c.Request.Method == "PUT" || c.Request.Method == "PATCH" {
+			// Authorize first, but release the preflight transaction before reading.
+			if err := transaction.Rollback(); err != nil {
+				c.AbortWithStatus(500)
+				return
+			}
+			newVal, err = c.GetRawData()
+			if !completeRequestBody(c, err) {
+				return
+			}
+			next, err := userAccountTableCrud.Connection().Beginx()
+			if err != nil {
+				c.AbortWithStatus(500)
+				return
+			}
+			transaction = next
+			if !resource.IsAdminWithTransaction(sessionUser, transaction) {
+				c.AbortWithError(403, fmt.Errorf("unauthorized"))
+				return
+			}
+		}
 
 		if c.Request.Method == "GET" {
 
@@ -59,11 +82,6 @@ func CreateConfigHandler(initConfig *resource.CmsConfig, cruds map[string]*resou
 				return
 			}
 
-			newVal, err := c.GetRawData()
-			if err != nil {
-				c.AbortWithStatus(400)
-				return
-			}
 			err = configStore.SetConfigValueFor(key, string(newVal), end, transaction)
 			if err != nil {
 				c.AbortWithError(500, err)
@@ -80,11 +98,6 @@ func CreateConfigHandler(initConfig *resource.CmsConfig, cruds map[string]*resou
 				return
 			}
 
-			newVal, err := c.GetRawData()
-			if err != nil {
-				c.AbortWithStatus(400)
-				return
-			}
 			err = configStore.SetConfigValueFor(key, string(newVal), end, transaction)
 			if err != nil {
 				c.AbortWithError(500, err)
@@ -106,6 +119,10 @@ func CreateConfigHandler(initConfig *resource.CmsConfig, cruds map[string]*resou
 				return
 			}
 
+		}
+
+		if err := transaction.Commit(); err != nil {
+			c.AbortWithError(500, err)
 		}
 
 	}

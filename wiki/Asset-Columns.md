@@ -468,6 +468,13 @@ Daptin signs against that address. Do not rewrite a signed URL's host.
 
 #### Authorization & Permissions
 
+Upload completion requests (`POST .../upload?operation=complete`) use the
+buffered request byte limit and read timeout described in
+[[Server-Configuration#http-connection-deadlines|HTTP connection deadlines]].
+Completion form/JSON input is parsed before opening the metadata transaction;
+malformed JSON returns HTTP 400. Direct streaming and multipart byte uploads
+retain their existing transfer behavior.
+
 Asset downloads require table `CanPeek` and row `CanRead`. Direct uploads
 and attachment deletion require table and row `CanUpdate`. These decisions use
 the active Daptin account, ownership, and usergroup grants described in

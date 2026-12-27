@@ -32,14 +32,18 @@ func oauthSigninPageHandler() gin.HandlerFunc {
 
 func oauthSigninSubmitHandler(cruds map[string]*resource.DbResource) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if err := c.Request.ParseForm(); err != nil {
-			c.Data(http.StatusBadRequest, "text/html; charset=utf-8", []byte(renderOAuthSigninPage("/", "Invalid form submission.")))
+		form, err := requestForm(c)
+		if status := finishRequestBody(c, err); status != 0 {
+			if status == http.StatusBadRequest {
+				c.Data(status, "text/html; charset=utf-8", []byte(renderOAuthSigninPage("/", "Invalid form submission.")))
+			} else {
+				c.AbortWithStatus(status)
+			}
 			return
 		}
-
-		returnTo := safeSameOriginPath(c.PostForm("return_to"), "/")
-		email := strings.TrimSpace(c.PostForm("email"))
-		password := c.PostForm("password")
+		returnTo := safeSameOriginPath(form.Get("return_to"), "/")
+		email := strings.TrimSpace(form.Get("email"))
+		password := form.Get("password")
 		if email == "" || password == "" {
 			c.Data(http.StatusBadRequest, "text/html; charset=utf-8", []byte(renderOAuthSigninPage(returnTo, "Email and password are required.")))
 			return

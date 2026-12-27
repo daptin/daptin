@@ -193,6 +193,59 @@ func AssetUploadHandler(cruds map[string]*resource.DbResource) func(c *gin.Conte
 			return
 		}
 
+		var uploadID string
+		var metadata map[string]interface{}
+		if c.Request.Method == http.MethodPost && operation == "complete" {
+			preflight, err := dbResource.Connection().Beginx()
+			if err != nil {
+				c.AbortWithStatus(http.StatusInternalServerError)
+				return
+			}
+			allowed := canUpdate(preflight)
+			_ = preflight.Rollback()
+			if !allowed {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+			uploadID = c.Query("upload_id")
+			if c.ContentType() == "application/x-www-form-urlencoded" || c.ContentType() == "multipart/form-data" {
+				form, err := requestForm(c)
+				if status := finishRequestBody(c, err); status != 0 {
+					if status == http.StatusBadRequest {
+						c.JSON(status, gin.H{"error": "invalid completion metadata"})
+					} else {
+						c.AbortWithStatus(status)
+					}
+					return
+				}
+				if uploadID == "" {
+					uploadID = form.Get("upload_id")
+				}
+			}
+			if uploadID == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "upload_id is required"})
+				return
+			}
+			metadata = make(map[string]interface{})
+			if c.ContentType() != "application/x-www-form-urlencoded" && c.ContentType() != "multipart/form-data" {
+				err := c.ShouldBindJSON(&metadata)
+				if errors.Is(err, io.EOF) {
+					err = nil
+				}
+				if status := finishRequestBody(c, err); status != 0 {
+					if status == http.StatusBadRequest {
+						c.JSON(status, gin.H{"error": "invalid completion metadata"})
+					} else {
+						c.AbortWithStatus(status)
+					}
+					return
+				}
+			}
+			if metadata == nil {
+				metadata = make(map[string]interface{})
+			}
+		}
+
 		transaction, err := dbResource.Connection().Beginx()
 		if err != nil {
 			c.AbortWithStatus(http.StatusInternalServerError)
@@ -212,7 +265,7 @@ func AssetUploadHandler(cruds map[string]*resource.DbResource) func(c *gin.Conte
 			if operation == "init" {
 				handleUploadInit(c, cruds, typeName, columnName, fileName, uuidDir, assetCache, transaction)
 			} else {
-				handleUploadComplete(c, cruds, typeName, columnName, uuidDir, transaction, canUpdate)
+				handleUploadComplete(c, cruds, typeName, columnName, uuidDir, uploadID, metadata, transaction, canUpdate)
 			}
 		}
 	}
@@ -349,15 +402,7 @@ func writeAsset(c *gin.Context, fileName string, reader io.Reader, assetCache *a
 
 // handleUploadComplete marks an upload as complete after client-side upload
 func handleUploadComplete(c *gin.Context, cruds map[string]*resource.DbResource,
-	typeName, columnName string, resourceUuid daptinid.DaptinReferenceId, transaction *sqlx.Tx, canUpdate func(*sqlx.Tx) bool) {
-	uploadId := c.Query("upload_id")
-	if uploadId == "" {
-		uploadId = c.PostForm("upload_id")
-	}
-	if uploadId == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "upload_id is required"})
-		return
-	}
+	typeName, columnName string, resourceUuid daptinid.DaptinReferenceId, uploadId string, metadata map[string]interface{}, transaction *sqlx.Tx, canUpdate func(*sqlx.Tx) bool) {
 	pending, err := cruds[typeName].GetPendingAssetUpload(resourceUuid, columnName, uploadId, transaction)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "pending upload not found"})
@@ -372,15 +417,6 @@ func handleUploadComplete(c *gin.Context, cruds map[string]*resource.DbResource,
 	if err != nil || fileName == "" {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "pending upload has invalid filename"})
 		return
-	}
-
-	// Get additional metadata from client
-	var metadata map[string]interface{}
-	if err := c.ShouldBindJSON(&metadata); err != nil {
-		metadata = make(map[string]interface{})
-	}
-	if metadata == nil {
-		metadata = make(map[string]interface{})
 	}
 
 	// Check if this is a multipart upload completion

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/daptin/daptin/server/resource"
 	"github.com/daptin/daptin/server/table_info"
@@ -55,7 +56,7 @@ func (writer *meteringPayloadWriter) WriteString(value string) (int, error) {
 	return n, err
 }
 
-func meteringPayloadMiddleware(cruds *map[string]*resource.DbResource, graphqlRequestBodyLimit int) gin.HandlerFunc {
+func meteringPayloadMiddleware(cruds *map[string]*resource.DbResource, graphqlRequestBodyLimit int, timeout time.Duration) gin.HandlerFunc {
 	service := resource.NewMeteringService(cruds)
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
@@ -65,7 +66,7 @@ func meteringPayloadMiddleware(cruds *map[string]*resource.DbResource, graphqlRe
 		}
 		var graphqlBody []byte
 		if path == "/graphql" && c.Request.Method == http.MethodPost && c.Request.Body != nil {
-			body, status := readBoundedRequestBody(c.Request, graphqlRequestBodyLimit)
+			body, status := readTimedRequestBody(c, graphqlRequestBodyLimit, timeout)
 			if status != 0 {
 				c.AbortWithStatus(status)
 				return

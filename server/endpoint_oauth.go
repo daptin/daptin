@@ -157,8 +157,27 @@ func oauthAuthorizeHandler(provider *resource.OAuthProvider, configStore *resour
 	}
 }
 
+// Parse every form field before reserving a database connection, including when
+// client credentials arrived in the Authorization header.
+func oauthRequestForm(c *gin.Context) (url.Values, bool) {
+	form, err := requestForm(c)
+	if status := finishRequestBody(c, err); status != 0 {
+		if status == http.StatusBadRequest {
+			oauthTokenError(c, status, "invalid_request")
+		} else {
+			c.AbortWithStatus(status)
+		}
+		return nil, false
+	}
+	return form, true
+}
+
 func oauthTokenHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		form, ok := oauthRequestForm(c)
+		if !ok {
+			return
+		}
 		transaction, err := provider.BeginTransaction()
 		if err != nil {
 			oauthTokenError(c, http.StatusInternalServerError, "server_error")
@@ -168,8 +187,8 @@ func oauthTokenHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 
 		clientID, clientSecret := oauthClientCredentials(c)
 		if clientID == "" {
-			clientID = c.PostForm("client_id")
-			clientSecret = c.PostForm("client_secret")
+			clientID = form.Get("client_id")
+			clientSecret = form.Get("client_secret")
 		}
 
 		app, err := provider.AuthenticateClient(clientID, clientSecret, transaction)
@@ -178,7 +197,7 @@ func oauthTokenHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 			return
 		}
 
-		grantType := c.PostForm("grant_type")
+		grantType := form.Get("grant_type")
 		var issued *resource.OAuthIssuedToken
 		var codeRow map[string]interface{}
 		var userRow map[string]interface{}
@@ -189,13 +208,13 @@ func oauthTokenHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 				oauthTokenError(c, http.StatusBadRequest, "unauthorized_client")
 				return
 			}
-			issued, codeRow, userRow, err = provider.ExchangeCode(app, c.PostForm("code"), c.PostForm("redirect_uri"), c.PostForm("code_verifier"), transaction)
+			issued, codeRow, userRow, err = provider.ExchangeCode(app, form.Get("code"), form.Get("redirect_uri"), form.Get("code_verifier"), transaction)
 		case "refresh_token":
 			if !provider.HasGrant(app, "refresh_token") {
 				oauthTokenError(c, http.StatusBadRequest, "unauthorized_client")
 				return
 			}
-			issued, userRow, err = provider.Refresh(app, c.PostForm("refresh_token"), transaction)
+			issued, userRow, err = provider.Refresh(app, form.Get("refresh_token"), transaction)
 		default:
 			oauthTokenError(c, http.StatusBadRequest, "unsupported_grant_type")
 			return
@@ -230,6 +249,10 @@ func oauthTokenHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 
 func oauthRevokeHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		form, ok := oauthRequestForm(c)
+		if !ok {
+			return
+		}
 		transaction, err := provider.BeginTransaction()
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "server_error"})
@@ -239,8 +262,8 @@ func oauthRevokeHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 
 		clientID, clientSecret := oauthClientCredentials(c)
 		if clientID == "" {
-			clientID = c.PostForm("client_id")
-			clientSecret = c.PostForm("client_secret")
+			clientID = form.Get("client_id")
+			clientSecret = form.Get("client_secret")
 		}
 		if _, err := provider.AuthenticateClient(clientID, clientSecret, transaction); err != nil {
 			c.Header("WWW-Authenticate", `Basic realm="oauth"`)
@@ -248,7 +271,7 @@ func oauthRevokeHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 			return
 		}
 
-		_ = provider.RevokeToken(c.PostForm("token"), transaction)
+		_ = provider.RevokeToken(form.Get("token"), transaction)
 		if err := transaction.Commit(); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "server_error"})
 			return
@@ -259,6 +282,10 @@ func oauthRevokeHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 
 func oauthIntrospectHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		form, ok := oauthRequestForm(c)
+		if !ok {
+			return
+		}
 		transaction, err := provider.BeginTransaction()
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "server_error"})
@@ -268,8 +295,8 @@ func oauthIntrospectHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 
 		clientID, clientSecret := oauthClientCredentials(c)
 		if clientID == "" {
-			clientID = c.PostForm("client_id")
-			clientSecret = c.PostForm("client_secret")
+			clientID = form.Get("client_id")
+			clientSecret = form.Get("client_secret")
 		}
 		app, err := provider.AuthenticateClient(clientID, clientSecret, transaction)
 		if err != nil {
@@ -278,7 +305,7 @@ func oauthIntrospectHandler(provider *resource.OAuthProvider) gin.HandlerFunc {
 			return
 		}
 
-		accessRow, userRow, err := provider.ValidateAccessToken(c.PostForm("token"), transaction)
+		accessRow, userRow, err := provider.ValidateAccessToken(form.Get("token"), transaction)
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{"active": false})
 			return

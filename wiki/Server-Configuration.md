@@ -183,6 +183,7 @@ curl http://localhost:6336/_config \
   "limit.max_connections": "100",
   "http.read_header_timeout_seconds": "2",
   "http.idle_timeout_seconds": "30",
+  "http.buffered_request_timeout_seconds": "30",
   "limit.rate": "{\"version\":\"default\"}",
   "rclone.retries": "5",
   "yjs.enabled": "true",
@@ -243,7 +244,7 @@ Process restarts are managed externally through Kubernetes, Docker, systemd, or 
 - Database connection changes
 - Database pool environment variables (see [[Database-Setup#connection-pool]])
 - `limit.max_connections` (maximum concurrent HTTP requests across this server process)
-- HTTP header and idle timeout changes (`http.read_header_timeout_seconds`, `http.idle_timeout_seconds`)
+- HTTP header, idle, and buffered-body timeout changes (`http.read_header_timeout_seconds`, `http.idle_timeout_seconds`, `http.buffered_request_timeout_seconds`)
 
 ### Takes Effect Immediately
 
@@ -257,8 +258,43 @@ Process restarts are managed externally through Kubernetes, Docker, systemd, or 
 request headers on both HTTP and HTTPS. It also bounds the TLS handshake.
 `http.idle_timeout_seconds` (default `30`) limits how long a keep-alive
 connection may wait for another request. Both values must be positive integer
-seconds and take effect after a process restart. Request bodies and response
-streams do not have a server-wide deadline.
+seconds and take effect after a process restart.
+
+`http.buffered_request_timeout_seconds` (default `30`) limits the complete body
+read for buffered control requests. It must be a positive integer number of
+seconds; invalid values prevent startup. Changes take effect after a restart.
+The deadline applies to action and JSON:API writes, integration POSTs, state
+machine starts, OAuth token/revoke/introspect forms, browser sign-in, aggregate
+POSTs, configuration writes, asset upload completion, and GraphQL POSTs.
+An expired read returns **408**, an oversized body returns **413**, and malformed
+or interrupted input returns **400**. Rejected bodies do not reach the database
+write or execution step. HTTP/1 connections carrying rejected bodies are closed.
+
+These routes use `http.max_buffered_request_bytes` (default 10 MiB, maximum
+16 MiB), except GraphQL and authenticated mail draft saves, which retain their
+separate byte limits. OAuth forms, aggregate input, config values, and upload
+completion metadata are read before their write/execution transactions open;
+permission preflights release their connection before input is read, and writes
+retain their normal permission checks.
+
+Forms and control JSON are parsed directly through a byte-limited reader without
+a middleware replay buffer. Any unread body tail must also pass the byte and time
+limits before database work begins. Existing action, JSON:API, integration, and
+GraphQL buffering remains where those paths need replayable input.
+
+With the default settings, the form limit remains 10 MiB. Raising
+`http.max_buffered_request_bytes` above 10 MiB also raises the accepted form size;
+the configured reader supplies the limit instead of Go's implicit form limit.
+Authorization or syntax errors can be returned before the entire body arrives.
+For config writes and upload completion, the read deadline starts before the
+short permission preflight, so that preflight consumes part of the time budget.
+
+Successful body reads clear their read deadline before operation execution.
+Long response streams and direct streaming/multipart file uploads retain their
+existing behavior. This setting does not impose a server-wide body or response
+deadline on other protocols. Header and idle deadlines alone do not limit how
+long an active request body can take; apply appropriate network controls to
+other exposed streaming services.
 
 ---
 

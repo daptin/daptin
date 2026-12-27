@@ -72,6 +72,15 @@ func CreateStatsHandler(initConfig *resource.CmsConfig, cruds map[string]*resour
 			return
 		}
 
+		aggReq := resource.AggregationRequest{}
+		if c.Request.Method == "POST" {
+			err := c.ShouldBind(&aggReq)
+			if !completeRequestBody(c, err) {
+				return
+			}
+			aggReq.RootEntity = typeName
+		}
+
 		transaction, err := cruds[typeName].Connection().Beginx()
 		if err != nil {
 			resource.CheckErr(err, "Failed to begin transaction [65]")
@@ -84,17 +93,6 @@ func CreateStatsHandler(initConfig *resource.CmsConfig, cruds map[string]*resour
 			log.Infof("user [%v] not allowed to execute aggregate on [%v]", sessionUser, typeName)
 			c.AbortWithStatus(403)
 			return
-		}
-
-		aggReq := resource.AggregationRequest{}
-		if c.Request.Method == "POST" {
-			err = c.Bind(&aggReq)
-			if err != nil {
-				log.Errorf("Error parsing aggregation request: %v", err)
-				c.AbortWithStatus(400)
-				return
-			}
-			aggReq.RootEntity = typeName
 		}
 
 		if c.Request.Method == "GET" {

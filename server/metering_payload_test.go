@@ -31,7 +31,8 @@ func TestGraphQLBodyLimitRejectsOversizedRequests(t *testing.T) {
 	graphqlHandler := handler.New(&handler.Config{Schema: &schema})
 	cruds := map[string]*resource.DbResource{}
 	router := gin.New()
-	router.Use(meteringPayloadMiddleware(&cruds, defaultGraphQLRequestBodyLimit))
+	router.Use(requestBodyControllerMiddleware())
+	router.Use(meteringPayloadMiddleware(&cruds, defaultGraphQLRequestBodyLimit, defaultBufferedRequestTimeout))
 	router.POST("/graphql", func(c *gin.Context) { graphqlHandler.ServeHTTP(c.Writer, c.Request) })
 	router.GET("/ping", func(c *gin.Context) { c.String(http.StatusOK, "pong") })
 
@@ -56,7 +57,7 @@ func TestGraphQLBodyLimitRejectsOversizedRequests(t *testing.T) {
 				request.ContentLength = -1
 				request.TransferEncoding = []string{"chunked"}
 			}
-			response := httptest.NewRecorder()
+			response := newDeadlineRecorder()
 			router.ServeHTTP(response, request)
 			if response.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", response.Code, tc.wantStatus, response.Body.String())
@@ -67,7 +68,7 @@ func TestGraphQLBodyLimitRejectsOversizedRequests(t *testing.T) {
 			if tc.wantStatus == http.StatusRequestEntityTooLarge && response.Body.Len() != 0 {
 				t.Fatalf("oversized body reached GraphQL: %s", response.Body.String())
 			}
-			ping := httptest.NewRecorder()
+			ping := newDeadlineRecorder()
 			router.ServeHTTP(ping, httptest.NewRequest(http.MethodGet, "/ping", nil))
 			if ping.Code != http.StatusOK || ping.Body.String() != "pong" {
 				t.Fatalf("/ping unavailable after request: %d %q", ping.Code, ping.Body.String())
@@ -95,7 +96,8 @@ func TestGraphQLOperationSelectionLimit(t *testing.T) {
 	graphqlHandler := handler.New(&handler.Config{Schema: &schema})
 	cruds := map[string]*resource.DbResource{}
 	router := gin.New()
-	router.Use(meteringPayloadMiddleware(&cruds, defaultGraphQLRequestBodyLimit))
+	router.Use(requestBodyControllerMiddleware())
+	router.Use(meteringPayloadMiddleware(&cruds, defaultGraphQLRequestBodyLimit, defaultBufferedRequestTimeout))
 	router.POST("/graphql", func(c *gin.Context) { graphqlHandler.ServeHTTP(c.Writer, c.Request) })
 	router.GET("/graphql", func(c *gin.Context) { graphqlHandler.ServeHTTP(c.Writer, c.Request) })
 
@@ -135,7 +137,7 @@ func TestGraphQLOperationSelectionLimit(t *testing.T) {
 				request = httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(body))
 				request.Header.Set("Content-Type", tc.contentType)
 			}
-			response := httptest.NewRecorder()
+			response := newDeadlineRecorder()
 			router.ServeHTTP(response, request)
 			if response.Code != tc.wantStatus || resolved != tc.wantResolve {
 				t.Fatalf("status = %d, resolved = %d, want %d and %d; body = %s", response.Code, resolved, tc.wantStatus, tc.wantResolve, response.Body.String())
@@ -158,14 +160,15 @@ func TestGraphQLBodyLimitConfiguration(t *testing.T) {
 
 	cruds := map[string]*resource.DbResource{}
 	router := gin.New()
-	router.Use(meteringPayloadMiddleware(&cruds, 32))
+	router.Use(requestBodyControllerMiddleware())
+	router.Use(meteringPayloadMiddleware(&cruds, 32, defaultBufferedRequestTimeout))
 	router.POST("/graphql", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	for _, tc := range []struct {
 		size int
 		want int
 	}{{32, http.StatusNoContent}, {33, http.StatusRequestEntityTooLarge}} {
 		request := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(strings.Repeat("x", tc.size)))
-		response := httptest.NewRecorder()
+		response := newDeadlineRecorder()
 		router.ServeHTTP(response, request)
 		if response.Code != tc.want {
 			t.Fatalf("size %d: status = %d, want %d", tc.size, response.Code, tc.want)
