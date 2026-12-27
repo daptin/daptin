@@ -11,6 +11,11 @@ Daptin supports two ways to store files:
 1. **Inline (Default)** - Files stored as base64 in database column
 2. **Cloud Storage** - Files stored in external storage (S3, GCS, local filesystem)
 
+Cloud columns reference a shared storage namespace. For private uploads from
+mutually untrusted users, use
+[[Asset-Columns#private-cloud-uploads-through-constrained-actions|constrained upload actions]]
+that control attachment metadata and withhold direct writes.
+
 ## Asset Column Types
 
 | Type | Description | Storage |
@@ -497,6 +502,161 @@ not enforce ownership within a shared namespace.
 Validate the intended sharing and deletion behavior with disposable files
 before granting write access. See [[Cloud-Storage|Cloud Storage]] for store
 configuration and [[Permissions|Permissions]] for resource grants.
+
+##### Private cloud uploads through constrained actions
+
+For mutually untrusted uploaders, keep the shared storage adapter and constrain
+the resource writes with named actions. The backend action constructs the
+attachment's storage key from its authorized subject; callers supply content,
+not a storage reference. This uses the same resource lifecycle as ordinary
+attachments. See [[Actions-Overview#constrained-record-edits|Constrained Record Edits]].
+
+The following complete schema stores one small attachment per `private_file`
+record in the built-in `localstore`. Save it as `schema_private_upload.yaml` in
+the deployment schema folder and restart Daptin. Complete administrator setup
+before opening the instance to users, and provision ordinary accounts into the
+`users` group through the normal account and membership resources.
+
+```yaml
+Tables:
+  - TableName: private_file
+    Permission: 573440 # GroupPeek + GroupRead + GroupExecute
+    DefaultPermission: 4480 # UserPeek + UserRead + UserExecute
+    AccessGroups:
+      - Name: users
+        Permission: 573440
+    Columns:
+      - Name: title
+        DataType: varchar(200)
+        ColumnType: label
+      - Name: attachment
+        DataType: text
+        ColumnType: file
+        IsNullable: true
+        IsForeignKey: true
+        ForeignKeyData:
+          DataSource: cloud_store
+          Namespace: localstore
+          KeyName: private-uploads
+Actions:
+  - Name: create_private_file
+    OnType: private_file
+    InstanceOptional: true
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: 524288 # GroupExecute
+    InFields:
+      - Name: title
+        ColumnName: title
+        ColumnType: label
+        IsNullable: false
+    Validations:
+      - ColumnName: title
+        Tags: required,max=200
+    OutFields:
+      - Type: private_file
+        Method: POST
+        Reference: created
+        SkipInResponse: true
+        Attributes:
+          title: "~title"
+      - Type: client.notify
+        Method: ACTIONRESPONSE
+        Attributes:
+          reference_id: "~created.reference_id"
+          message: File record created
+  - Name: upload_private_file
+    OnType: private_file
+    InstanceOptional: false
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: 524288
+    InFields:
+      - Name: contents
+        ColumnName: contents
+        ColumnType: label
+        IsNullable: false
+    Validations:
+      - ColumnName: contents
+        Tags: required,base64,max=87384
+    OutFields:
+      - Type: private_file
+        Method: PATCH
+        Attributes:
+          reference_id: "$.reference_id"
+          attachment: "![{name: 'attachment.txt', path: subject.reference_id, type: 'text/plain', contents: contents}]"
+  - Name: delete_private_file
+    OnType: private_file
+    InstanceOptional: false
+    Permission: 0
+    AccessGroups:
+      - Name: users
+        Permission: 524288
+    OutFields:
+      - Type: private_file
+        Method: DELETE
+        Attributes:
+          reference_id: "$.reference_id"
+```
+
+The table grant lets members reach Read and Execute operations. The row grant
+limits those operations to the owner. There are no row `DefaultGroups` granting
+other users access. Direct Create, Update, and Delete are withheld; each action
+maps only its intended fields. In particular, the instance actions load the
+subject through the resource read path and check its Execute permission before
+any upload or deletion. The newly created record remains owned by the calling
+account; these actions do not switch users.
+
+Create a record, then use the returned `reference_id` as `FILE_ID`:
+
+```bash
+curl -X POST http://localhost:6336/action/private_file/create_private_file \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data-binary '{"attributes":{"title":"My attachment"}}'
+
+curl -X POST http://localhost:6336/action/private_file/upload_private_file \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data-binary "{\"attributes\":{\"private_file_id\":\"$FILE_ID\",\"contents\":\"aGVsbG8=\"}}"
+
+curl "http://localhost:6336/asset/private_file/$FILE_ID/attachment" \
+  -H "Authorization: Bearer $TOKEN"
+
+curl -X POST http://localhost:6336/action/private_file/delete_private_file \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data-binary "{\"attributes\":{\"private_file_id\":\"$FILE_ID\"}}"
+```
+
+`contents` is required base64, without a data-URL prefix, with an encoded limit
+of 87,384 characters (about 64 KiB decoded). Every upload uses the backend-selected
+name `attachment.txt` and the authorized record's reference ID as its path.
+Two owners can therefore upload the same filename without sharing an object.
+Uploading again replaces that record's attachment; deleting the record removes
+its attachment through the resource deletion lifecycle. Cloud transfers can be
+asynchronous: an action response acknowledges dispatch, so verify the asset is
+readable before treating the transfer as complete. SQL rollback cannot undo an
+already dispatched storage operation.
+
+Keep `private-uploads` reserved for this workflow. Do not grant these users
+direct writes to another column pointing at that prefix, unrestricted
+`cloud_store`/site actions, or provider/filesystem access that can reach it.
+Direct `/asset/.../upload` routes are denied by the withheld Update permission,
+including streaming and presigned upload initialization. A path prefix alone
+does not enforce this policy; the constrained writes and absence of alternative
+writers do. Changing the example to accept arbitrary attachment arrays, paths,
+or metadata-only references would remove that guarantee. The fixed `.txt` name
+also avoids the automatic `.zip` extraction behavior described above.
+
+`TestPrivateCloudUploadActionsRealE2E` loads this schema directly from this page.
+It checks two ordinary owners, injected storage metadata, same-name replacement,
+denied direct writes, cross-owner action denial, revocation, ownership, and
+deletion without changing the other owner's object. Run it with:
+
+```bash
+DAPTIN_REAL_E2E=1 go test ./cmd/daptin -count=1 \
+  -run '^TestPrivateCloudUploadActionsRealE2E$'
+```
 
 ### Image Processing & Transformations
 

@@ -145,6 +145,11 @@ access. If ordinary users need table access, declare the appropriate
 `AccessGroups` separately; see [Schema Provisioning](#schema-provisioning-table-and-action-accessgroups).
 Changing a row to public does not by itself open a closed table gate.
 
+For cloud-backed attachments, owner-private rows do not create private storage
+keys. Use [[Asset-Columns#private-cloud-uploads-through-constrained-actions|constrained upload actions]]
+to construct keys from authorized records and withhold direct attachment writes.
+The guide includes the schema, upload/delete calls, and two-user verification.
+
 #### Startup Precedence
 
 Daptin loads built-in definitions and schema files, merges them with the stored

@@ -314,6 +314,12 @@ A file column uses `ForeignKeyData` to specify where files are stored:
 
 ### File Storage Path
 
+Cloud columns use a shared namespace; rows can reference the same object.
+For private uploads from mutually untrusted users, follow
+[[Asset-Columns#private-cloud-uploads-through-constrained-actions|the constrained upload action recipe]]
+before granting write access. It constructs storage keys from authorized records
+and prevents callers from submitting arbitrary attachment references.
+
 Files are stored at: `{root_path}/{KeyName}/{filename}`
 
 Example:

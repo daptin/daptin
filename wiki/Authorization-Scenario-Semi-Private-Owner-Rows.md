@@ -32,6 +32,11 @@ Tables:
 
 This is not a group-shared model. `AccessGroups` allows signed-in users to reach the table, while `DefaultPermission` keeps rows owner-readable.
 
+If you add cloud-backed attachments, also use
+[[Asset-Columns#private-cloud-uploads-through-constrained-actions|constrained upload actions]].
+Owner-private rows alone do not isolate shared storage objects; the upload
+workflow must construct and constrain attachment references.
+
 The real E2E signs in two users, creates a row as user A, verifies user A sees it, and verifies user B does not.
 
 ## See Also

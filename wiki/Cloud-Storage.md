@@ -13,6 +13,10 @@ credential and completion-semantics warnings below.
 
 Integrate with cloud storage providers via rclone.
 
+Cloud-store asset columns share objects by storage key. For private uploads,
+follow [[Asset-Columns#private-cloud-uploads-through-constrained-actions|Private cloud uploads through constrained actions]];
+row permissions alone do not constrain caller-selected attachment references.
+
 > **Do not use HTTP 200 as object-level confirmation.** Several
 > performers run rclone work asynchronously, and `delete_path` returns a
 > dispatch acknowledgement before a provider error is known. Verify the
