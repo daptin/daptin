@@ -1045,3 +1045,118 @@ limit is required. See [[API-Metering]] for the shared ledger lifecycle.
   failure stage; the previous valid catalog remains active.
 - **Quota denied:** inspect the user's active `api_member`, related `api_plan`,
   and the generic `api_quota` bucket for the named metric/window.
+
+## Model guardrails
+
+Set `llm_model.guardrails` through the ordinary model resource API. Each public
+model owns its policy, so two models may use the same provider/upstream with
+different rules. All deployments of the requested public model, including retry
+and fallback routes, retain its policy. Model execute permission allows inference;
+model update permission controls policy changes. Grant update only to accounts
+trusted to configure that model. No extra guardrail entity is required.
+
+The field is a JSON array (default `[]`). Like the other JSON configuration columns,
+it can be supplied as a JSON-encoded string in `data.attributes`. For example,
+this field value requires `support` AND either `ticket` OR `case`:
+
+```json
+[
+  {"name":"support","kind":"phrase","priority":0,"config":{"mode":"allow","patterns":["support"],"case_sensitive":false}},
+  {"name":"context","kind":"phrase","priority":1,"config":{"mode":"allow","patterns":["ticket","case"],"case_sensitive":false}}
+]
+```
+
+Each entry requires a unique, nonempty model-local `name` and a `kind`. Available
+checker configurations are:
+
+| Kind | `config` fields | Behavior |
+|---|---|---|
+| `phrase` | `mode`: `allow`/`deny`, nonempty `patterns`, optional `case_sensitive` (false) | Any pattern matches by substring; allow requires a match, deny forbids a match. |
+| `regex` | `mode`: `allow`/`deny`, nonempty `patterns` | Any Go regular expression may match; use expression syntax such as `(?i)` for case handling. Invalid patterns reject activation. |
+| `bounds` | positive `max_input_tokens` and/or `max_output_tokens` | Input-phase admission control on estimated input tokens and normalized requested output budget; does not truncate input or guarantee actual generated length. |
+| `http` | `endpoint`, optional `allow_insecure` and `allow_private_network` (false) | POST extracted text to an external policy service. HTTPS is required unless explicitly relaxed; private networks require a separate explicit opt-in. Redirects are rejected. |
+
+Common fields are `phase` (`input` by default, `output`, or `both`), `priority`
+(default 0, ascending), `timeout_ms` (default 1000, positive integer), `fail_mode`
+(`closed` by default or `open`), `audit_only` (false), and `enable` (true).
+Defaults apply to omitted fields; null fields, explicit empty phase/failure mode,
+and zero evaluation timeout are invalid.
+Ties in priority use stable internal model/name identifiers. An evaluation error
+fails closed unless `fail_mode: "open"`; an ordinary deny still rejects with that
+mode. `audit_only: true` records the outcome without enforcing deny/error.
+Unknown kinds/fields and malformed checker configuration reject catalog activation,
+including malformed disabled entries. Removing all entries restores `[]` behavior.
+
+All enabled entries must pass. Multiple allow rules implement required-all;
+patterns within an allow rule implement required-any. A deny rule forbids any
+listed phrase. Full mixed Boolean expressions such as `contains(A) OR NOT
+contains(X)` are unsupported by this bundled library and must not be supplied as
+an expression payload. That library work is tracked in
+[llmgateway #2](https://github.com/daptin/llmgateway/issues/2).
+
+The library extracts text from the canonical request, including conversation
+messages, Responses instructions/input, tool descriptions and arguments, and
+embedding text. A required phrase is a content filter, not proof of application
+identity. Input checks run after model authorization and normalization, before
+cache lookup, inference admission, and provider work. HTTP, streaming input,
+actions, scheduled actions, batches, and durable agents share enforcement.
+
+Bounds supports input phase only. Phrase, regex, and HTTP output rules work for
+non-streaming inference; an output/both rule with these checkers rejects streaming
+before contacting the model provider. Output rejection happens after inference and
+can incur provider charges; usage is still settled. The gateway does not buffer
+arbitrary streams to circumvent checker capability restrictions.
+
+An HTTP policy endpoint receives JSON with `request_id`, `operation`, `phase`,
+and `text`, and returns `{"allowed":true}` or
+`{"allowed":false,"reason":"policy"}`. Configuring it explicitly authorizes
+transmitting that extracted text to the endpoint. Responses are limited to 64 KiB;
+non-2xx, malformed/oversized responses, and timeouts are evaluation errors. HTTP
+policies disable response-cache eligibility because their decisions may change.
+Guardrail telemetry contains identifiers, phase, and outcome; it adds no prompt or
+response retention. Existing explicitly configured usage-payload capture remains
+controlled by metering configuration.
+
+Model edits use existing resource events and 27–33 second reconciliation. Nodes
+activate valid candidates independently; in-flight requests retain their snapshot.
+Invalid candidates retain the last active configuration and expose degraded
+readiness. Correct the model JSON to activate a new candidate. On first startup,
+an invalid catalog prevents gateway initialization because no last-good runtime
+exists. A policy change is not an instantaneous fleet-wide revocation.
+
+## Model output defaults
+
+Use the existing `llm_model.default_parameters` JSON field for output budgets.
+Configure only operations declared on that model:
+
+```json
+{
+  "chat": {"max_completion_tokens": 80},
+  "responses": {"max_output_tokens": 80},
+  "text_completion": {"max_tokens": 80}
+}
+```
+
+Explicit client token limits take precedence over the model defaults; supported
+aliases normalize through the library. A default is not a hard maximum. Use an
+input-phase bounds guardrail when excessive requested output budgets should be
+rejected. Two public models can share the same upstream with different defaults,
+and ordinary model edits reload without restarting the server. Models without an
+output default use the bundled 4096-token text output budget. Admission reserves
+the effective output budget, including explicit client limits. Execute permission
+grants inference; update permission controls these defaults and guardrails. The
+active account also needs model execute permission when invoking through an action. `SWITCH_USER` selects the
+account whose persisted memberships authorize inference and whose quota/usage
+is charged; temporary privileges for backend action outcomes grant no model access.
+
+## Scoped reliability policy
+
+Retry/backoff, invocation/stream deadlines, and cache policy belong to the public
+model; circuit policy belongs to a deployment. This work adds no backend
+configuration settings. The current bundled library does not yet expose those scoped
+policies in its catalog, so they retain library behavior rather than introducing
+resource fields that have no effect. Scoped configuration is tracked in
+[llmgateway #3](https://github.com/daptin/llmgateway/issues/3). Existing deployment
+request/connect timeouts, concurrency, rates, pricing, and health controls remain
+available through `llm_deployment`, and existing model cache capability flags
+remain available through `llm_model`.

@@ -1,10 +1,17 @@
 package actions
 
 import (
+	"database/sql"
+	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/daptin/daptin/server/actionresponse"
+	"github.com/daptin/daptin/server/auth"
+	"github.com/daptin/llmgateway/contract"
+	"github.com/jmoiron/sqlx"
+	_ "github.com/mattn/go-sqlite3"
 )
 
 func TestLLMChatActionRejectsUnsupportedActionShapesBeforeInvocation(t *testing.T) {
@@ -26,5 +33,33 @@ func TestLLMChatActionRejectsUnsupportedActionShapesBeforeInvocation(t *testing.
 				t.Fatalf("failures = %v, want %q", failures, test.want)
 			}
 		})
+	}
+}
+
+func TestLLMActionRejectsSpentTransactionBeforeInvocation(t *testing.T) {
+	database, err := sqlx.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	for _, commit := range []bool{true, false} {
+		transaction, err := database.Beginx()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if commit {
+			err = transaction.Commit()
+		} else {
+			err = transaction.Rollback()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A nil gateway is intentional: a spent transaction must fail before
+		// any gateway invocation.
+		_, err = invokeLLMAction(nil, nil, map[string]interface{}{"sessionUser": &auth.SessionUser{}, "httpRequest": httptest.NewRequest("POST", "/action/world/test", nil)}, transaction, contract.Request{})
+		if !errors.Is(err, sql.ErrTxDone) {
+			t.Fatalf("spent transaction commit=%v: %v", commit, err)
+		}
 	}
 }

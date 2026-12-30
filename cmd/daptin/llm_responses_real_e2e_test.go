@@ -100,9 +100,9 @@ func TestLLMStoredResponsesRealE2E(t *testing.T) {
 	// Sharing is governed by persisted resource/group relations, independently of model execution.
 	otherReference := accessGroupsE2EFindResourceID(t, f.Client, f.URL, admin, "user_account", "email", "stateful-other@test.local")
 	group := accessGroupsE2ECreateUsergroup(t, f.Client, f.URL, admin, "history-readers")
-	accessGroupsE2ECreateJoin(t, f.Client, f.URL, admin, "user_account_user_account_id_has_usergroup_usergroup_id", map[string]interface{}{"user_account_id": otherReference, "usergroup_id": group}, 0)
-	relation := accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "api_usage_api_usage_id_has_usergroup_usergroup_id", map[string]interface{}{"api_usage_id": reference, "usergroup_id": group})
-	accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/api_usage_api_usage_id_has_usergroup_usergroup_id/"+relation, admin, accessGroupsE2ERecordPayload("api_usage_api_usage_id_has_usergroup_usergroup_id", relation, map[string]interface{}{"permission": int64(auth.GroupRead | auth.GroupPeek)}), 200)
+	accessGroupsE2EAssertStatus(t, f.Client, http.MethodPost, f.URL+"/api/user_account/"+otherReference+"/relationships/usergroup_id", admin,
+		map[string]interface{}{"data": []map[string]string{{"type": "usergroup", "id": group}}}, http.StatusNoContent)
+	accessGroupsE2ESetGrantPermission(t, f.Client, f.URL, admin, "api_usage", reference, group, auth.GroupRead|auth.GroupPeek)
 	accessGroupsE2ERequestJSON(t, f.Client, http.MethodGet, f.URL+"/v1/responses/"+reference, other, nil, 200)
 	mu.Lock()
 	before = len(received)
@@ -113,13 +113,13 @@ func TestLLMStoredResponsesRealE2E(t *testing.T) {
 		t.Error("relation permission denial reached provider")
 	}
 	mu.Unlock()
-	accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/api_usage_api_usage_id_has_usergroup_usergroup_id/"+relation, admin, accessGroupsE2ERecordPayload("api_usage_api_usage_id_has_usergroup_usergroup_id", relation, map[string]interface{}{"permission": int64(auth.GroupRead | auth.GroupPeek | auth.GroupRefer)}), 200)
+	accessGroupsE2ESetGrantPermission(t, f.Client, f.URL, admin, "api_usage", reference, group, auth.GroupRead|auth.GroupPeek|auth.GroupRefer)
 	fork := call(other, map[string]interface{}{"model": "history-model", "input": "shared context", "previous_response_id": reference, "store": true, "max_output_tokens": 16}, 200)
 	forkID, _ := transportE2EPath(fork, "id")
 	forkRow := accessGroupsE2ERequestJSON(t, f.Client, http.MethodGet, f.URL+"/api/api_usage/"+forkID.(string), admin, nil, 200)
 	assertTransportE2EString(t, forkRow, "data.attributes.user_account_id", otherReference)
 	accessGroupsE2ERequestJSON(t, f.Client, http.MethodDelete, f.URL+"/v1/responses/"+forkID.(string), other, nil, 200)
-	accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/api_usage_api_usage_id_has_usergroup_usergroup_id/"+relation, admin, accessGroupsE2ERecordPayload("api_usage_api_usage_id_has_usergroup_usergroup_id", relation, map[string]interface{}{"permission": 0}), 200)
+	accessGroupsE2ESetGrantPermission(t, f.Client, f.URL, admin, "api_usage", reference, group, auth.None)
 	call(other, map[string]interface{}{"model": "history-model", "input": "share revoked", "previous_response_id": reference}, 404)
 	// Restart with a different provider endpoint; history must come from SQL resources.
 	var secondProviderCalls atomic.Int64

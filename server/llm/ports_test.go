@@ -284,3 +284,51 @@ func TestRunBudgetRejectsUnknownExposureAndPricesBeforeAdmission(t *testing.T) {
 		t.Fatalf("missing price: %v", err)
 	}
 }
+
+func TestMeteringFinalizationHonorsDatabaseWaitDeadline(t *testing.T) {
+	for _, complete := range []bool{true, false} {
+		t.Run(fmt.Sprint(complete), func(t *testing.T) {
+			database, cruds, _, _ := newCatalogTestResources(t)
+			metering := daptinMetering{cruds: cruds, service: resource.NewMeteringService(&cruds)}
+			token, err := metering.Admit(context.Background(), contract.Admission{RequestID: "bounded-finalization", Operation: contract.OperationChat})
+			if err != nil {
+				t.Fatal(err)
+			}
+			database.SetMaxOpenConns(1)
+			held, err := database.Beginx()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				if complete {
+					done <- metering.Complete(ctx, contract.Completion{Token: token, Status: "succeeded", HTTPStatus: 200})
+				} else {
+					done <- metering.Cancel(ctx, contract.Cancellation{Token: token, Reason: "test"})
+				}
+			}()
+			select {
+			case err := <-done:
+				_ = held.Rollback()
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("finalization returned %v", err)
+				}
+			case <-time.After(200 * time.Millisecond):
+				_ = held.Rollback()
+				<-done
+				t.Fatal("finalization ignored its deadline waiting for a database connection")
+			}
+			tx, err := database.Beginx()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			rows, _, err := cruds["api_usage"].GetRowsByWhereClauseWithTransaction("api_usage", nil, tx)
+			if err != nil || len(rows) != 1 || resource.StringOrEmpty(rows[0]["state"]) != "held" {
+				t.Fatalf("expired finalization falsely settled usage: %#v %v", rows, err)
+			}
+		})
+	}
+}

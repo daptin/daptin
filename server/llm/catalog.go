@@ -120,6 +120,14 @@ func (source *daptinCatalog) Load(ctx context.Context, after uint64) (catalog.Do
 			DefaultParameters:          []byte(resource.StringOrEmpty(row["default_parameters"])),
 			UnsupportedParameterPolicy: resource.StringOrEmpty(row["unsupported_parameter_policy"]), Enabled: true,
 		}
+		policies, err := modelGuardrails(modelID, resource.StringOrEmpty(row["guardrails"]))
+		if err != nil {
+			return catalog.Document{}, fmt.Errorf("decode LLM model %q guardrails: %w", name, err)
+		}
+		for _, policy := range policies {
+			model.GuardrailIDs = append(model.GuardrailIDs, policy.ID)
+		}
+		document.Guardrails = append(document.Guardrails, policies...)
 		document.Models = append(document.Models, model)
 		modelIDsByName[name] = modelID
 		fallbacks[modelID] = fallbackNames

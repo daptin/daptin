@@ -1,7 +1,6 @@
 package actions
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -108,25 +107,33 @@ func NewLLMChatPerformer(cruds map[string]*resource.DbResource, gateway *llm.Gat
 }
 
 func invokeLLMAction(gateway *llm.Gateway, cruds map[string]*resource.DbResource, input map[string]interface{}, transaction *sqlx.Tx, request contract.Request) (contract.Response, error) {
-	user, _ := input["sessionUser"].(*auth.SessionUser)
-	ctx := context.Background()
-	if httpRequest, _ := input["httpRequest"].(*http.Request); httpRequest != nil {
-		ctx = httpRequest.Context()
+	// The action dispatcher supplies both values for every performer invocation.
+	user := *input["sessionUser"].(*auth.SessionUser)
+	ctx := input["httpRequest"].(*http.Request).Context()
+	// Outcome elevation does not grant model entitlement. Membership belongs
+	// to the active account's persisted relationships, including SWITCH_USER.
+	groups, err := auth.LoadUserGroups(transaction, user.UserId, user.UserReferenceId)
+	if err != nil {
+		return contract.Response{}, err
 	}
-	if transaction != nil {
-		if err := transaction.Commit(); err != nil {
-			return contract.Response{}, err
-		}
+	user.Groups = groups
+	if err := transaction.Commit(); err != nil {
+		return contract.Response{}, err
 	}
-	response, invokeErr := gateway.Invoke(ctx, user, request)
-	if transaction != nil {
-		newTransaction, err := cruds["world"].Connection().Beginx()
-		if err != nil {
-			return contract.Response{}, err
-		}
-		*transaction = *newTransaction
+	response, invokeErr := gateway.Invoke(ctx, &user, request)
+	// Failed inference ends this action. Do not allocate a continuation
+	// transaction that callers with a deferred rollback of the original cannot
+	// release after its embedded sql.Tx has been replaced.
+	if invokeErr != nil {
+		return response, invokeErr
 	}
-	return response, invokeErr
+	newTransaction, err := cruds["world"].BeginTransaction(ctx)
+	if err != nil {
+		return contract.Response{}, err
+	}
+	*transaction = *newTransaction
+
+	return response, nil
 }
 
 func gatewayUsageResponse(usage contract.Usage) map[string]interface{} {

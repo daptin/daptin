@@ -4213,6 +4213,8 @@ var StandardTables = []table_info.TableInfo{
 				ColumnDescription: "Ordered public-model fallback names."},
 			{Name: "default_parameters", ColumnName: "default_parameters", ColumnType: "json", DataType: "text", DefaultValue: "'{}'",
 				ColumnDescription: "Operation-scoped default request parameters."},
+			{Name: "guardrails", ColumnName: "guardrails", ColumnType: "json", DataType: "text", DefaultValue: "'[]'",
+				ColumnDescription: "Model-owned guardrail definitions enforced by the shared gateway."},
 			{Name: "unsupported_parameter_policy", ColumnName: "unsupported_parameter_policy", ColumnType: "label", DataType: "varchar(20)", DefaultValue: "'reject'"},
 			{Name: "enable", ColumnName: "enable", ColumnType: "truefalse", DataType: "bool", DefaultValue: "true", IsNullable: false, IsIndexed: true},
 		},

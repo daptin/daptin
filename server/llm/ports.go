@@ -104,7 +104,7 @@ func (metering daptinMetering) Admit(ctx context.Context, admission contract.Adm
 	}
 	requestBytes := len(requestBody)
 	metadata := map[string]interface{}{"model_id": admission.ModelID, "operation": admission.Operation, "payload_format": "llm.canonical.v1", "pricing_revision": admission.PricingRevision, "exposure_quotes": admission.Quotes}
-	transaction, err := metering.cruds["api_usage"].Connection().Beginx()
+	transaction, err := metering.cruds["api_usage"].BeginTransaction(ctx)
 	if err != nil {
 		return contract.ReservationToken{}, fmt.Errorf("begin metering admission: %w", err)
 	}
@@ -176,7 +176,7 @@ func (metering daptinMetering) terminalize(ctx context.Context, token contract.R
 		return nil
 	}
 	user := daptinSessionUser(ctx)
-	transaction, err := metering.cruds["api_usage"].Connection().Beginx()
+	transaction, err := metering.cruds["api_usage"].BeginTransaction(ctx)
 	if err != nil {
 		return fmt.Errorf("begin metering terminalization: %w", err)
 	}
