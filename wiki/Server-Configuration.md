@@ -155,7 +155,8 @@ curl http://localhost:6336/aggregate/user_account \
 
 ## Runtime Configuration API
 
-Config values are stored in database. Most take effect immediately, some require restart.
+Config values are stored in the database. When a change takes effect depends on
+the setting's consumer; startup-loaded settings require a restart.
 The buffered HTTP request-body limit takes effect after a restart; see
 [[Configuration#buffered-request-bodies|Buffered request bodies]].
 
@@ -233,9 +234,12 @@ After deletion, GET returns HTTP 404.
 
 ## What Requires Restart
 
-Process restarts are managed externally through Kubernetes, Docker, systemd, or another process supervisor.
+Use the administrator-only [[Admin-Actions#restarting-daptin|restart action]] to
+apply startup-loaded configuration, or restart through the process supervisor.
+Changes to process arguments or environment also require updating that external
+configuration.
 
-### Requires HARD Restart (stop and start process)
+### Requires Restart
 
 - Enabling/disabling GraphQL (`graphql.enable`)
 - Any route-level changes
@@ -244,13 +248,16 @@ Process restarts are managed externally through Kubernetes, Docker, systemd, or 
 - Database connection changes
 - Database pool environment variables (see [[Database-Setup#connection-pool]])
 - `limit.max_connections` (maximum concurrent HTTP requests across this server process)
+- LLM body ceiling and probe concurrency (`llm.http.max_body_bytes`, `llm.health_probe_workers`); see [settings and bounds](#llm-transport-ceiling-and-probe-concurrency)
 - HTTP header, idle, and buffered-body timeout changes (`http.read_header_timeout_seconds`, `http.idle_timeout_seconds`, `http.buffered_request_timeout_seconds`)
 
 ### Takes Effect Immediately
 
 - `jwt.token.life.hours` - New tokens use new value
 - `gzip.enable` - Compression
-- Custom config values you create
+
+Application-defined keys take effect when their consumer reads them; storing a
+value does not itself activate new behavior.
 
 ### HTTP connection deadlines
 
@@ -295,6 +302,41 @@ existing behavior. This setting does not impose a server-wide body or response
 deadline on other protocols. Header and idle deadlines alone do not limit how
 long an active request body can take; apply appropriate network controls to
 other exposed streaming services.
+
+### LLM transport ceiling and probe concurrency
+
+These two individual `backend` settings take effect when the runtime starts.
+Changing them through the administrator-only config API requires a runtime
+restart through the existing `world/restart_daptin` action, or a process restart.
+
+| Key | Default | Valid values | Scope |
+|---|---|---|---|
+| `llm.http.max_body_bytes` | `16777216` (16 MiB) | Positive integer bytes, up to `9223372036854775807` | Raw LLM HTTP request-body ceiling, including JSON inference, multipart uploads and batch creation. |
+| `llm.health_probe_workers` | `8` | Integer `1`–`64` | Aggregate health-probe concurrency across eligible deployments in this runtime. |
+
+Missing settings are initialized to these defaults. Invalid stored values prevent
+gateway startup; they are not silently replaced. Config writes store the value,
+and validation occurs at startup. A running gateway retains its captured settings.
+
+For example, set a 32 MiB body ceiling with the existing config endpoint:
+
+```bash
+curl -X PUT http://localhost:6336/_config/backend/llm.http.max_body_bytes \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: text/plain" \
+  --data '33554432'
+```
+
+Oversized LLM HTTP bodies return **413** before inference or file/batch creation.
+The body ceiling protects parsing before a model is known; it does not set a
+model's input-token policy or change direct action/agent invocation limits.
+Probe concurrency does not alter deployment-specific probe enablement, interval,
+timeout or failure thresholds. Normal requests continue to use the same gateway
+while probes run.
+
+Inference deadlines remain on `llm_model.invocation_policy`; this adds no global
+inference timeout. For model/deployment policies and the current keepalive and
+finalization defaults, see [[LLM-Providers#scoped-invocation-and-circuit-settings]].
 
 ---
 

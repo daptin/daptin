@@ -179,6 +179,8 @@ The next request includes the original assistant message with its `tool_calls`,
 followed by one `role: "tool"` message per call. Each result's `tool_call_id`
 matches the proposal's `id`. Send the tools on every turn. Preserve all fields
 in the assistant message, including any provider-specific continuation metadata.
+Assistant text can be empty or null alongside valid calls; see
+[tool-call continuation](https://github.com/daptin/daptin/wiki/LLM-Providers#tool-call-continuation).
 
 ## 4. Move the loop into your WebUI
 

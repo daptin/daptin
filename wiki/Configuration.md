@@ -43,6 +43,8 @@ curl http://localhost:6336/_config/backend/graphql.enable \
 | `graphql.enable` | bool | false | Enable GraphQL endpoint |
 | `graphql.max_request_bytes` | integer | 10485760 | Maximum GraphQL POST body in bytes (1–67108864); restart after changing |
 | `http.max_buffered_request_bytes` | integer | 10485760 | Maximum body for actions, JSON:API writes, integration operations, and event starts in bytes (1–16777216); restart after changing. Oversized requests receive HTTP 413. Streaming asset uploads are unaffected. |
+| `llm.http.max_body_bytes` | integer | 16777216 | Raw LLM HTTP body ceiling in bytes; restart after changing. See [[Server-Configuration#llm-transport-ceiling-and-probe-concurrency]]. |
+| `llm.health_probe_workers` | integer | 8 | Aggregate health-probe workers per runtime; restart after changing. See [[Server-Configuration#llm-transport-ceiling-and-probe-concurrency]]. |
 | `mail.max_draft_request_bytes` | integer | 50331648 | Separate buffered JSON limit for authenticated `POST /action/mail_account/draft_save` (1–50331648); restart after changing. Guest requests and all other actions keep the general HTTP limit. Decoded and serialized MIME have separate limits. |
 | `gzip.enable` | bool | true | Enable negotiated GZIP compression for API, dashboard, and hosted-site responses; restart after changing |
 | `limit.rate` | JSON object | `{"version":"1","limits":{}}` | Per-path requests in a one-second UTC window; see [[Rate-Limiting]] |

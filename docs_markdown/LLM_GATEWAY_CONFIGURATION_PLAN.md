@@ -19,7 +19,8 @@ identity, model authorization and metering lifecycle.
 | `llm_model.invocation_policy` | Retry attempts/backoff, invocation and stream deadlines, cache budgets. |
 | `llm_deployment` | Existing routing, pricing, rate/concurrency, request/connect and health controls. |
 | `llm_deployment.circuit` | Circuit failure threshold, window and cooldown. |
-| Library runtime | Existing shared infrastructure defaults; no new backend configuration entry. |
+| Server backend configuration | Raw HTTP body ceiling and aggregate health-probe worker count only. |
+| Library runtime | Bundled keepalive/finalization defaults until model-owned support is released. |
 
 There is one engine per gateway, composed in the existing lifecycle. HTTP calls,
 REST/GraphQL actions, schedules, agents and batch items converge at the library
@@ -107,7 +108,28 @@ completed accounting.
 - Agent tools exercise both empty-string and null assistant content through saved
   canonical history and subsequent tool-result continuation (llmgateway #1).
 
-No library blocker remains for this revised scope. Server-wide tuning requested
-in parts of #395/#397 remains outside the revised resource-policy scope; bundled
-infrastructure defaults are retained. No live installation or persistent OS
-service is modified.
+## Follow-up ownership mapping (#395/#397)
+
+The Daptin follow-up exposes only the raw HTTP body ceiling and
+aggregate probe-worker count through existing individual backend settings. See
+[Server Configuration](../wiki/Server-Configuration.md#llm-transport-ceiling-and-probe-concurrency)
+for defaults, bounds and restart behavior. Resource policies still reload through
+the catalog; no LLM config blob or global inference timeout is introduced.
+
+- Stream keepalive belongs to the requested public model. Library support is
+  tracked in [llmgateway #4](https://github.com/daptin/llmgateway/issues/4).
+- Finalization budgets belong to the requested model's invocation policy, covering
+  its completion/cancellation across deployments. Library support is tracked in
+  [llmgateway #5](https://github.com/daptin/llmgateway/issues/5).
+- Until those contracts are released, retain the existing 15-second keepalive and
+  5-second finalization defaults. Do not persist unsupported model fields or add
+  global overrides for them.
+- Inference uses the existing model-owned invocation deadline. Per-deployment
+  probe configuration remains in `llm_deployment.health_check`.
+
+The follow-up tests default initialization and invalid startup configuration,
+configured aggregate probe concurrency, cancellation and continued inference,
+and real SQLite/PostgreSQL admin config writes and restart behavior. Oversized
+JSON and multipart bodies reject before provider calls or inference reservations.
+Action and permission behavior is unchanged. No live installation or persistent
+OS service is modified.

@@ -24,8 +24,10 @@ the gateway handles model access, routing and inference metering.
 Configuration uses ordinary Daptin resources and relationships:
 
 - `llm_provider` describes one provider account and links to a `credential`;
-- `llm_model` defines a public model name and its allowed capabilities;
-- `llm_deployment` maps a public model to an upstream provider/model;
+- `llm_model` defines a public model name, capabilities, [guardrails](#model-guardrails),
+  [output defaults](#model-output-defaults), and [invocation policy](#scoped-invocation-and-circuit-settings);
+- `llm_deployment` maps a public model to an upstream provider/model and owns
+  route-specific limits, health checks, and [circuit policy](#configure-a-deployment-circuit);
 - `api_plan`, `api_member`, `api_usage`, and `api_quota` provide generic
   metering for LLM and non-LLM workloads.
 
@@ -953,9 +955,19 @@ is no second web-search policy flag.
 `$llm.chat` and `$llm.embedding` use the same engine as HTTP. They apply the
 same strict request decoder, model authorization, route plan, provider call,
 costing, and generic metering. `$llm.chat` is non-streaming in action chains.
-After Daptin authorizes the containing action, its server-defined outcomes use
-the normal trusted action context. `SWITCH_USER` changes the active account for
-subsequent outcomes and their metering.
+After Daptin authorizes the containing action, its trusted outcomes run with
+administrator authority. Model checks use that effective context, so an authorized
+action may invoke a model its caller cannot invoke directly. This authority does
+not change usage ownership or bypass guardrails and quotas. `SWITCH_USER` selects
+the active account for subsequent outcomes and their metering.
+
+An LLM outcome commits earlier resource writes before entering the gateway;
+those writes are not undone if inference or a later outcome fails. After
+successful inference, subsequent resource writes run in a continuation
+transaction. If a later outcome causes the action to fail, its uncommitted
+continuation writes roll back; the completed provider call and inference usage
+remain. This applies through REST, GraphQL, scheduled actions, and agent action
+tools.
 
 ```yaml
 OutFields:
@@ -1042,9 +1054,16 @@ limit is required. See [[API-Metering]] for the shared ledger lifecycle.
   the selected provider returns canonical `web_search_call` items rather than a
   vendor-namespaced output type.
 - **Catalog reload rejected:** inspect `/llm/readyz` and logs for the stable
-  failure stage; the previous valid catalog remains active.
+  failure stage; the previous valid catalog remains active. See
+  [policy activation and reload behavior](#model-guardrails).
 - **Quota denied:** inspect the user's active `api_member`, related `api_plan`,
   and the generic `api_quota` bucket for the named metric/window.
+- **Guardrail rejection:** inspect the requested model's [guardrails](#model-guardrails).
+  Input rejection prevents inference; output rejection can still incur usage.
+- **Streaming rejected by policy:** output/both rules require streaming-capable
+  checkers; see [checker restrictions](#model-guardrails).
+- **Tool-call history rejected:** preserve assistant calls, matching results, and
+  provider metadata; see [tool-call continuation](#tool-call-continuation).
 
 ## Model guardrails
 
@@ -1162,12 +1181,8 @@ rejected. Two public models can share the same upstream with different defaults,
 and ordinary model edits reload without restarting the server. Models without an
 output default use the bundled 4096-token text output budget. Admission reserves
 the effective output budget, including explicit client limits. Execute permission
-grants inference; update permission controls these defaults and guardrails. The
-action handler authorizes a trusted action before elevating its outcomes to the
-administrator role. LLM performers reuse that effective action context, so an
-authorized action may invoke a model that its caller cannot invoke directly.
-`SWITCH_USER` selects the active account for subsequent outcomes and usage; action
-elevation does not change metering ownership or bypass guardrails and quotas.
+grants inference; update permission controls these defaults and guardrails. See
+[Daptin actions](#daptin-actions) for trusted execution context and `SWITCH_USER`.
 
 ## Scoped invocation and circuit settings
 
@@ -1178,23 +1193,35 @@ relationships between values, and overflowing durations reject activation. All
 `_ms` fields are integer milliseconds. Model update permission controls invocation
 policy; deployment update permission controls its circuit.
 
-For example, two public models sharing one provider can have different retry,
-cache and deadline settings:
+### Update a model
 
-```json
-{
-  "max_attempts": 2,
-  "base_retry_delay_ms": 100,
-  "max_retry_delay_ms": 1000,
-  "request_timeout_ms": 180000,
-  "first_event_timeout_ms": 30000,
-  "stream_idle_timeout_ms": 60000,
-  "cache_ttl_ms": 60000,
-  "cache_timeout_ms": 250,
-  "cache_fill_wait_ms": 5000,
-  "max_cache_entry_bytes": 8388608
-}
+Two public models sharing one provider can have different guardrails, output
+budgets, and invocation policies. Replace `MODEL_ID` with the public `data.id`
+from the model resource and use an account with model update permission:
+
+```bash
+curl -X PATCH http://localhost:6336/api/llm_model/MODEL_ID \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/vnd.api+json' \
+  -d '{
+    "data": {
+      "type": "llm_model",
+      "id": "MODEL_ID",
+      "attributes": {
+        "guardrails": "[{\"name\":\"support\",\"kind\":\"phrase\",\"config\":{\"mode\":\"allow\",\"patterns\":[\"support\"]}}]",
+        "default_parameters": "{\"chat\":{\"max_completion_tokens\":80}}",
+        "invocation_policy": "{\"max_attempts\":2,\"request_timeout_ms\":180000}"
+      }
+    }
+  }'
 ```
+
+This requires `support` in extracted input text, sets the default chat output
+budget to 80 tokens, and allows at most two attempts within a 180-second model
+invocation deadline. Explicit client output limits still take precedence over
+the default. Each supplied JSON field replaces its previous value; include
+existing rules, operation defaults, and policy values you want to retain.
+This update leaves model permissions and deployment settings unchanged.
 
 | Invocation field | Default | Meaning and bounds |
 |---|---|---|
@@ -1215,10 +1242,24 @@ after committing semantic output. Cache eligibility still uses the existing
 `exact_cache` capability and guardrail stability; zero TTL does not disable it.
 Existing output defaults remain in `default_parameters`.
 
-A deployment circuit can use:
+### Configure a deployment circuit
 
-```json
-{"failures": 3, "window_ms": 30000, "cooldown_ms": 15000}
+Use the deployment's public `data.id` and an account with deployment update
+permission. This changes only that route's circuit:
+
+```bash
+curl -X PATCH http://localhost:6336/api/llm_deployment/PRIMARY_DEPLOYMENT_ID \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/vnd.api+json' \
+  -d '{
+    "data": {
+      "type": "llm_deployment",
+      "id": "PRIMARY_DEPLOYMENT_ID",
+      "attributes": {
+        "circuit": "{\"failures\":3,\"window_ms\":30000,\"cooldown_ms\":15000}"
+      }
+    }
+  }'
 ```
 
 Defaults are 5 failures, a 30000 ms window and 15000 ms cooldown. The threshold
@@ -1235,7 +1276,15 @@ Inference uses the model deadline without an implicit protocol cap. Models, File
 Batches, and stored Response GET/DELETE requests have a two-minute context
 deadline. Server-wide HTTP read/body limits remain separate. Metering
 terminalization uses its existing bounded finalization context, so timeouts do not
-falsely report settled accounting. No `_config` entry is needed for these settings.
+falsely report settled accounting. Model invocation and deployment circuit
+policies live on these resources and need no `_config` entries. The raw HTTP body
+ceiling and aggregate health-probe worker pool are separate server infrastructure
+settings; see [[Server-Configuration#llm-transport-ceiling-and-probe-concurrency]].
+Stream keepalive remains 15 seconds and accounting finalization remains bounded
+to 5 seconds. Model-owned configuration for those two budgets is not yet supported;
+do not add them to `invocation_policy` or create global overrides.
+
+## Tool-call continuation
 
 The bundled llmgateway release also normalizes empty assistant text when valid
 tool calls are present. Both `content: ""` and `content: null` survive persisted

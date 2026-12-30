@@ -2771,6 +2771,19 @@ An inactive or missing membership does means no plan-defined maximum applies so 
 
 ## 10. Set operational limits
 
+### Set model content and reliability policies
+
+Use the public model ID from the earlier steps in the
+[model update example](https://github.com/daptin/daptin/wiki/LLM-Providers#update-a-model)
+to add a required-phrase guardrail, a default output budget, and a retry/deadline
+policy. [Guardrails](https://github.com/daptin/daptin/wiki/LLM-Providers#model-guardrails)
+can also combine allow/deny conditions with AND/OR. These policies belong to each
+public model even when models share an upstream. A
+[circuit policy](https://github.com/daptin/daptin/wiki/LLM-Providers#configure-a-deployment-circuit)
+belongs to a deployment. Valid resource edits reload without a server restart.
+The [HTTP body ceiling and probe-worker pool](https://github.com/daptin/daptin/wiki/Server-Configuration#llm-transport-ceiling-and-probe-concurrency)
+are separate startup settings; account quotas remain separate from both.
+
 ### Protect upstream deployments from overload
 
 You can also apply upstream limits on LLM Deployment to protect upstream from overloading/ratelimiting. For example:

@@ -19,7 +19,6 @@ import (
 	"github.com/daptin/llmgateway/adapter/openaicompat"
 	"github.com/daptin/llmgateway/catalog"
 	"github.com/daptin/llmgateway/contract"
-	"github.com/daptin/llmgateway/protocol/openai"
 	"github.com/go-redis/redis/v8"
 	log "github.com/sirupsen/logrus"
 )
@@ -46,6 +45,10 @@ func NewGateway(ctx context.Context, cruds map[string]*resource.DbResource, olri
 	}
 	if olricClient == nil {
 		return nil, errors.New("LLM gateway requires Daptin's Olric client")
+	}
+	engineOptions, protocolOptions, err := loadServerOptions(ctx, cruds["world"])
+	if err != nil {
+		return nil, err
 	}
 	counters, err := olricClient.NewDMap("llmgateway-counters")
 	if err != nil {
@@ -79,14 +82,14 @@ func NewGateway(ctx context.Context, cruds map[string]*resource.DbResource, olri
 		Responses: daptinResponses{cruds: cruds},
 		Counters:  coordination, Cache: olricResponseCache{values: cache},
 		Guardrails: guardrails, Telemetry: daptinTelemetry{}, Selector: gateway.RandomSelector{}, Clock: gateway.SystemClock{},
-	}, gateway.Options{})
+	}, engineOptions)
 	if err != nil {
 		return nil, err
 	}
 	files := daptinFiles{cruds: cruds}
-	handler, err := engine.Handler(gateway.HTTPOptions{Authenticator: daptinAuthenticator{}, Protocol: openai.Options{
-		Files: files, Batches: daptinBatches{cruds: cruds, files: files},
-	}})
+	protocolOptions.Files = files
+	protocolOptions.Batches = daptinBatches{cruds: cruds, files: files}
+	handler, err := engine.Handler(gateway.HTTPOptions{Authenticator: daptinAuthenticator{}, Protocol: protocolOptions})
 	if err != nil {
 		return nil, err
 	}

@@ -395,7 +395,8 @@ Accepted steps and attempts are the authoritative conversation history. Before
 inference, the worker reconstructs system instructions, initial user input, and
 ordered accepted model/tool results. Tool-call identifiers and provider continuation
 metadata remain attached to their original messages. Other attempts remain
-inspectable evidence and are not replayed into the conversation.
+inspectable evidence and are not replayed into the conversation. For assistant
+tool calls without text, see [[LLM-Providers#tool-call-continuation]].
 
 Claims, heartbeats and tool dispatch read projected control/operation fields;
 they do not load the whole conversation. Configuration is loaded once per worker

@@ -265,11 +265,18 @@ LLM actions use the same admit/complete/cancel lifecycle. Request types are
 operation-derived, for example `llm_chat`, `llm_embeddings`, and
 `llm_text_completion`.
 
-Model entitlement and quantity are independent gates. The active session must
-first pass the `llm_model` execute permission check through Daptin permissions.
-Metering then uses the signed-in account, or the persisted guest account for an
-unauthenticated request, to find an active `api_member` and related `api_plan`.
-Permission to execute a wrapper action does not bypass either gate.
+Model entitlement and quantity are independent gates. The `llm_model` execute
+check uses the effective Daptin session. For trusted action outcomes, this includes
+the administrator authority applied after the action handler authorizes the
+workflow. Such an action may invoke a model its caller cannot invoke directly.
+Metering still uses the active account's membership and plan; action elevation
+does not change quota or usage ownership. See [[LLM-Providers#daptin-actions]].
+
+Input guardrail rejection happens before inference admission and provider calls,
+so it creates no inference reservation. Output rejection follows provider work:
+that usage is recorded and consumes applicable quota. Separately metered wrapper
+actions retain their own lifecycle. See [[LLM-Providers#model-guardrails]] for
+policy configuration, evaluation errors, and audit-only behavior.
 
 Provider usage is normalized into named measures including:
 
