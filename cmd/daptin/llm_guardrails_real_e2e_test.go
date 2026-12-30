@@ -95,10 +95,10 @@ func TestLLMModelGuardrailsAllEntryPointsRealE2E(t *testing.T) {
 		t.Helper()
 		accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/llm_model/"+model, admin, accessGroupsE2ERecordPayload("llm_model", model, fields), 200)
 	}
-	patch(map[string]interface{}{"guardrails": fmt.Sprintf(`[{"name":"observe","kind":"http","priority":-1,"config":{"endpoint":%q,"allow_insecure":true,"allow_private_network":true}},{"name":"composed","kind":"composite","config":{"any":[{"kind":"phrase","config":{"mode":"allow","patterns":["ACCEPT"],"case_sensitive":true}},{"kind":"phrase","config":{"mode":"deny","patterns":["-deny"],"case_sensitive":true}}]}}]`, policyServer.URL), "permission": 0, "default_parameters": `{"chat":{"max_completion_tokens":80},"responses":{"max_output_tokens":80}}`})
+	patch(map[string]interface{}{"guardrails": fmt.Sprintf(`[{"name":"observe","kind":"http","priority":-1,"config":{"endpoint":%q,"allow_insecure":true,"allow_private_network":true}},{"name":"composed","kind":"composite","config":{"any":[{"kind":"phrase","config":{"mode":"allow","patterns":["ACCEPT"],"case_sensitive":true}},{"kind":"phrase","config":{"mode":"deny","patterns":["-deny"],"case_sensitive":true}}]}}]`, policyServer.URL), "permission": 0, "invocation_policy": `{"stream_keepalive_ms":10,"finalization_timeout_ms":1000}`, "default_parameters": `{"chat":{"max_completion_tokens":80},"responses":{"max_output_tokens":80}}`})
 	accessGroupsE2EGrantUsersExecute(t, f.Client, f.URL, admin, "llm_model", model)
 	accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "cloud_store", map[string]interface{}{"name": "guard-files", "store_type": "local", "store_provider": "local", "root_path": t.TempDir(), "store_parameters": "{}"})
-	accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/llm_model/"+model, caller, accessGroupsE2ERecordPayload("llm_model", model, map[string]interface{}{"guardrails": "[]"}), 403)
+	accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/llm_model/"+model, caller, accessGroupsE2ERecordPayload("llm_model", model, map[string]interface{}{"guardrails": "[]", "invocation_policy": `{"stream_keepalive_ms":1,"finalization_timeout_ms":1}`}), 403)
 	// File-store bindings apply at the owning restart.
 	f.Process.stopProcess()
 	f = startDaptinE2E(t, options)

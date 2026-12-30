@@ -19,11 +19,11 @@ import (
 )
 
 func TestResourceInvocationAndCircuitPolicyUnits(t *testing.T) {
-	policy, err := modelInvocationPolicy(`{"max_attempts":2,"base_retry_delay_ms":3,"max_retry_delay_ms":9,"request_timeout_ms":50,"first_event_timeout_ms":11,"stream_idle_timeout_ms":13,"cache_ttl_ms":100,"cache_timeout_ms":7,"cache_fill_wait_ms":17,"max_cache_entry_bytes":1234}`)
+	policy, err := modelInvocationPolicy(`{"max_attempts":2,"base_retry_delay_ms":3,"max_retry_delay_ms":9,"request_timeout_ms":50,"first_event_timeout_ms":11,"stream_idle_timeout_ms":13,"stream_keepalive_ms":19,"finalization_timeout_ms":23,"cache_ttl_ms":100,"cache_timeout_ms":7,"cache_fill_wait_ms":17,"max_cache_entry_bytes":1234}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := catalog.InvocationPolicy{MaxAttempts: 2, BaseRetryDelay: 3 * time.Millisecond, MaxRetryDelay: 9 * time.Millisecond, RequestTimeout: 50 * time.Millisecond, FirstEventTimeout: 11 * time.Millisecond, StreamIdleTimeout: 13 * time.Millisecond, CacheTTL: 100 * time.Millisecond, CacheTimeout: 7 * time.Millisecond, CacheFillWait: 17 * time.Millisecond, MaxCacheEntryBytes: 1234}
+	want := catalog.InvocationPolicy{MaxAttempts: 2, BaseRetryDelay: 3 * time.Millisecond, MaxRetryDelay: 9 * time.Millisecond, RequestTimeout: 50 * time.Millisecond, FirstEventTimeout: 11 * time.Millisecond, StreamIdleTimeout: 13 * time.Millisecond, StreamKeepalive: 19 * time.Millisecond, FinalizationTimeout: 23 * time.Millisecond, CacheTTL: 100 * time.Millisecond, CacheTimeout: 7 * time.Millisecond, CacheFillWait: 17 * time.Millisecond, MaxCacheEntryBytes: 1234}
 	if policy != want {
 		t.Fatalf("policy units: %+v", policy)
 	}
@@ -34,7 +34,7 @@ func TestResourceInvocationAndCircuitPolicyUnits(t *testing.T) {
 	if p, err := modelInvocationPolicy(`{}`); err != nil || p != (catalog.InvocationPolicy{}) {
 		t.Fatalf("omitted policy: %+v %v", p, err)
 	}
-	for _, raw := range []string{`null`, `[]`, `{"max_attempts":null}`, `{"request_timeout_ms":null}`, `{"request_timeout_ms":9223372036854775807}`, `{"request_timeout_ms":-9223372036854775808}`, `{"cache_timeout_ms":1.5}`, `{"extra":1}`} {
+	for _, raw := range []string{`null`, `[]`, `{"max_attempts":null}`, `{"stream_keepalive_ms":null}`, `{"finalization_timeout_ms":null}`, `{"stream_keepalive_ms":9223372036854775807}`, `{"finalization_timeout_ms":9223372036854775807}`, `{"request_timeout_ms":null}`, `{"request_timeout_ms":9223372036854775807}`, `{"request_timeout_ms":-9223372036854775808}`, `{"cache_timeout_ms":1.5}`, `{"extra":1}`} {
 		if _, err := modelInvocationPolicy(raw); err == nil {
 			t.Fatalf("accepted %s", raw)
 		}
@@ -129,7 +129,7 @@ func TestResourceScopedInvocationPoliciesComposeWithRoutingAndReload(t *testing.
 		}
 	}
 	revision := host.Status().Revision
-	for _, bad := range []string{`{"max_attempts":13}`, `{"cache_timeout_ms":-1}`, `{"request_timeout_ms":9223372036854775807}`} {
+	for _, bad := range []string{`{"stream_keepalive_ms":-1}`, `{"finalization_timeout_ms":-1}`, `{"max_attempts":13}`, `{"cache_timeout_ms":-1}`, `{"request_timeout_ms":9223372036854775807}`} {
 		patch("llm_model", other, map[string]interface{}{"invocation_policy": bad})
 		if err := host.Reload(context.Background()); err == nil || host.Status().Revision != revision {
 			t.Fatalf("invalid model policy accepted: %s %v", bad, err)

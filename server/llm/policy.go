@@ -43,16 +43,18 @@ func decodePolicyObject(raw string, destination interface{}) error {
 
 func modelInvocationPolicy(raw string) (catalog.InvocationPolicy, error) {
 	var fields struct {
-		MaxAttempts        int                `json:"max_attempts"`
-		BaseRetryDelay     policyMilliseconds `json:"base_retry_delay_ms"`
-		MaxRetryDelay      policyMilliseconds `json:"max_retry_delay_ms"`
-		RequestTimeout     policyMilliseconds `json:"request_timeout_ms"`
-		FirstEventTimeout  policyMilliseconds `json:"first_event_timeout_ms"`
-		StreamIdleTimeout  policyMilliseconds `json:"stream_idle_timeout_ms"`
-		CacheTTL           policyMilliseconds `json:"cache_ttl_ms"`
-		CacheTimeout       policyMilliseconds `json:"cache_timeout_ms"`
-		CacheFillWait      policyMilliseconds `json:"cache_fill_wait_ms"`
-		MaxCacheEntryBytes int                `json:"max_cache_entry_bytes"`
+		MaxAttempts         int                `json:"max_attempts"`
+		BaseRetryDelay      policyMilliseconds `json:"base_retry_delay_ms"`
+		MaxRetryDelay       policyMilliseconds `json:"max_retry_delay_ms"`
+		RequestTimeout      policyMilliseconds `json:"request_timeout_ms"`
+		FirstEventTimeout   policyMilliseconds `json:"first_event_timeout_ms"`
+		StreamIdleTimeout   policyMilliseconds `json:"stream_idle_timeout_ms"`
+		StreamKeepalive     policyMilliseconds `json:"stream_keepalive_ms"`
+		FinalizationTimeout policyMilliseconds `json:"finalization_timeout_ms"`
+		CacheTTL            policyMilliseconds `json:"cache_ttl_ms"`
+		CacheTimeout        policyMilliseconds `json:"cache_timeout_ms"`
+		CacheFillWait       policyMilliseconds `json:"cache_fill_wait_ms"`
+		MaxCacheEntryBytes  int                `json:"max_cache_entry_bytes"`
 	}
 	if err := decodePolicyObject(raw, &fields); err != nil {
 		return catalog.InvocationPolicy{}, err
@@ -60,6 +62,7 @@ func modelInvocationPolicy(raw string) (catalog.InvocationPolicy, error) {
 	return catalog.InvocationPolicy{
 		MaxAttempts: fields.MaxAttempts, BaseRetryDelay: time.Duration(fields.BaseRetryDelay), MaxRetryDelay: time.Duration(fields.MaxRetryDelay),
 		RequestTimeout: time.Duration(fields.RequestTimeout), FirstEventTimeout: time.Duration(fields.FirstEventTimeout), StreamIdleTimeout: time.Duration(fields.StreamIdleTimeout),
+		StreamKeepalive: time.Duration(fields.StreamKeepalive), FinalizationTimeout: time.Duration(fields.FinalizationTimeout),
 		CacheTTL: time.Duration(fields.CacheTTL), CacheTimeout: time.Duration(fields.CacheTimeout), CacheFillWait: time.Duration(fields.CacheFillWait), MaxCacheEntryBytes: fields.MaxCacheEntryBytes,
 	}, nil
 }

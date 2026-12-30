@@ -1210,7 +1210,7 @@ curl -X PATCH http://localhost:6336/api/llm_model/MODEL_ID \
       "attributes": {
         "guardrails": "[{\"name\":\"support\",\"kind\":\"phrase\",\"config\":{\"mode\":\"allow\",\"patterns\":[\"support\"]}}]",
         "default_parameters": "{\"chat\":{\"max_completion_tokens\":80}}",
-        "invocation_policy": "{\"max_attempts\":2,\"request_timeout_ms\":180000}"
+        "invocation_policy": "{\"max_attempts\":2,\"request_timeout_ms\":180000,\"stream_keepalive_ms\":10000,\"finalization_timeout_ms\":3000}"
       }
     }
   }'
@@ -1218,8 +1218,9 @@ curl -X PATCH http://localhost:6336/api/llm_model/MODEL_ID \
 
 This requires `support` in extracted input text, sets the default chat output
 budget to 80 tokens, and allows at most two attempts within a 180-second model
-invocation deadline. Explicit client output limits still take precedence over
-the default. Each supplied JSON field replaces its previous value; include
+invocation deadline. Client SSE heartbeats use a 10-second interval, and accounting
+finalization has a separate 3-second budget. Explicit client output limits still
+take precedence over the default. Each supplied JSON field replaces its previous value; include
 existing rules, operation defaults, and policy values you want to retain.
 This update leaves model permissions and deployment settings unchanged.
 
@@ -1231,6 +1232,8 @@ This update leaves model permissions and deployment settings unchanged.
 | `request_timeout_ms` | 120000 | Positive overall invocation deadline after model lookup, including streams. |
 | `first_event_timeout_ms` | 30000 | Positive first semantic stream event budget. |
 | `stream_idle_timeout_ms` | 60000 | Positive subsequent upstream stream read budget. |
+| `stream_keepalive_ms` | 15000 | Client SSE heartbeat interval during setup and between events; independent of upstream idle timeouts. |
+| `finalization_timeout_ms` | 5000 | Completion/cancellation accounting and stored-response write budget, independent of request cancellation. |
 | `cache_ttl_ms` | 300000 | Positive response-cache lifetime. |
 | `cache_timeout_ms` | 250 | Positive cache Get/Set/Delete operation budget. |
 | `cache_fill_wait_ms` | 5000 | Positive coalescing wait before independent inference through normal admission. |
@@ -1275,14 +1278,19 @@ Existing deployment request/connect timeouts still bound each upstream attempt.
 Inference uses the model deadline without an implicit protocol cap. Models, Files,
 Batches, and stored Response GET/DELETE requests have a two-minute context
 deadline. Server-wide HTTP read/body limits remain separate. Metering
-terminalization uses its existing bounded finalization context, so timeouts do not
+terminalization uses its captured model finalization budget, so timeouts do not
 falsely report settled accounting. Model invocation and deployment circuit
 policies live on these resources and need no `_config` entries. The raw HTTP body
 ceiling and aggregate health-probe worker pool are separate server infrastructure
 settings; see [[Server-Configuration#llm-transport-ceiling-and-probe-concurrency]].
-Stream keepalive remains 15 seconds and accounting finalization remains bounded
-to 5 seconds. Model-owned configuration for those two budgets is not yet supported;
-do not add them to `invocation_policy` or create global overrides.
+`stream_keepalive_ms` and `finalization_timeout_ms` use the same requested-model
+snapshot across retries, fallback, and reloads. Explicit values must be at least
+1 ms. Omitted/zero keepalive inherits the protocol's 15-second default; omitted/zero
+finalization inherits the 5-second default. Keepalive affects only HTTP SSE,
+including silent setup and gaps between events; it does not extend model or
+upstream stream deadlines. Finalization remains bounded after request cancellation,
+and expired accounting does not falsely report settled usage. No global override
+is needed for either field.
 
 ## Tool-call continuation
 

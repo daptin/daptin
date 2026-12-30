@@ -1,8 +1,8 @@
 # LLM gateway configuration and guardrail plan
 
-Status: implemented with llmgateway v0.1.1. The library dependencies for
+Status: implemented with llmgateway v0.1.2. The library dependencies for
 Boolean composition and scoped invocation/circuit settings are resolved in
-[the release](https://github.com/daptin/llmgateway/releases/tag/v0.1.1).
+[the release](https://github.com/daptin/llmgateway/releases/tag/v0.1.2).
 The canonical resource/API guide is [LLM-Providers.md](../wiki/LLM-Providers.md).
 
 ## Invariant and authorities
@@ -16,11 +16,11 @@ identity, model authorization and metering lifecycle.
 | `llm_provider` | Endpoint, credentials, adapter parameters and network access. |
 | `llm_model.default_parameters` | Existing operation-specific request/output defaults. |
 | `llm_model.guardrails` | Model-owned checker definitions, including composed conditions. |
-| `llm_model.invocation_policy` | Retry attempts/backoff, invocation and stream deadlines, cache budgets. |
+| `llm_model.invocation_policy` | Retry attempts/backoff, invocation and stream deadlines, SSE keepalive, accounting finalization and cache budgets. |
 | `llm_deployment` | Existing routing, pricing, rate/concurrency, request/connect and health controls. |
 | `llm_deployment.circuit` | Circuit failure threshold, window and cooldown. |
 | Server backend configuration | Raw HTTP body ceiling and aggregate health-probe worker count only. |
-| Library runtime | Bundled keepalive/finalization defaults until model-owned support is released. |
+| Library runtime | Existing shared infrastructure defaults; model policy overrides remain captured per invocation. |
 
 There is one engine per gateway, composed in the existing lifecycle. HTTP calls,
 REST/GraphQL actions, schedules, agents and batch items converge at the library
@@ -116,14 +116,16 @@ aggregate probe-worker count through existing individual backend settings. See
 for defaults, bounds and restart behavior. Resource policies still reload through
 the catalog; no LLM config blob or global inference timeout is introduced.
 
-- Stream keepalive belongs to the requested public model. Library support is
-  tracked in [llmgateway #4](https://github.com/daptin/llmgateway/issues/4).
-- Finalization budgets belong to the requested model's invocation policy, covering
-  its completion/cancellation across deployments. Library support is tracked in
-  [llmgateway #5](https://github.com/daptin/llmgateway/issues/5).
-- Until those contracts are released, retain the existing 15-second keepalive and
-  5-second finalization defaults. Do not persist unsupported model fields or add
-  global overrides for them.
+- `stream_keepalive_ms` belongs to the requested public model's invocation policy.
+  It controls client SSE heartbeats during setup and between events, retaining the
+  15-second protocol default when omitted. Library support for
+  [llmgateway #4](https://github.com/daptin/llmgateway/issues/4) is released in v0.1.2.
+- `finalization_timeout_ms` belongs to the same model policy, covering accounting
+  completion/cancellation and stored-response writes across deployments, independently
+  of request cancellation. It retains the 5-second default when omitted. Support for
+  [llmgateway #5](https://github.com/daptin/llmgateway/issues/5) is released in v0.1.2.
+- Both fields use existing strict integer-millisecond decoding, catalog validation,
+  reload and last-valid-snapshot behavior. No additional server config keys are added.
 - Inference uses the existing model-owned invocation deadline. Per-deployment
   probe configuration remains in `llm_deployment.health_check`.
 
@@ -131,5 +133,8 @@ The follow-up tests default initialization and invalid startup configuration,
 configured aggregate probe concurrency, cancellation and continued inference,
 and real SQLite/PostgreSQL admin config writes and restart behavior. Oversized
 JSON and multipart bodies reject before provider calls or inference reservations.
-Action and permission behavior is unchanged. No live installation or persistent
-OS service is modified.
+Resource-backed tests also verify independent finalization budgets on models
+sharing a provider under SQL-pool contention, no false settlement on timeout, and
+HTTP keepalive delivery while the provider is silent. Library tests cover fallback,
+in-flight reloads, cancellation, revocation and drain. Action and permission
+behavior is unchanged. No live installation or persistent OS service is modified.
