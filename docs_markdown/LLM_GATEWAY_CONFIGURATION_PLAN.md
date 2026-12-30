@@ -1,8 +1,8 @@
 # LLM gateway configuration and guardrail plan
 
-Status: implemented with llmgateway v0.1.2. The library dependencies for
+Status: implemented with llmgateway v0.1.3. The library dependencies for
 Boolean composition and scoped invocation/circuit settings are resolved in
-[the release](https://github.com/daptin/llmgateway/releases/tag/v0.1.2).
+[the release](https://github.com/daptin/llmgateway/releases/tag/v0.1.3).
 The canonical resource/API guide is [LLM-Providers.md](../wiki/LLM-Providers.md).
 
 ## Invariant and authorities
