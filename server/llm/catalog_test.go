@@ -113,7 +113,7 @@ func TestDaptinCatalogUsesCanonicalResourcesAndVersionFingerprint(t *testing.T) 
 		}
 	}
 
-	source := &daptinCatalog{cruds: cruds}
+	source := newTestCatalog(t, cruds)
 	document, err := source.Load(context.Background(), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -769,4 +769,13 @@ func waitForGatewayStatus(t *testing.T, host *Gateway, matches func(gateway.Stat
 	status := host.Status()
 	t.Fatalf("timed out waiting for gateway status; last status: %#v", status)
 	return status
+}
+
+func newTestCatalog(t testing.TB, cruds map[string]*resource.DbResource) *daptinCatalog {
+	t.Helper()
+	registry, err := newGuardrailRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &daptinCatalog{cruds: cruds, guardrails: registry}
 }

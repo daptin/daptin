@@ -19,7 +19,6 @@ import (
 	"github.com/daptin/llmgateway/adapter/openaicompat"
 	"github.com/daptin/llmgateway/catalog"
 	"github.com/daptin/llmgateway/contract"
-	"github.com/daptin/llmgateway/guardrail"
 	"github.com/daptin/llmgateway/protocol/openai"
 	"github.com/go-redis/redis/v8"
 	log "github.com/sirupsen/logrus"
@@ -69,15 +68,13 @@ func NewGateway(ctx context.Context, cruds map[string]*resource.DbResource, olri
 			return nil, err
 		}
 	}
-	guardrails := guardrail.NewRegistry()
-	for kind, factory := range guardrailFactories() {
-		if err := guardrails.Register(kind, factory); err != nil {
-			return nil, err
-		}
+	guardrails, err := newGuardrailRegistry()
+	if err != nil {
+		return nil, err
 	}
 	metering := daptinMetering{cruds: cruds, service: resource.NewMeteringService(&cruds)}
 	engine, err := gateway.New(gateway.Dependencies{
-		Catalog: &daptinCatalog{cruds: cruds}, Secrets: daptinSecrets{cruds: cruds}, Adapters: adapters,
+		Catalog: &daptinCatalog{cruds: cruds, guardrails: guardrails}, Secrets: daptinSecrets{cruds: cruds}, Adapters: adapters,
 		Authorizer: daptinAuthorizer{cruds: cruds}, Metering: metering,
 		Responses: daptinResponses{cruds: cruds},
 		Counters:  coordination, Cache: olricResponseCache{values: cache},

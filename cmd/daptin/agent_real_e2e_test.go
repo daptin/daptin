@@ -134,7 +134,12 @@ func TestAgentDurableInterfaceRealE2E(t *testing.T) {
 		tool := func(name string, args interface{}) {
 			finish = "tool_calls"
 			callID := fmt.Sprintf("call-%d", len(results))
-			message = map[string]interface{}{"role": "assistant", "content": nil, "tool_calls": []interface{}{map[string]interface{}{"id": callID, "type": "function", "function": map[string]interface{}{"name": name, "arguments": string(mustAgentJSON(args))}, "extra_content": map[string]interface{}{"google": map[string]interface{}{"thought_signature": "opaque-state/" + callID + "/+==\n"}}}}}
+			// Exercise both provider spellings through persisted agent continuation.
+			var content interface{}
+			if len(results)%2 == 0 {
+				content = ""
+			}
+			message = map[string]interface{}{"role": "assistant", "content": content, "tool_calls": []interface{}{map[string]interface{}{"id": callID, "type": "function", "function": map[string]interface{}{"name": name, "arguments": string(mustAgentJSON(args))}, "extra_content": map[string]interface{}{"google": map[string]interface{}{"thought_signature": "opaque-state/" + callID + "/+==\n"}}}}}
 		}
 		effectReference := ""
 		historyReference := ""

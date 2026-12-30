@@ -16,7 +16,11 @@ import (
 )
 
 func TestModelGuardrailsDefaultsAndNullFields(t *testing.T) {
-	if _, err := modelGuardrails("model", `null`); err == nil {
+	registry, err := newGuardrailRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := modelGuardrails("model", `null`, registry); err == nil {
 		t.Fatal("null guardrails treated as an array")
 	}
 	for _, field := range []string{"phase", "fail_mode", "timeout_ms", "enable", "audit_only", "priority", "config"} {
@@ -25,15 +29,15 @@ func TestModelGuardrailsDefaultsAndNullFields(t *testing.T) {
 			config = ""
 		}
 		raw := fmt.Sprintf(`[{"name":"null-field","kind":"phrase"%s,"%s":null}]`, config, field)
-		if _, err := modelGuardrails("model", raw); err == nil {
+		if _, err := modelGuardrails("model", raw, registry); err == nil {
 			t.Fatalf("null %s treated as omitted", field)
 		}
 	}
-	policies, err := modelGuardrails("model", `[{"name":"first","kind":"phrase","config":{"mode":"allow","patterns":["A"]}}]`)
+	policies, err := modelGuardrails("model", `[{"name":"first","kind":"phrase","config":{"mode":"allow","patterns":["A"]}}]`, registry)
 	if err != nil || len(policies) != 1 || !policies[0].Enabled || policies[0].FailMode != "closed" || policies[0].Phase != "input" || policies[0].Timeout != time.Second {
 		t.Fatalf("policy defaults: %#v %v", policies, err)
 	}
-	other, err := modelGuardrails("other", `[{"name":"first","kind":"phrase","config":{"mode":"allow","patterns":["A"]}}]`)
+	other, err := modelGuardrails("other", `[{"name":"first","kind":"phrase","config":{"mode":"allow","patterns":["A"]}}]`, registry)
 	if err != nil || other[0].ID == policies[0].ID {
 		t.Fatal("policy identity escaped model scope")
 	}
@@ -80,6 +84,7 @@ func TestModelGuardrailsCatalogAndInvocation(t *testing.T) {
 	for _, raw := range []string{
 		`[{"name":"","kind":"phrase","config":{"mode":"allow","patterns":["A"]}}]`,
 		`[{"name":"a","kind":"unknown","enable":false}]`,
+		`[{"name":"disabled-composite","kind":"composite","enable":false,"config":{"any":[{"kind":"regex","config":{"mode":"allow","patterns":["["]}}]}}]`,
 		`[{"name":"a","kind":"http","config":{"endpoint":"https://127.0.0.1/policy"}}]`,
 		`[{"name":"a","kind":"http","config":{"endpoint":"https://example.test/policy?key=secret"}}]`,
 		`[{"name":"a","kind":"http","config":{"endpoint":"https://user:secret@example.test/policy"}}]`,
@@ -170,6 +175,9 @@ func TestModelGuardrailsCatalogAndInvocation(t *testing.T) {
 		allowed            bool
 		providerCalls      int64
 	}{
+		{"mixed disjunction positive", `[{"name":"mixed","kind":"composite","config":{"any":[{"kind":"phrase","config":{"mode":"allow","patterns":["A"],"case_sensitive":true}},{"kind":"phrase","config":{"mode":"deny","patterns":["X"],"case_sensitive":true}}]}}]`, "A X", true, 1},
+		{"mixed disjunction negative", `[{"name":"mixed","kind":"composite","config":{"any":[{"kind":"phrase","config":{"mode":"allow","patterns":["A"],"case_sensitive":true}},{"kind":"phrase","config":{"mode":"deny","patterns":["X"],"case_sensitive":true}}]}}]`, "neither", true, 1},
+		{"mixed disjunction denial", `[{"name":"mixed","kind":"composite","config":{"any":[{"kind":"phrase","config":{"mode":"allow","patterns":["A"],"case_sensitive":true}},{"kind":"phrase","config":{"mode":"deny","patterns":["X"],"case_sensitive":true}}]}}]`, "X", false, 0},
 		{"required any", `[{"name":"any","kind":"phrase","config":{"mode":"allow","patterns":["A","B"],"case_sensitive":true}}]`, "A", true, 1},
 		{"required all", `[{"name":"a","kind":"phrase","config":{"mode":"allow","patterns":["A"],"case_sensitive":true}},{"name":"b","kind":"phrase","config":{"mode":"allow","patterns":["B"],"case_sensitive":true}}]`, "A", false, 0},
 		{"substring and default case", `[{"name":"substring","kind":"phrase","config":{"mode":"allow","patterns":["ALPHA"]}}]`, "alphabet", true, 1},
@@ -281,7 +289,7 @@ func TestModelGuardrailsCatalogAndInvocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Updates need no new fingerprint authority, and policy IDs stay internal.
-	source := &daptinCatalog{cruds: cruds}
+	source := newTestCatalog(t, cruds)
 	doc, err := source.Load(context.Background(), 0)
 	if err != nil {
 		t.Fatal(err)

@@ -15,10 +15,12 @@ import (
 	"github.com/daptin/daptin/server/resource"
 	"github.com/daptin/llmgateway/catalog"
 	"github.com/daptin/llmgateway/contract"
+	"github.com/daptin/llmgateway/guardrail"
 	"github.com/doug-martin/goqu/v9"
 )
 
 type daptinCatalog struct {
+	guardrails           *guardrail.Registry
 	cruds                map[string]*resource.DbResource
 	mu                   sync.Mutex
 	revision             uint64
@@ -120,7 +122,12 @@ func (source *daptinCatalog) Load(ctx context.Context, after uint64) (catalog.Do
 			DefaultParameters:          []byte(resource.StringOrEmpty(row["default_parameters"])),
 			UnsupportedParameterPolicy: resource.StringOrEmpty(row["unsupported_parameter_policy"]), Enabled: true,
 		}
-		policies, err := modelGuardrails(modelID, resource.StringOrEmpty(row["guardrails"]))
+		invocation, err := modelInvocationPolicy(resource.StringOrEmpty(row["invocation_policy"]))
+		if err != nil {
+			return catalog.Document{}, fmt.Errorf("decode LLM model %q invocation policy: %w", name, err)
+		}
+		model.Invocation = invocation
+		policies, err := modelGuardrails(modelID, resource.StringOrEmpty(row["guardrails"]), source.guardrails)
 		if err != nil {
 			return catalog.Document{}, fmt.Errorf("decode LLM model %q guardrails: %w", name, err)
 		}
@@ -191,8 +198,13 @@ func (source *daptinCatalog) Load(ctx context.Context, after uint64) (catalog.Do
 		if err := decodeCatalogObject(resource.StringOrEmpty(row["health_check"]), &health); err != nil {
 			return catalog.Document{}, fmt.Errorf("decode LLM deployment %q health check: %w", name, err)
 		}
+		circuit, err := deploymentCircuit(resource.StringOrEmpty(row["circuit"]))
+		if err != nil {
+			return catalog.Document{}, fmt.Errorf("decode LLM deployment %q circuit: %w", name, err)
+		}
 		document.Deployments = append(document.Deployments, catalog.Deployment{
-			ID: contract.ID(daptinid.InterfaceToDIR(row["reference_id"]).String()), Name: name,
+			Circuit: circuit,
+			ID:      contract.ID(daptinid.InterfaceToDIR(row["reference_id"]).String()), Name: name,
 			ModelID:       contract.ID(daptinid.InterfaceToDIR(row["llm_model_id"]).String()),
 			ProviderID:    contract.ID(daptinid.InterfaceToDIR(row["llm_provider_id"]).String()),
 			UpstreamModel: resource.StringOrEmpty(row["upstream_model"]), Operations: operations,

@@ -10,8 +10,8 @@ import (
 func TestLLMGatewayUsesCanonicalResourcesAndRelations(t *testing.T) {
 	requiredColumns := map[string][]string{
 		"llm_provider":   {"name", "provider_type", "base_url", "provider_parameters", "allow_insecure", "allow_private_network", "enable"},
-		"llm_model":      {"name", "operations", "capabilities", "routing_strategy", "fallback_models", "default_parameters", "guardrails", "unsupported_parameter_policy", "enable"},
-		"llm_deployment": {"name", "upstream_model", "operations", "priority", "weight", "request_timeout_ms", "connect_timeout_ms", "max_concurrency", "rpm", "tpm", "pricing", "parameters", "health_check", "enable"},
+		"llm_model":      {"name", "operations", "capabilities", "routing_strategy", "fallback_models", "default_parameters", "invocation_policy", "guardrails", "unsupported_parameter_policy", "enable"},
+		"llm_deployment": {"name", "upstream_model", "operations", "priority", "weight", "request_timeout_ms", "connect_timeout_ms", "max_concurrency", "rpm", "tpm", "pricing", "parameters", "health_check", "circuit", "enable"},
 		"llm_file":       {"purpose", "status", "status_details", "expires_at"},
 		"llm_batch":      {"endpoint", "completion_window", "status", "metadata", "errors", "request_counts", "output_expiration_seconds", "claim_expires_at"},
 		"llm_batch_item": {"line_number", "custom_id", "body", "status", "response_status", "response_request_id", "response_body"},

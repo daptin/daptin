@@ -72,7 +72,7 @@ func TestUnchangedCatalogReadsOnlyResourceVersions(t *testing.T) {
 	database, cruds, _, reference := newCatalogTestResources(t)
 	owner := &auth.SessionUser{UserId: 1, UserReferenceId: reference, Groups: auth.GroupPermissionList{{GroupReferenceId: cruds["world"].AdministratorGroupId}}}
 	catalogVersionFixtures(t, database, cruds, owner)
-	source := &daptinCatalog{cruds: cruds}
+	source := newTestCatalog(t, cruds)
 	first, err := source.Load(context.Background(), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func TestCatalogReconciliationDetectsResourceAndCredentialChanges(t *testing.T) 
 	database, cruds, _, reference := newCatalogTestResources(t)
 	owner := &auth.SessionUser{UserId: 1, UserReferenceId: reference, Groups: auth.GroupPermissionList{{GroupReferenceId: cruds["world"].AdministratorGroupId}}}
 	rows := catalogVersionFixtures(t, database, cruds, owner)
-	source := &daptinCatalog{cruds: cruds}
+	source := newTestCatalog(t, cruds)
 	current, err := source.Load(context.Background(), 0)
 	if err != nil {
 		t.Fatal(err)

@@ -1075,6 +1075,7 @@ checker configurations are:
 | `regex` | `mode`: `allow`/`deny`, nonempty `patterns` | Any Go regular expression may match; use expression syntax such as `(?i)` for case handling. Invalid patterns reject activation. |
 | `bounds` | positive `max_input_tokens` and/or `max_output_tokens` | Input-phase admission control on estimated input tokens and normalized requested output budget; does not truncate input or guarantee actual generated length. |
 | `http` | `endpoint`, optional `allow_insecure` and `allow_private_network` (false) | POST extracted text to an external policy service. HTTPS is required unless explicitly relaxed; private networks require a separate explicit opt-in. Redirects are rejected. |
+| `composite` | Nested `all`/`any` arrays with registered `kind`/`config` leaves | Combine conditions with AND/OR. Leaf matching, streaming support, and cache stability follow the existing checkers. |
 
 Common fields are `phase` (`input` by default, `output`, or `both`), `priority`
 (default 0, ascending), `timeout_ms` (default 1000, positive integer), `fail_mode`
@@ -1089,10 +1090,27 @@ including malformed disabled entries. Removing all entries restores `[]` behavio
 
 All enabled entries must pass. Multiple allow rules implement required-all;
 patterns within an allow rule implement required-any. A deny rule forbids any
-listed phrase. Full mixed Boolean expressions such as `contains(A) OR NOT
-contains(X)` are unsupported by this bundled library and must not be supplied as
-an expression payload. That library work is tracked in
-[llmgateway #2](https://github.com/daptin/llmgateway/issues/2).
+listed phrase. Use a `composite` entry for mixed Boolean conditions. This
+configuration permits `contains(A) OR NOT contains(X)`:
+
+```json
+[{"name":"mixed","kind":"composite","config":{"any":[
+  {"kind":"phrase","config":{"mode":"allow","patterns":["A"],"case_sensitive":true}},
+  {"kind":"phrase","config":{"mode":"deny","patterns":["X"],"case_sensitive":true}}
+]}}]
+```
+
+Nest `all` and `any` groups directly. Each group must be nonempty and have exactly
+one form. Composition is bounded to 64 KiB of configuration, 64 conditions
+including groups, and depth 8 including the root. Unknown fields/kinds and invalid
+leaves reject activation, including disabled entries. Bounds leaves require input
+phase. Do not use a nested `kind: composite` leaf; use an `all` or `any` group.
+
+Evaluation short-circuits in configured order. A leaf error stops evaluation and
+uses the root policy's failure mode; it is never treated as an ordinary false
+condition. The root timeout and audit setting apply to the whole tree. An HTTP
+leaf disables cache eligibility; output streaming requires every leaf to support
+it. Composition adds no prompt/response retention.
 
 The library extracts text from the canonical request, including conversation
 messages, Responses instructions/input, tool descriptions and arguments, and
@@ -1149,14 +1167,75 @@ active account also needs model execute permission when invoking through an acti
 account whose persisted memberships authorize inference and whose quota/usage
 is charged; temporary privileges for backend action outcomes grant no model access.
 
-## Scoped reliability policy
+## Scoped invocation and circuit settings
 
-Retry/backoff, invocation/stream deadlines, and cache policy belong to the public
-model; circuit policy belongs to a deployment. This work adds no backend
-configuration settings. The current bundled library does not yet expose those scoped
-policies in its catalog, so they retain library behavior rather than introducing
-resource fields that have no effect. Scoped configuration is tracked in
-[llmgateway #3](https://github.com/daptin/llmgateway/issues/3). Existing deployment
-request/connect timeouts, concurrency, rates, pricing, and health controls remain
-available through `llm_deployment`, and existing model cache capability flags
-remain available through `llm_model`.
+Set `llm_model.invocation_policy` and `llm_deployment.circuit` through ordinary
+resource updates. Both JSON fields default to `{}`. Omitted or zero fields retain
+the bundled defaults below; negative values, null fields, unknown fields, invalid
+relationships between values, and overflowing durations reject activation. All
+`_ms` fields are integer milliseconds. Model update permission controls invocation
+policy; deployment update permission controls its circuit.
+
+For example, two public models sharing one provider can have different retry,
+cache and deadline settings:
+
+```json
+{
+  "max_attempts": 2,
+  "base_retry_delay_ms": 100,
+  "max_retry_delay_ms": 1000,
+  "request_timeout_ms": 180000,
+  "first_event_timeout_ms": 30000,
+  "stream_idle_timeout_ms": 60000,
+  "cache_ttl_ms": 60000,
+  "cache_timeout_ms": 250,
+  "cache_fill_wait_ms": 5000,
+  "max_cache_entry_bytes": 8388608
+}
+```
+
+| Invocation field | Default | Meaning and bounds |
+|---|---|---|
+| `max_attempts` | 3 | 1–12 total attempts across the requested model's deployments and fallbacks. |
+| `base_retry_delay_ms` | 100 | Positive retry backoff base. |
+| `max_retry_delay_ms` | 2000 | At least the base; caps exponential delay and provider RetryAfter. |
+| `request_timeout_ms` | 120000 | Positive overall invocation deadline after model lookup, including streams. |
+| `first_event_timeout_ms` | 30000 | Positive first semantic stream event budget. |
+| `stream_idle_timeout_ms` | 60000 | Positive subsequent upstream stream read budget. |
+| `cache_ttl_ms` | 300000 | Positive response-cache lifetime. |
+| `cache_timeout_ms` | 250 | Positive cache Get/Set/Delete operation budget. |
+| `cache_fill_wait_ms` | 5000 | Positive coalescing wait before independent inference through normal admission. |
+| `max_cache_entry_bytes` | 8388608 | Positive serialized response entry bound on reads and writes. |
+
+The requested public model retains its policy across retries and fallback models.
+Only retryable failures advance routes, and a stream never switches providers
+after committing semantic output. Cache eligibility still uses the existing
+`exact_cache` capability and guardrail stability; zero TTL does not disable it.
+Existing output defaults remain in `default_parameters`.
+
+A deployment circuit can use:
+
+```json
+{"failures": 3, "window_ms": 30000, "cooldown_ms": 15000}
+```
+
+Defaults are 5 failures, a 30000 ms window and 15000 ms cooldown. The threshold
+must be positive, cooldown must be at least 1000 ms, and the window must cover
+cooldown. The selected deployment supplies this policy. Shared Olric counters,
+half-open probes and health protection remain deployment-scoped. Edits do not
+reset existing counters or leases; existing entries retain their expiry.
+
+These fields reload through the same version/event/reconciliation path as model
+guardrails. Invalid candidates retain the last valid snapshot; in-flight requests
+retain the policies they captured. An earlier incoming deadline always wins.
+Existing deployment request/connect timeouts still bound each upstream attempt.
+The protocol adds no implicit total deadline that truncates longer model settings;
+server-wide HTTP read/body limits remain separate. Metering terminalization uses
+its existing bounded finalization context, so timeouts do not falsely report
+settled accounting. No `_config` entry is needed for these settings.
+
+The bundled llmgateway release also normalizes empty assistant text when valid
+tool calls are present. Both `content: ""` and `content: null` survive persisted
+agent continuation. Tool arguments, call IDs, correlated results and opaque
+continuation metadata remain intact. Empty messages without tool calls stay
+invalid.

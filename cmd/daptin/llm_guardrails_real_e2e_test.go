@@ -95,7 +95,7 @@ func TestLLMModelGuardrailsAllEntryPointsRealE2E(t *testing.T) {
 		t.Helper()
 		accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/llm_model/"+model, admin, accessGroupsE2ERecordPayload("llm_model", model, fields), 200)
 	}
-	patch(map[string]interface{}{"guardrails": fmt.Sprintf(`[{"name":"observe","kind":"http","priority":-1,"config":{"endpoint":%q,"allow_insecure":true,"allow_private_network":true}},{"name":"required","kind":"phrase","config":{"mode":"allow","patterns":["ACCEPT"],"case_sensitive":true}}]`, policyServer.URL), "permission": 0, "default_parameters": `{"chat":{"max_completion_tokens":80},"responses":{"max_output_tokens":80}}`})
+	patch(map[string]interface{}{"guardrails": fmt.Sprintf(`[{"name":"observe","kind":"http","priority":-1,"config":{"endpoint":%q,"allow_insecure":true,"allow_private_network":true}},{"name":"composed","kind":"composite","config":{"any":[{"kind":"phrase","config":{"mode":"allow","patterns":["ACCEPT"],"case_sensitive":true}},{"kind":"phrase","config":{"mode":"deny","patterns":["-deny"],"case_sensitive":true}}]}}]`, policyServer.URL), "permission": 0, "default_parameters": `{"chat":{"max_completion_tokens":80},"responses":{"max_output_tokens":80}}`})
 	accessGroupsE2EGrantUsersExecute(t, f.Client, f.URL, admin, "llm_model", model)
 	accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "cloud_store", map[string]interface{}{"name": "guard-files", "store_type": "local", "store_provider": "local", "root_path": t.TempDir(), "store_parameters": "{}"})
 	accessGroupsE2EAssertStatus(t, f.Client, http.MethodPatch, f.URL+"/api/llm_model/"+model, caller, accessGroupsE2ERecordPayload("llm_model", model, map[string]interface{}{"guardrails": "[]"}), 403)
@@ -396,6 +396,13 @@ func TestLLMGuardrailsClusterConfigurationRealE2E(t *testing.T) {
 		calls.Add(1)
 		var body map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if strings.Contains(fmt.Sprint(body["messages"]), "slow-model-policy") {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
 		transportE2EWriteJSON(w, map[string]interface{}{"id": "cluster-guard", "object": "chat.completion", "model": "cluster-upstream", "choices": []interface{}{map[string]interface{}{"index": 0, "message": map[string]interface{}{"role": "assistant", "content": fmt.Sprint(body["max_completion_tokens"])}, "finish_reason": "stop"}}, "usage": map[string]interface{}{"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}})
 	}))
 	defer upstream.Close()
@@ -434,6 +441,28 @@ func TestLLMGuardrailsClusterConfigurationRealE2E(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
+	provider := accessGroupsE2EFindResourceID(t, first.Client, first.URL, admin, "llm_provider", "name", "cluster-guard")
+	patient := accessGroupsE2ECreateRecord(t, first.Client, first.URL, admin, "llm_model", map[string]interface{}{"name": "cluster-patient", "operations": `["chat"]`, "invocation_policy": `{"request_timeout_ms":2000}`})
+	accessGroupsE2ECreateRecord(t, first.Client, first.URL, admin, "llm_deployment", map[string]interface{}{"name": "patient-route", "llm_model_id": patient, "llm_provider_id": provider, "upstream_model": "cluster-upstream", "operations": `["chat"]`, "circuit": `{"failures":2,"window_ms":2000,"cooldown_ms":1000}`})
+	accessGroupsE2EAssertStatus(t, first.Client, http.MethodPatch, first.URL+"/api/llm_model/"+model, admin, accessGroupsE2ERecordPayload("llm_model", model, map[string]interface{}{"invocation_policy": `{"request_timeout_ms":80}`}), 200)
+	for _, node := range []*daptinE2EFixture{first, second} {
+		waitForLLME2EModel(t, node.Client, node.URL, admin, "cluster-patient")
+		deadline := time.Now().Add(35 * time.Second)
+		for {
+			status, body := invoke(node, "FIRST slow-model-policy")
+			if status == 504 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("model deadline did not converge: %d %s", status, body)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		status, body := postLLMActionForStatus(t, node.Client, node.URL+"/v1/chat/completions", admin, map[string]interface{}{"model": "cluster-patient", "messages": []interface{}{map[string]interface{}{"role": "user", "content": "slow-model-policy"}}})
+		if status != 200 {
+			t.Fatalf("model deadline crossed models: %d %s", status, body)
+		}
+	}
 	patch(`[{"name":"required","kind":"phrase","config":{"mode":"allow","patterns":["SECOND"]}}]`)
 	deadline := time.Now().Add(35 * time.Second)
 	for _, node := range []*daptinE2EFixture{first, second} {
@@ -458,29 +487,33 @@ func TestLLMGuardrailsClusterConfigurationRealE2E(t *testing.T) {
 	if calls.Load() != before {
 		t.Fatal("revoked input reached cluster provider")
 	}
-	patch(`[{"name":"broken","kind":"regex","config":{"mode":"allow","patterns":["["]}}]`)
-	// Each node reports rejection while retaining the last valid model policy.
-	for _, node := range []*daptinE2EFixture{first, second} {
-		deadline := time.Now().Add(35 * time.Second)
-		for {
-			raw := requestAssetE2E(t, node.Client, http.MethodGet, node.URL+"/llm/healthz", admin, nil, "", 200)
-			var state map[string]interface{}
-			_ = json.Unmarshal(raw, &state)
-			if state["degraded"] == true {
-				break
+	for _, invalid := range []map[string]interface{}{{"invocation_policy": `{"max_attempts":13}`}, {"invocation_policy": `{"request_timeout_ms":80}`, "guardrails": `[{"name":"broken","kind":"regex","config":{"mode":"allow","patterns":["["]}}]`}} {
+		previous := transportE2EGetJSON(t, first.Client, first.URL+"/llm/healthz", admin)
+		rejected, _ := transportE2EPath(previous, "rejected_revision")
+		accessGroupsE2EAssertStatus(t, first.Client, http.MethodPatch, first.URL+"/api/llm_model/"+model, admin, accessGroupsE2ERecordPayload("llm_model", model, invalid), 200)
+		// Each node reports rejection while retaining the last valid model policy.
+		for _, node := range []*daptinE2EFixture{first, second} {
+			deadline := time.Now().Add(35 * time.Second)
+			for {
+				raw := requestAssetE2E(t, node.Client, http.MethodGet, node.URL+"/llm/healthz", admin, nil, "", 200)
+				var state map[string]interface{}
+				_ = json.Unmarshal(raw, &state)
+				if state["degraded"] == true && state["rejected_revision"] != rejected {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("invalid catalog not reported: %s", raw)
+				}
+				time.Sleep(100 * time.Millisecond)
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("invalid catalog not reported: %s", raw)
+			status, _ := invoke(node, "FIRST remains denied")
+			if status != 400 {
+				t.Fatal("invalid candidate erased active policy")
 			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		status, _ := invoke(node, "FIRST remains denied")
-		if status != 400 {
-			t.Fatal("invalid candidate erased active policy")
-		}
-		status, _ = invoke(node, "SECOND stays allowed")
-		if status != 200 {
-			t.Fatal("invalid candidate disabled last-good policy")
+			status, _ = invoke(node, "SECOND stays allowed")
+			if status != 200 {
+				t.Fatal("invalid candidate disabled last-good policy")
+			}
 		}
 	}
 	patch("[]")
