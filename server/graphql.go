@@ -1011,7 +1011,7 @@ func MakeGraphqlSchema(cmsConfig *resource.CmsConfig, resources map[string]*reso
 					if err != nil {
 						return nil, withConstraintExtensions(err)
 					}
-					defer transaction.Rollback()
+					defer func() { _ = transaction.Rollback() }()
 
 					response, err := resources[action.OnType].HandleActionRequest(actionRequest, req, transaction)
 					if err != nil {

@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -158,4 +159,35 @@ func TestResourceScopedInvocationPoliciesComposeWithRoutingAndReload(t *testing.
 	if response.Code != 200 {
 		t.Fatalf("HTTP scoped policy: %d %s", response.Code, response.Body.String())
 	}
+
+	t.Run("authorization pool deadline prevents provider effects", func(t *testing.T) {
+		database.SetMaxOpenConns(1)
+		held, err := database.Beginx()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Rollback()
+		beforePrimary, beforeSecondary := primary.Load(), secondary.Load()
+		request, err := openai.DecodeChatRequest("pool-deadline", []byte(`{"model":"patient","messages":[{"role":"user","content":"pool contention"}],"max_tokens":8}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := host.Invoke(ctx, owner, request); done <- err }()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("invocation returned %v", err)
+			}
+		case <-time.After(200 * time.Millisecond):
+			_ = held.Rollback()
+			<-done
+			t.Fatal("invocation ignored authorization pool deadline")
+		}
+		if primary.Load() != beforePrimary || secondary.Load() != beforeSecondary {
+			t.Fatal("timed out authorization reached provider")
+		}
+	})
 }

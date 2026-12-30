@@ -1231,10 +1231,11 @@ These fields reload through the same version/event/reconciliation path as model
 guardrails. Invalid candidates retain the last valid snapshot; in-flight requests
 retain the policies they captured. An earlier incoming deadline always wins.
 Existing deployment request/connect timeouts still bound each upstream attempt.
-The protocol adds no implicit total deadline that truncates longer model settings;
-server-wide HTTP read/body limits remain separate. Metering terminalization uses
-its existing bounded finalization context, so timeouts do not falsely report
-settled accounting. No `_config` entry is needed for these settings.
+Inference uses the model deadline without an implicit protocol cap. Models, Files,
+Batches, and stored Response GET/DELETE requests have a two-minute context
+deadline. Server-wide HTTP read/body limits remain separate. Metering
+terminalization uses its existing bounded finalization context, so timeouts do not
+falsely report settled accounting. No `_config` entry is needed for these settings.
 
 The bundled llmgateway release also normalizes empty assistant text when valid
 tool calls are present. Both `content: ""` and `content: null` survive persisted

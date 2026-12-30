@@ -253,7 +253,7 @@ func (s store) dispatch(ctx context.Context, state *runState, operation string, 
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if name == "daptin_discover" {
 		result, err := s.discover(ctx, state, entity, toolPage(args), tx)
 		if err != nil {

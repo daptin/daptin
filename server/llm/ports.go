@@ -67,7 +67,7 @@ func (authorizer daptinAuthorizer) Authorize(ctx context.Context, _ contract.Pri
 	if modelReference == daptinid.NullReferenceId {
 		return errors.New("LLM model has an invalid reference")
 	}
-	transaction, err := authorizer.cruds["llm_model"].Connection().Beginx()
+	transaction, err := authorizer.cruds["llm_model"].BeginTransaction(ctx)
 	if err != nil {
 		return fmt.Errorf("begin LLM authorization read: %w", err)
 	}

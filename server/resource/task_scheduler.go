@@ -113,7 +113,7 @@ func (ati *ActiveTaskInstance) execute() error {
 	if err != nil {
 		return fmt.Errorf("begin scheduled task transaction: %w", err)
 	}
-	defer transaction.Rollback()
+	defer func() { _ = transaction.Rollback() }()
 
 	sessionUser, err := ati.resolveSessionUser(transaction)
 	if err != nil {

@@ -1,8 +1,8 @@
 # LLM gateway configuration and guardrail plan
 
-Status: implemented with llmgateway v0.1.0. The library dependencies for
+Status: implemented with llmgateway v0.1.1. The library dependencies for
 Boolean composition and scoped invocation/circuit settings are resolved in
-[the release](https://github.com/daptin/llmgateway/releases/tag/v0.1.0).
+[the release](https://github.com/daptin/llmgateway/releases/tag/v0.1.1).
 The canonical resource/API guide is [LLM-Providers.md](../wiki/LLM-Providers.md).
 
 ## Invariant and authorities
@@ -60,7 +60,8 @@ Invalid candidates retain the last valid snapshot and expose degraded readiness;
 first startup without a valid candidate fails. In-flight calls retain captured
 policy. Shared counters/leases retain their existing expiry across policy edits.
 The HTTP protocol adds no implicit deadline that truncates a longer model policy;
-existing explicit host safeguards and earlier incoming cancellation remain effective.
+metadata operations retain a two-minute context deadline. Explicit host caps and
+earlier incoming cancellation remain effective.
 
 ## Shared action and metering paths
 
@@ -72,10 +73,11 @@ or guest fallback is present. The LLM performer does not reload membership or
 strip the effective action role. SWITCH_USER selects the subsequent active account
 for outcomes and usage; guardrails and metering still apply.
 
-Metering admission and settlement use the established context-aware transaction
-helper. Denied input creates no inference reservation or provider call; rejected
-output settles actual usage and consumes quota. Cancelled settlement cannot hang
-waiting for the SQL pool or falsely report completed accounting.
+Model authorization, metering admission and settlement use the established
+context-aware transaction helper. Denied input creates no inference reservation
+or provider call; rejected output settles actual usage and consumes quota.
+Cancelled settlement cannot hang waiting for the SQL pool or falsely report
+completed accounting.
 
 ## Qualification
 
@@ -85,14 +87,21 @@ waiting for the SQL pool or falsely report completed accounting.
   revocation, invalid reload/repair and retained in-flight snapshots.
 - Daptin unit/resource tests: strict units/validation, real resource reloads,
   independently scoped models/deployments sharing one provider, retry/cache/circuit
-  effects, default reservation budgets and ownership, disabled composition.
+  effects, default reservation budgets and ownership, disabled composition, and
+  authorization pool deadlines with no provider effects.
 - Real SQLite processes: REST chat/Responses/embeddings, streaming input,
   REST/GraphQL actions, SWITCH_USER, schedules, uploaded batches and durable agents;
   independent provider journals prove denied inputs have no inference effects.
 - Private PostgreSQL/two-node Olric: model defaults and deadline isolation,
   policy revocation, rejected invocation/checker updates and repair/removal.
 - Existing authorization and Responses fixtures use relationship APIs (#399).
-  Failed-action transaction retention (#398) is fixed in the shared action adapter.
+  Failed-inference cleanup (#398) remains in the shared action adapter. Successful
+  inference followed by a later failing outcome is also covered: scheduled tasks,
+  GraphQL action resolvers and agent tools roll back the active continuation
+  transaction at their existing owning boundaries. The unmetered scheduled-action
+  regression reproduced a retained connection before the fix; it now verifies
+  connection availability, rolled-back writes and completed inference usage.
+  GraphQL sibling mutations and agent failure evidence exercise the other owners.
   The action-specific membership override introduced for #400 is removed: trusted
   action elevation is intentional, and that report is withdrawn.
 - Agent tools exercise both empty-string and null assistant content through saved
