@@ -1163,9 +1163,11 @@ and ordinary model edits reload without restarting the server. Models without an
 output default use the bundled 4096-token text output budget. Admission reserves
 the effective output budget, including explicit client limits. Execute permission
 grants inference; update permission controls these defaults and guardrails. The
-active account also needs model execute permission when invoking through an action. `SWITCH_USER` selects the
-account whose persisted memberships authorize inference and whose quota/usage
-is charged; temporary privileges for backend action outcomes grant no model access.
+action handler authorizes a trusted action before elevating its outcomes to the
+administrator role. LLM performers reuse that effective action context, so an
+authorized action may invoke a model that its caller cannot invoke directly.
+`SWITCH_USER` selects the active account for subsequent outcomes and usage; action
+elevation does not change metering ownership or bypass guardrails and quotas.
 
 ## Scoped invocation and circuit settings
 

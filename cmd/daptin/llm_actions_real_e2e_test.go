@@ -119,11 +119,13 @@ func TestLLMModelAuthorizationAndMeteringRealE2E(t *testing.T) {
 	if directDenied != http.StatusForbidden || upstreamRequests.Load() != 0 {
 		t.Fatalf("direct unauthorized request: status=%d upstream=%d", directDenied, upstreamRequests.Load())
 	}
-	actionStatus, _ := postLLMActionForStatus(t, client, baseURL+"/action/world/llm_e2e_chat", callerToken, map[string]interface{}{
-		"attributes": map[string]interface{}{"model": modelName, "prompt": "wrapper denied"},
+	// The caller cannot invoke this model directly. An authorized trusted
+	// action executes its outcomes with the dispatcher's administrator role.
+	actionStatus, actionBody := postLLMActionForStatus(t, client, baseURL+"/action/world/llm_e2e_chat", callerToken, map[string]interface{}{
+		"attributes": map[string]interface{}{"model": modelName, "prompt": "authorized action"},
 	})
-	if actionStatus < 400 || upstreamRequests.Load() != 0 {
-		t.Fatalf("wrapper bypassed model permission: status=%d upstream=%d", actionStatus, upstreamRequests.Load())
+	if actionStatus != http.StatusOK || !strings.Contains(string(actionBody), "authorized") || upstreamRequests.Load() != 1 {
+		t.Fatalf("trusted action invocation: status=%d upstream=%d body=%s", actionStatus, upstreamRequests.Load(), actionBody)
 	}
 
 	for invocation := 0; invocation < 2; invocation++ {
@@ -132,14 +134,14 @@ func TestLLMModelAuthorizationAndMeteringRealE2E(t *testing.T) {
 		})
 		assertTransportE2EString(t, response, "0.Attributes.content", "authorized")
 	}
-	if upstreamRequests.Load() != 2 {
-		t.Fatalf("authorized requests = %d, want 2", upstreamRequests.Load())
+	if upstreamRequests.Load() != 3 {
+		t.Fatalf("authorized requests = %d, want 3", upstreamRequests.Load())
 	}
 	assertLLMActionMeteringOwnedBy(t, client, baseURL, adminToken, callerReference, 2)
 	quotaStatus, _ := postLLMActionForStatus(t, client, baseURL+"/action/world/llm_e2e_switched_chat", callerToken, map[string]interface{}{
 		"attributes": map[string]interface{}{"user_reference_id": serviceReference, "model": modelName, "prompt": "over quota"},
 	})
-	if quotaStatus < http.StatusBadRequest || upstreamRequests.Load() != 2 {
+	if quotaStatus < http.StatusBadRequest || upstreamRequests.Load() != 3 {
 		t.Fatalf("quota denial reached provider: status=%d upstream=%d", quotaStatus, upstreamRequests.Load())
 	}
 
@@ -150,11 +152,11 @@ func TestLLMModelAuthorizationAndMeteringRealE2E(t *testing.T) {
 		"model": modelName, "messages": []interface{}{map[string]interface{}{"role": "user", "content": "guest"}},
 	})
 	assertTransportE2EString(t, guestResponse, "choices.0.message.content", "authorized")
-	if upstreamRequests.Load() != 3 {
+	if upstreamRequests.Load() != 4 {
 		t.Fatalf("guest request did not reach provider: upstream=%d", upstreamRequests.Load())
 	}
 
-	assertLLMUsageOwnedBy(t, client, baseURL, adminToken, callerReference, 0)
+	assertLLMUsageOwnedBy(t, client, baseURL, adminToken, callerReference, 1)
 	assertLLMUsageOwnedBy(t, client, baseURL, adminToken, serviceReference, 2)
 	assertLLMUsageOwnedBy(t, client, baseURL, adminToken, guestReference, 1)
 }

@@ -65,12 +65,12 @@ existing explicit host safeguards and earlier incoming cancellation remain effec
 ## Shared action and metering paths
 
 The LLM action helper uses the dispatcher-supplied active transaction, request
-and SessionUser. It resolves persisted membership once for the active account,
-commits before provider work, returns inference errors directly, and opens a
+and SessionUser, including the administrator role applied by the action handler
+after it authorizes the trusted action. It commits before provider work, returns inference errors directly, and opens a
 continuation transaction only on success. No nil-transaction, background-context
-or guest fallback is present. SWITCH_USER selects the subsequent account for
-model authorization and usage; temporary action outcome privileges grant no
-model entitlement.
+or guest fallback is present. The LLM performer does not reload membership or
+strip the effective action role. SWITCH_USER selects the subsequent active account
+for outcomes and usage; guardrails and metering still apply.
 
 Metering admission and settlement use the established context-aware transaction
 helper. Denied input creates no inference reservation or provider call; rejected
@@ -92,8 +92,9 @@ waiting for the SQL pool or falsely report completed accounting.
 - Private PostgreSQL/two-node Olric: model defaults and deadline isolation,
   policy revocation, rejected invocation/checker updates and repair/removal.
 - Existing authorization and Responses fixtures use relationship APIs (#399).
-  Failed-action transaction retention (#398) and transient privilege leakage
-  into model entitlement (#400) are fixed through the shared action adapter.
+  Failed-action transaction retention (#398) is fixed in the shared action adapter.
+  The action-specific membership override introduced for #400 is removed: trusted
+  action elevation is intentional, and that report is withdrawn.
 - Agent tools exercise both empty-string and null assistant content through saved
   canonical history and subsequent tool-result continuation (llmgateway #1).
 

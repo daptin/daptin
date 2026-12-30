@@ -108,19 +108,12 @@ func NewLLMChatPerformer(cruds map[string]*resource.DbResource, gateway *llm.Gat
 
 func invokeLLMAction(gateway *llm.Gateway, cruds map[string]*resource.DbResource, input map[string]interface{}, transaction *sqlx.Tx, request contract.Request) (contract.Response, error) {
 	// The action dispatcher supplies both values for every performer invocation.
-	user := *input["sessionUser"].(*auth.SessionUser)
+	user := input["sessionUser"].(*auth.SessionUser)
 	ctx := input["httpRequest"].(*http.Request).Context()
-	// Outcome elevation does not grant model entitlement. Membership belongs
-	// to the active account's persisted relationships, including SWITCH_USER.
-	groups, err := auth.LoadUserGroups(transaction, user.UserId, user.UserReferenceId)
-	if err != nil {
-		return contract.Response{}, err
-	}
-	user.Groups = groups
 	if err := transaction.Commit(); err != nil {
 		return contract.Response{}, err
 	}
-	response, invokeErr := gateway.Invoke(ctx, &user, request)
+	response, invokeErr := gateway.Invoke(ctx, user, request)
 	// Failed inference ends this action. Do not allocate a continuation
 	// transaction that callers with a deferred rollback of the original cannot
 	// release after its embedded sql.Tx has been replaced.
