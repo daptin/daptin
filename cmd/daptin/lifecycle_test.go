@@ -106,19 +106,23 @@ func TestHTTPShutdownCompletesAcceptedRequest(t *testing.T) {
 func TestHTTPConnectionDeadlines(t *testing.T) {
 	const headerTimeout = 250 * time.Millisecond
 	const idleTimeout = 300 * time.Millisecond
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			_, _ = io.Copy(io.Discard, r.Body)
-		}
-		_, _ = w.Write([]byte("pong"))
-	})
-
 	for _, secure := range []bool{false, true} {
 		name := "HTTP"
 		if secure {
 			name = "HTTPS"
 		}
 		t.Run(name, func(t *testing.T) {
+			handlerEntered := make(chan struct{})
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					close(handlerEntered)
+					if n, err := io.Copy(io.Discard, r.Body); err != nil || n != 1 {
+						http.Error(w, "incomplete request body", http.StatusBadRequest)
+						return
+					}
+				}
+				_, _ = w.Write([]byte("pong"))
+			})
 			testServer := httptest.NewUnstartedServer(handler)
 			testServer.Config = newHTTPServer("", handler, nil, headerTimeout, idleTimeout)
 			if secure {
@@ -182,32 +186,41 @@ func TestHTTPConnectionDeadlines(t *testing.T) {
 			}
 
 			// The header deadline must not become a deadline for request bodies.
-			requestBody, bodyWriter := io.Pipe()
-			request, err := http.NewRequest(http.MethodPost, testServer.URL+"/upload", requestBody)
+			// Use a fresh connection and write headers directly so the control does
+			// not depend on client buffering or reuse of an expiring idle connection.
+			var slowBody net.Conn
+			if secure {
+				slowBody, err = tls.Dial("tcp", address, &tls.Config{InsecureSkipVerify: true}) // test server certificate
+			} else {
+				slowBody, err = net.Dial("tcp", address)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			request.ContentLength = 1
-			responseDone := make(chan error, 1)
-			go func() {
-				response, requestErr := testServer.Client().Do(request)
-				if requestErr == nil {
-					response.Body.Close()
-					if response.StatusCode != http.StatusOK {
-						requestErr = errors.New("slow body request was rejected")
-					}
-				}
-				responseDone <- requestErr
-			}()
+			defer slowBody.Close()
+			if err := slowBody.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(slowBody, "POST /upload HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			// Start the delay only once the server has received complete headers.
+			select {
+			case <-handlerEntered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for slow body handler")
+			}
 			time.Sleep(headerTimeout + 50*time.Millisecond)
-			if _, err := io.WriteString(bodyWriter, "x"); err != nil {
+			if _, err := io.WriteString(slowBody, "x"); err != nil {
 				t.Fatal(err)
 			}
-			if err := bodyWriter.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if err := <-responseDone; err != nil {
+			response, err = http.ReadResponse(bufio.NewReader(slowBody), nil)
+			if err != nil {
 				t.Fatalf("slow body request: %v", err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("slow body request returned %d", response.StatusCode)
 			}
 		})
 	}
