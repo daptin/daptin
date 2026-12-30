@@ -361,12 +361,18 @@ retry/fallback plan. Settlement releases unused reservation and records aggregat
 usage across attempts. Admission can reject a request even when some allowance
 remains, if that allowance cannot cover the proposed inference.
 
-Budgeted inference currently supports text chat and function tools. Reservations
+Budgeted text inference supports chat and function tools. Reservations
 use UTF-8 payload bytes plus message/tool framing allowance as a conservative token
 estimate, and the normalized completion-token cap. Media and native external tools
 are rejected because their exposure cannot be bounded this way. These are bounds
 against configured gateway accounting, not a guarantee about undisclosed provider
 billing or hidden tokenization overhead.
+
+Named action tools can also use `$llm.decision` within token and cost budgets.
+Each possible deployment needs backend-configured provider-contract token
+ceilings; cost budgets also need complete prices. See
+[decision model budgets](https://github.com/daptin/daptin/wiki/Decision-Models#agent-token-and-cost-budgets)
+for configuration, reservation, and settlement behavior.
 
 All cost budgets and deployment prices use USD micros: 1,000,000 micros is $1.
 A cost ceiling requires explicit `input_tokens` and `output_tokens` prices, or a

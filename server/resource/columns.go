@@ -4240,7 +4240,7 @@ var StandardTables = []table_info.TableInfo{
 			{Name: "pricing", ColumnName: "pricing", ColumnType: "json", DataType: "text", DefaultValue: "'{}'",
 				ColumnDescription: "Fixed-point micros-per-million rates keyed by canonical or supplemental usage measure name."},
 			{Name: "parameters", ColumnName: "parameters", ColumnType: "json", DataType: "text", DefaultValue: "'{}'",
-				ColumnDescription: "Operation-scoped upstream extension fields; canonical request fields cannot be overridden."},
+				ColumnDescription: "Operation-scoped upstream extension fields and optional decision_token_limits provider-contract bounds; canonical request fields cannot be overridden."},
 			{Name: "circuit", ColumnName: "circuit", ColumnType: "json", DataType: "text", DefaultValue: "'{}'",
 				ColumnDescription: "Deployment-owned circuit failure threshold, window, and cooldown. Durations are milliseconds; zero fields retain bundled defaults."},
 			{Name: "health_check", ColumnName: "health_check", ColumnType: "json", DataType: "text", DefaultValue: "'{}'"},

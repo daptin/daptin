@@ -39,6 +39,9 @@ plus versions of referenced credentials. The full catalog reloads only when
 those change. A missed event can delay a configuration change until the next
 reconciliation; a server restart is not required.
 
+[Decision models](https://github.com/daptin/daptin/wiki/Decision-Models) add typed choice, score, and yes/no-probability
+inference through `/v1/systemone` and `$llm.decision`, using this same catalog.
+
 ## Supported provider adapters
 
 The gateway uses the strict OpenAI-compatible adapter.
@@ -49,6 +52,7 @@ The gateway uses the strict OpenAI-compatible adapter.
 | `google` | `https://generativelanguage.googleapis.com/v1beta/openai` |
 | `openrouter` | `https://openrouter.ai/api/v1` |
 | `lilac` | `https://api.getlilac.com/v1` |
+| `typesafe` (decision inference) | `https://api.typesafe.ai/v1` |
 | `openai-compatible` | none; `base_url` is required |
 
 Each provider credential must contain a non-empty `api_key`:

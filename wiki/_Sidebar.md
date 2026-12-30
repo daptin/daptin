@@ -66,6 +66,7 @@
 - [[Data-Exchange]]
 - [[Integrations]]
 - [[LLM-Providers]]
+- [[Decision Models|Decision-Models]]
 - [[Durable Agents|Agents]]
 - [[Agent Limits and Budgets|Agents#execution-limits-and-budgets]]
 - [[API-Metering]]

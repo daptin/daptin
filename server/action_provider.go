@@ -145,6 +145,10 @@ func getActionPerformers(deps actionPerformerDependencies) []actionresponse.Acti
 	resource.CheckErr(err, "Failed to create LLM chat performer")
 	performers = append(performers, llmChatPerformer)
 
+	llmDecisionPerformer, err := actions.NewLLMDecisionPerformer(cruds, deps.llmGateway)
+	resource.CheckErr(err, "Failed to create LLM decision performer")
+	performers = append(performers, llmDecisionPerformer)
+
 	llmEmbeddingPerformer, err := actions.NewLLMEmbeddingPerformer(cruds, deps.llmGateway)
 	resource.CheckErr(err, "Failed to create LLM embedding performer")
 	performers = append(performers, llmEmbeddingPerformer)

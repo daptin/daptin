@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	ErrBudgetUnbounded = errors.New("run budget requires bounded text inference")
+	ErrBudgetUnbounded = errors.New("run budget requires bounded token exposure")
 	ErrBudgetUnpriced  = errors.New("run cost budget requires explicit input/output or total-token prices")
 )
 

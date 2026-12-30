@@ -2,6 +2,9 @@
 
 Actions are named operations you can invoke via API to perform specific tasks. Unlike CRUD operations (create, read, update, delete) which work on individual records, actions execute business logic - sending emails, uploading files, generating tokens, or calling external APIs.
 
+For typed choice, score, and yes/no-probability outcomes with `$llm.decision`,
+see [[Decision-Models]].
+
 For document extraction and DOCX/PPTX/PDF/SF/text conversion outcomes, see [[Document-Processing]].
 
 Action definitions are trusted server-side workflows. Daptin checks the caller's

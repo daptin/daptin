@@ -66,7 +66,7 @@ func NewGateway(ctx context.Context, cruds map[string]*resource.DbResource, olri
 
 	adapters := adapter.NewRegistry()
 	compatible := openaicompat.Factory{}
-	for _, providerType := range []string{"openai-compatible", "openai", "openrouter", "lilac", "google"} {
+	for _, providerType := range []string{"openai-compatible", "openai", "openrouter", "lilac", "google", "typesafe"} {
 		if err := adapters.Register(providerType, compatible); err != nil {
 			return nil, err
 		}

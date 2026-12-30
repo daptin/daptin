@@ -93,6 +93,8 @@ stack as a sidecar for the backend features you are missing.
 
 - OpenAI-compatible `/v1` endpoints for chat, stateless Responses, embeddings,
   image generation, and model discovery.
+- [Decision models](https://github.com/daptin/daptin/wiki/Decision-Models) through
+  `/v1/systemone` and `$llm.decision`, with typed answers and agent budget support.
 - Priority/weighted and fallback routing through `llm_provider`, `llm_model`,
   and `llm_deployment`.
 - Durable agents through `agent`, `agentrun`, `agentstp`, and `agenttry`, with
