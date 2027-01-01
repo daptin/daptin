@@ -163,7 +163,7 @@ func (s store) discover(ctx context.Context, state *runState, entity string, pag
 			names = names[start:end]
 		}
 	}
-	var result []interface{}
+	result := make([]interface{}, 0, len(names))
 	for _, name := range names {
 		crud := s.cruds[name]
 		perm := crud.GetTablePermission(name, tx)
@@ -174,7 +174,7 @@ func (s store) discover(ctx context.Context, state *runState, entity string, pag
 			result = append(result, name)
 			continue
 		}
-		var actions []interface{}
+		actions := []interface{}{}
 		if (len(state.Config.Toolset.Actions) > 0 || len(state.Config.Toolset.Tools) > 0) && perm.CanExecute(user.UserReferenceId, user.Groups, crud.AdministratorGroupId) {
 			available, err := crud.GetActionsByType(name, tx)
 			if err != nil {
@@ -212,6 +212,9 @@ func (s store) discover(ctx context.Context, state *runState, entity string, pag
 			response["next_page"] = nextPage
 		}
 		return response, nil
+	}
+	if len(result) == 0 {
+		return nil, errors.New("resource is not exposed")
 	}
 	return result, nil
 }

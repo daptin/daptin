@@ -232,7 +232,7 @@ func (s *Service) tick(ctx context.Context, ref, token string, config Config) (b
 		}
 		return true, s.terminal(evidenceCtx, ref, token, "failed", err, config)
 	}
-	if _, encodeErr := encode(result); encodeErr != nil {
+	if encodeErr := validateAttemptResult(result); encodeErr != nil {
 		if operation.Kind == "tool" && repeatable(state.Config, operation.Call.Function.Name) {
 			result = map[string]interface{}{"error": map[string]interface{}{"message": encodeErr.Error()}}
 		} else {
@@ -252,6 +252,16 @@ func (s *Service) tick(ctx context.Context, ref, token string, config Config) (b
 	}
 	return false, nil
 }
+
+// A typed nil can marshal successfully but cannot be stored as agenttry.result.
+func validateAttemptResult(result interface{}) error {
+	body, err := encode(result)
+	if err == nil && body == "null" {
+		return errors.New("missing execution result")
+	}
+	return err
+}
+
 func (s *Service) beforeDispatch(ctx context.Context, ref, token string, config Config) (*auth.SessionUser, time.Duration, string, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {

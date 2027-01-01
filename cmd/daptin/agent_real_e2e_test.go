@@ -32,6 +32,10 @@ Tables:
         ColumnType: label
         DataType: varchar(100)
         IsUnique: true
+  - TableName: agprivate
+    Permission: 256
+    Columns:
+      - {Name: secret, ColumnType: label, DataType: varchar(100)}
 Actions:
   - Name: verify
     Permission: 0
@@ -180,6 +184,18 @@ func TestAgentDurableInterfaceRealE2E(t *testing.T) {
 				tool("daptin_update", map[string]interface{}{"entity": "agitem", "reference": conflictReference, "attributes": map[string]interface{}{"version": 999, "name": "not-written"}})
 			} else {
 				message["content"] = toolTexts[len(toolTexts)-1]
+			}
+		case "restricted-discovery":
+			switch len(results) {
+			case 0, 1, 2:
+				entity := []string{"missing_table", "user_account", "agprivate"}[len(results)]
+				tool("daptin_discover", map[string]interface{}{"entity": entity})
+			case 3:
+				tool("daptin_discover", map[string]interface{}{"page": 2})
+			case 4:
+				tool("daptin_discover", map[string]interface{}{"entity": "agitem"})
+			default:
+				message["content"] = "[" + strings.Join(toolTexts, ",") + "]"
 			}
 		case "catalog":
 			if len(results) == 0 {
@@ -567,6 +583,33 @@ func TestAgentDurableInterfaceRealE2E(t *testing.T) {
 		attrs := wait(t, baseA, run, "completed")
 		if !strings.Contains(answer(t, baseA, attrs), "version conflict") {
 			t.Fatalf("model did not receive rejected update: %#v", attrs)
+		}
+	})
+	t.Run("unavailable discovery returns tool errors without retries", func(t *testing.T) {
+		member := accessGroupsE2ESignupSigninUser(t, client, baseA, admin, "agent-discovery")
+		restricted := map[string]interface{}{
+			"model":   "agent-model",
+			"toolset": map[string]interface{}{"resources": []string{"agitem", "agprivate"}, "operations": []string{"discover"}},
+			"limits":  map[string]interface{}{"attempts": 1, "output_tokens": 256},
+		}
+		setConfig := func(value map[string]interface{}) {
+			accessGroupsE2EAssertStatus(t, client, http.MethodPatch, baseA+"/api/agent/"+definition, admin, accessGroupsE2ERecordPayload("agent", definition, map[string]interface{}{"config": string(mustAgentJSON(value))}), 200)
+		}
+		setConfig(restricted)
+		defer setConfig(config)
+		run := submit(t, baseA, member, "restricted-discovery")
+		result := answer(t, baseA, wait(t, baseA, run, "completed"))
+		var replies []json.RawMessage
+		if err := json.Unmarshal([]byte(result), &replies); err != nil || len(replies) != 5 {
+			t.Fatalf("unexpected discovery results: %s", result)
+		}
+		for _, reply := range replies[:3] {
+			if string(reply) != `{"error":{"message":"resource is not exposed"}}` {
+				t.Fatalf("unexpected disclosure: %s", reply)
+			}
+		}
+		if string(replies[3]) != `{"resources":[]}` || !strings.Contains(string(replies[4]), `"entity":"agitem"`) {
+			t.Fatalf("discovery did not recover: %s", result)
 		}
 	})
 	t.Run("discovery exposes a paged catalog", func(t *testing.T) {

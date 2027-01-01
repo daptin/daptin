@@ -421,8 +421,14 @@ results. It does not include readers or migration for the older embedded-history
 format.
 
 Lists and relationships return at most 100 rows per page. Relationship tools accept
-`page`; resource discovery returns `resources` and an optional `next_page`. Action
-discovery identifies `instance_optional` and the required subject input.
+`page`. Call `daptin_discover` without an entity to list resources. Follow
+`next_page` when present, even if the current page has an empty `resources` array.
+
+When you name a resource, discovery returns the same `resource is not exposed`
+tool error if the resource is missing, outside the toolset, or unavailable under
+the execution account’s peek permissions. The agent can continue with another
+tool call. Action discovery identifies `instance_optional` and the required
+subject input.
 
 Arbitrary existing performers may not honor cancellation or have their own
 network/transaction boundaries. Configure bounded application actions for long
