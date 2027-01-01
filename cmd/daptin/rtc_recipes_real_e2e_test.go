@@ -22,24 +22,11 @@ func TestRTCMeetingAndWebinarRecipesRealE2E(t *testing.T) {
 		account, group := rtcProvisionAccount(t, f, admin, profile, "recipe-"+name)
 		users[name] = map[string]string{"email": account.Email, "password": account.Password, "group": group, "id": account.Reference}
 	}
-	input, err := json.Marshal(map[string]interface{}{"appURL": app, "baseURL": f.URL, "admin": admin, "users": users, "playwrightModule": module})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "scripts/testing/webrtc-recipes.cjs")
-	cmd.Stdin = bytes.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("browser recipes: %v %s", err, stderr.String())
-	}
+	output := rtcRunBrowserRecipe(t, map[string]interface{}{"appURL": app, "baseURL": f.URL, "admin": admin, "users": users, "playwrightModule": module})
 	var result struct {
 		Sessions map[string][]string `json:"sessions"`
 	}
-	if err = json.Unmarshal(output, &result); err != nil {
+	if err := json.Unmarshal(output, &result); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -94,4 +81,23 @@ func TestRTCMeetingAndWebinarRecipesRealE2E(t *testing.T) {
 		}
 	}
 	t.Logf("browser recipes %s", output)
+}
+
+func rtcRunBrowserRecipe(t *testing.T, values map[string]interface{}) []byte {
+	t.Helper()
+	input, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "scripts/testing/webrtc-recipes.cjs")
+	cmd.Stdin = bytes.NewReader(input)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("browser recipes: %v %s", err, stderr.String())
+	}
+	return output
 }

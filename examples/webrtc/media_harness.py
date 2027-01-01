@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Deterministic media action runner. Uses only Python's standard library."""
 import argparse
+import base64
+import datetime
+import hashlib
 import json
 import os
 import sys
@@ -127,6 +130,51 @@ def provision(group, profile, apply, room=None, streams=()):
             "applied": apply, "changes": {label: mask for _, _, label, mask in missing}}
 
 
+def inspection(row, stream):
+    """Verify the committed frame without copying the private attachment to logs."""
+    if row["operation"] != "observe" or row["state"] != "completed" or row["rtc_stream_id"] != stream:
+        raise ValueError("expected a completed observation of this stream")
+    result = row["result"]
+    evidence = result["evidence"]
+    if (evidence["rtc_stream_id"] != stream or evidence["clock"] != "server_observation"
+            or not evidence["track_id"] or not evidence["rtc_session_id"]):
+        raise ValueError("observation source mismatch")
+    frame, = result["file"]
+    prefix = "data:image/jpeg;base64,"
+    if frame["type"] != "image/jpeg" or not frame["file"].startswith(prefix):
+        raise ValueError("expected JPEG evidence")
+    data = base64.b64decode(frame["file"][len(prefix):], validate=True)
+    if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9") or len(data) != frame["size"]:
+        raise ValueError("invalid JPEG evidence")
+    return {"evidence": evidence, "jpeg_sha256": hashlib.sha256(data).hexdigest(),
+            "vision_model": result["vision_model"], "decision_model": result["decision_model"]}
+
+
+def assert_decision(answer, args):
+    if not isinstance(answer, dict):
+        raise ValueError("expected a typed answer")
+    if args.choice is not None:
+        if answer.get("type") != "choice" or answer.get("choice") != args.choice:
+            raise ValueError("decision choice assertion failed")
+        return answer["choice"]
+    value = answer.get("noul")
+    if answer.get("type") != "noul" or type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ValueError("expected a typed noul probability")
+    if ((args.min_noul is not None and value < args.min_noul)
+            or (args.max_noul is not None and value > args.max_noul)):
+        raise ValueError("decision probability assertion failed")
+    return value
+
+
+def require_later(before, after):
+    def timestamp(evidence):
+        return datetime.datetime.fromisoformat(evidence["observed_at"].replace("Z", "+00:00"))
+    if (any(before[key] != after[key] for key in ("rtc_stream_id", "rtc_session_id", "track_id"))
+            or timestamp(after) <= timestamp(before)
+            or (before["ssrc"], before["rtp_start"]) == (after["ssrc"], after["rtp_start"])):
+        raise ValueError("expected a later frame from the same publication")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -143,6 +191,16 @@ def main():
     node_input = config.add_mutually_exclusive_group()
     node_input.add_argument("--node-file", help="this member's RTC override JSON (including endpoint and enabled)")
     node_input.add_argument("--endpoint", help="advertised HTTP(S) origin of this node")
+    inspect = commands.add_parser("inspect", help="assert a typed answer on an observed video publication")
+    inspect.add_argument("source", type=uuid.UUID)
+    inspect.add_argument("request_id")
+    inspect.add_argument("--question", required=True)
+    expected = inspect.add_mutually_exclusive_group(required=True)
+    expected.add_argument("--choice")
+    expected.add_argument("--min-noul", type=float)
+    expected.add_argument("--max-noul", type=float)
+    inspect.add_argument("--after", type=uuid.UUID, help="require a newer frame than this observation job")
+    inspect.add_argument("--timeout", type=float, default=90)
     run = commands.add_parser("run")
     run.add_argument("table", choices=["rtc_session", "rtc_stream", "document"])
     run.add_argument("operation", choices=["snapshot", "observe", "transcribe", "captions", "record"])
@@ -222,7 +280,16 @@ def main():
         values[args.table + "_id"] = args.source
         print(json.dumps({"responses": request("POST", "/action/" + args.table + "/" + args.action, {"attributes": values})}))
         return
-    if not 1 <= args.segments <= 128:
+    if args.command == "inspect":
+        if not args.question.strip() or (args.choice is not None and not args.choice.strip()):
+            parser.error("question and choice must be nonempty")
+        if any(n is not None and not 0 <= n <= 1 for n in (args.min_noul, args.max_noul)):
+            parser.error("noul thresholds must be between 0 and 1")
+        args.table, args.operation, args.source = "rtc_stream", "observe", str(args.source)
+        if args.after:
+            previous = request("GET", "/api/media_job/" + str(args.after))["data"]["attributes"]
+            args.before = inspection(previous, args.source)["evidence"]
+    elif not 1 <= args.segments <= 128:
         parser.error("segments must be between 1 and 128")
     if args.command == "follow":
         observe(args.job, args, True)
@@ -256,6 +323,15 @@ def observe(job, args, captions):
             result = {**(result or {}), "segments": segments,
                       "cursor": max((item["sequence"] for item in segments), default=args.after_sequence)}
         if row["state"] != "pending" or enough:
+            if args.command == "inspect":
+                summary = inspection(row, args.source)
+                if args.after:
+                    require_later(args.before, summary["evidence"])
+                answer = result["answers"][args.question]
+                value = assert_decision(answer, args)
+                print(json.dumps({"reference_id": job, "state": row["state"], **summary,
+                                  "question": args.question, "type": answer["type"], "value": value}))
+                return
             report = {"reference_id": job, "state": row["state"], "result": result,
                       "error": row.get("error")}
             print(json.dumps(report))

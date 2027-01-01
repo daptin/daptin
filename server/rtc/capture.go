@@ -149,7 +149,9 @@ func (s *Service) SnapshotStream(ctx context.Context, reference string, user *au
 				if err != nil {
 					return Capture{}, err
 				}
-				return Capture{Data: data, Name: "snapshot.jpg", ContentType: "image/jpeg", ObservedAt: time.Now().UTC(), FirstTimestamp: sample.PacketTimestamp, LastTimestamp: sample.PacketTimestamp, SSRC: packet.SSRC}, nil
+				// A snapshot represents one frame, so both time ranges are points.
+				observed := time.Now().UTC()
+				return Capture{Data: data, Name: "snapshot.jpg", ContentType: "image/jpeg", ObservedAt: observed, EndedAt: observed, FirstTimestamp: sample.PacketTimestamp, LastTimestamp: sample.PacketTimestamp, SSRC: packet.SSRC}, nil
 			}
 		}
 	}

@@ -152,6 +152,17 @@ completion. A schedule or external evaluator can request periodic observations
 with stable request IDs. Use explicit application actions to interpret decisions
 and create follow-up records; model output itself grants no authority.
 
+For [visual inspection](WebRTC-Applications.md#visual-inspection-and-remote-application-testing),
+`inspect STREAM REQUEST_ID --question review --min-noul 0.9` submits one
+`rtc_stream.observe` job. Its snapshot, vision description and typed decision
+refer to the same frame. Choose one inclusive probability bound (`--min-noul`
+or `--max-noul`) or an exact `--choice`. The question selects a configured
+answer locally. An assertion failure exits nonzero after processing and does
+not undo charges. Use `--after JOB_ID` to require a later server observation
+of the same stream, session and track with a distinct RTP sample. The report
+includes model names, evidence, JPEG digest and answer, omitting the private
+image and description. The general `run` command prints the full result.
+
 ## Live captions and reconnects
 
 `rtc_stream.captions` admits one private media job for an authorized Opus

@@ -331,6 +331,134 @@ settlement for five admissions. The JSON test log contains session references
 and playback samples. Native screen pickers, physical devices, public TURN
 and multi-viewer capacity have separate [qualification requirements](WebRTC-Qualification.md).
 
+## Visual inspection and remote application testing
+
+Use a live video publication to test a visible state change. Here a red panel
+needs review. An inspector captures the evidence, a separate operator
+acknowledges the panel, and the inspector verifies that it turns green. For
+read-only inspection of an existing VP8 screen or [RTP camera](WebRTC-Peers-Sources.md),
+skip the panel and command steps and use that publication's reference.
+
+### Prepare the application
+
+1. Complete [first-call setup](#provision-a-first-call). Serve the example
+   directory over HTTPS or localhost. Install the optional
+   [panel schema](../examples/webrtc/schema_inspection_panel.yaml) in Daptin's
+   schema directory for startup synchronization. It defines one application
+   resource and an instance action that changes a pending panel to acknowledged.
+2. Follow [media configuration](Media-Workflows.md#configure-models-and-storage).
+   Configure a vision-capable chat model and a decision model through the LLM
+   gateway. Merge these fields into backend `media.config`, using your model
+   names, and restart for schema and media configuration changes.
+
+   ```json
+   {
+     "vision_model": "panel-eye",
+     "decision_model": "panel-review",
+     "questions": {"review": {"type": "noul", "instructions": "Is the panel red?"}}
+   }
+   ```
+
+3. As administrator, create a fresh panel. Save the response's `data.id` as
+   `PANEL`. Use separate dedicated usergroups for inspector and operator.
+
+   ```bash
+   curl -fsS "$DAPTIN_URL/api/inspection_panel" \
+     -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+     -d '{"data":{"type":"inspection_panel","attributes":{"name":"Review","indicator":"pending"}}}'
+   ```
+
+4. Apply the presenter profile to the inspector group with the
+   [provisioning harness](#apply-the-same-grants-on-your-installation).
+   Use normal [group relationships](Permissions.md) for these additional
+   grants. Review existing grants first. In particular remove GuestExecute on
+   each restricted model and action, preserving owner access. Removing a group
+   grant alone leaves independent grants effective.
+
+| Resource | Inspector | Operator |
+|---|---|---|
+| Published video | Owner with Peek, Read, Refer, Execute | None required |
+| `media_job` table | Peek, Read, Create, Execute | None |
+| `rtc_stream.snapshot` and `rtc_stream.observe` action rows | Execute | None |
+| Each configured `llm_model` row | Execute | None |
+| `inspection_panel` table and selected row | Peek, Read, Execute | Peek, Read, Execute, Update |
+| `inspection_panel.acknowledge` action row | None | Execute |
+
+For example, to add a missing Execute grant on one restricted model, use
+its public reference and the inspector group's reference. Repeat for the other
+model. Check existing group permissions before changing them.
+
+```bash
+curl -fsS "$DAPTIN_URL/api/llm_model/$MODEL/relationships/usergroup_id" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d "{\"data\":[{\"type\":\"usergroup\",\"id\":\"$INSPECTORS\",\"attributes\":{\"permission\":524288}}]}"
+```
+
+The inspector can read the panel but cannot execute its command. The operator
+has ordinary row update rights, including through CRUD. This example tests
+independent authorization, with human review outside the action. It does
+not enforce a mandatory model verdict or give the model device input access.
+
+### Verify a change
+
+1. Sign in as the inspector at [inspection.html](../examples/webrtc/inspection.html).
+   Enter the panel reference and select **Show panel**. Wait for the red
+   **Review required** view before sharing. In a second tab sign in to
+   [the meeting client](../examples/webrtc/index.html), create an enabled
+   room, check **Share screen**, choose **Join** and share only the panel tab.
+   Keep both tabs open. Choose **Refresh permitted streams** and set `STREAM`
+   to the published video reference. Use VP8 at up to 2560 × 1440.
+2. Run the harness with the inspector's `DAPTIN_TOKEN` and the session owner's
+   node URL in `DAPTIN_URL`. Save the output's `reference_id` as `BEFORE_JOB`.
+
+   ```bash
+   python3 examples/webrtc/media_harness.py inspect "$STREAM" run-42-before \
+     --question review --min-noul 0.9
+   ```
+
+3. Sign in as the inspector at [evidence.html](../examples/webrtc/evidence.html),
+   enter `BEFORE_JOB` under **Job reference** and select **Follow existing job**
+   to review the captured image without another inference.
+   Calling the following action with the inspector token
+   should return HTTP 403 and leave the panel red. After approval, use the
+   operator's token to invoke it. Wait for green **Acknowledged**.
+
+   ```bash
+   curl -fsS "$DAPTIN_URL/action/inspection_panel/acknowledge" \
+     -H "Authorization: Bearer $OPERATOR_TOKEN" -H 'Content-Type: application/json' \
+     -d "{\"attributes\":{\"inspection_panel_id\":\"$PANEL\"}}"
+   ```
+
+4. With the inspector token, assert a newer frame and the inverse decision.
+
+   ```bash
+   python3 examples/webrtc/media_harness.py inspect "$STREAM" run-42-after \
+     --question review --max-noul 0.1 --after "$BEFORE_JOB"
+   ```
+
+   Compare the JPEG digests and confirm the stored panel state. A newer image
+   alone cannot establish what caused a change. Reuse each request ID for
+   retries, then use new IDs for a new test. Select **Leave**, close the panel
+   tab, remove temporary grants and retain private jobs according to policy.
+
+### Run the automated inspection
+
+Use the same tools as the meeting recipe. The isolated fixture publishes the
+panel canvas from Chromium through WebRTC. A deterministic gateway fixture
+decodes the actual JPEG and scores its color. No desktop access or external
+provider is needed.
+
+```bash
+DAPTIN_REAL_E2E=1 \
+DAPTIN_E2E_PLAYWRIGHT_MODULE=/absolute/path/to/node_modules/playwright \
+go test -v ./cmd/daptin -count=1 -run '^TestRTCVisualInspectionAndControlRealE2E$'
+```
+
+Look for the `visual inspection` JSON line and a passing test. It checks
+replay, stale evidence, denied control, private job access, decision model
+revocation and plain snapshot access. The inspector settles one session,
+three media jobs, two vision requests and two decisions.
+
 ## Application scenarios
 
 | Outcome | Native pieces and user workflow | Additional setup or boundary |
@@ -362,7 +490,7 @@ A deterministic harness can run, for example:
 ```bash
 export DAPTIN_URL=https://rtc.example.com
 # Set DAPTIN_TOKEN from your normal sign-in result, without putting it in URLs.
-python3 examples/webrtc/media_harness.py run rtc_stream observe "$STREAM_ID" inspection-42 --contains review
+python3 examples/webrtc/media_harness.py inspect "$STREAM_ID" inspection-42 --question review --min-noul 0.9
 python3 examples/webrtc/media_harness.py run document transcribe "$DOCUMENT_ID" video-42 --contains expected
 ```
 

@@ -1,0 +1,17 @@
+# Optional test application. Load through Daptin schema synchronization.
+Tables:
+  - TableName: inspection_panel
+    Columns:
+      - {Name: name, ColumnType: label, DataType: varchar(100)}
+      - {Name: indicator, ColumnType: label, DataType: varchar(32)}
+Actions:
+  - Name: acknowledge
+    OnType: inspection_panel
+    InstanceOptional: false
+    OutFields:
+      - Method: PATCH
+        Type: inspection_panel
+        Condition: "!subject.indicator === 'pending'"
+        Attributes:
+          reference_id: ~subject.reference_id
+          indicator: acknowledged

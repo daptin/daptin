@@ -20,6 +20,7 @@ REQUIRED = {
         'TestRTCGraphQLAndScheduledControlsRealE2E',
         'TestRTCLocalDrainRebindAndHarnessRealE2E',
         'TestRTCMeetingAndWebinarRecipesRealE2E',
+        'TestRTCVisualInspectionAndControlRealE2E',
         'TestRTCNativeTURNBackendConfigurationRealE2E',
         'TestRTCPhase7OwnerRoutingAndHarnessRealE2E',
         'TestRTCPostgresBootstrapRestartRealE2E',

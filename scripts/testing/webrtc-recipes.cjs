@@ -174,9 +174,92 @@ async function webinar(browser) {
     await page.close();
   }
 }
+async function inspection(browser) {
+  const page = await open(browser,'inspector',appURL+'/');
+  await create(page);
+  // Render the real application in this origin. Only its canvas is published.
+  await page.evaluate(() => {
+    const panel = document.createElement('iframe');
+    panel.src = '/inspection.html';
+    document.body.append(panel);
+    navigator.mediaDevices.getDisplayMedia = async () => panel.contentDocument.querySelector('canvas').captureStream(10);
+  });
+  const panel = page.frameLocator('iframe');
+  await panel.locator('#base').fill(baseURL);
+  await panel.locator('#email').fill(users.inspector.email);
+  await panel.locator('#password').fill(users.inspector.password);
+  await panel.locator('#signin').click();
+  await panel.getByText('Signed in. Choose your room or workflow below.').waitFor({state:'attached'});
+  await panel.locator('#panel').fill(input.panel);
+  await panel.locator('#show').click();
+  const display = text => panel.locator('#status').filter({hasText:text}).waitFor();
+  await display('Review required');
+  await page.check('#screen');
+  await join(page,'host');
+  const [stream] = await publications(page,1);
+  const token = await page.inputValue('#token');
+  function inspect(key, ...flags) {
+    const data = execFileSync('python3', ['examples/webrtc/media_harness.py','inspect',stream,key,
+      '--question','review',...flags],{env:{...process.env,DAPTIN_URL:baseURL,DAPTIN_TOKEN:token},timeout:95000,stdio:"pipe"});
+    const result = JSON.parse(data);
+    assert.equal(result.evidence.rtc_session_id,sessions.host[0]);
+    return result;
+  }
+  const before = inspect('before','--min-noul','0.9');
+  assert.deepEqual(inspect('before','--min-noul','0.9'),before);
+  assert.throws(() => inspect('before','--max-noul','0.1'),
+    error => error.stderr.toString().includes('decision probability assertion failed'));
+  assert.throws(() => inspect('before','--min-noul','0.9','--after',before.reference_id),
+    error => error.stderr.toString().includes('expected a later frame'));
+  // Review the committed image through the ordinary browser client, without another job.
+  const review = await open(browser,'inspector',appURL+'/evidence.html');
+  await review.fill('#job',before.reference_id);
+  await review.click('#follow');
+  await review.waitForFunction(() => document.querySelector('#preview img')?.naturalWidth > 0);
+  const evidence = JSON.parse(await review.textContent('#result'));
+  assert.equal(evidence.result.answers.review.noul,before.value);
+  assert.equal(evidence.result.evidence.rtc_stream_id,stream);
+  await review.close();
+  const acknowledge = actor => fetch(baseURL+'/action/inspection_panel/acknowledge',{
+    method:'POST',headers:{Authorization:'Bearer '+actor,'Content-Type':'application/json'},
+    body:JSON.stringify({attributes:{inspection_panel_id:input.panel}})
+  });
+  assert.equal((await acknowledge(token)).status,403);
+  const unchanged = await fetch(baseURL+'/api/inspection_panel/'+input.panel,{headers:{Authorization:'Bearer '+token}});
+  assert.equal((await unchanged.json()).data.attributes.indicator,'pending');
+  assert.equal((await acknowledge(input.operator)).status,200);
+  await display('Acknowledged');
+  const after = inspect('after','--max-noul','0.1','--after',before.reference_id);
+  assert.notEqual(before.jpeg_sha256,after.jpeg_sha256);
+  // Revoking inference must stop observation before vision or billing.
+  const revoke = await fetch(baseURL+'/api/llm_model/'+input.reviewModel+'/relationships/usergroup_id',{
+    method:'DELETE',headers:{Authorization:'Bearer '+input.admin,'Content-Type':'application/json'},
+    body:JSON.stringify({data:[{type:'usergroup',id:users.inspector.group}]})
+  });
+  assert.equal(revoke.status,204);
+  const denied = await fetch(baseURL+'/action/rtc_stream/observe',{
+    method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    body:JSON.stringify({attributes:{rtc_stream_id:stream,request_id:'revoked'}})
+  });
+  assert.equal(denied.status,403);
+  const still = JSON.parse(execFileSync('python3', ['examples/webrtc/media_harness.py','run',
+    'rtc_stream','snapshot',stream,'still'],{env:{...process.env,DAPTIN_URL:baseURL,DAPTIN_TOKEN:token},
+    timeout:95000,maxBuffer:6*1024*1024}));
+  assert.equal(still.result.evidence.rtc_stream_id,stream);
+  assert.equal(still.result.file[0].type,'image/jpeg');
+  await page.click('#stop');
+  await page.waitForFunction(() => !session);
+  return {session:sessions.host[0],snapshot:still.reference_id,before,after};
+}
 (async () => {
   const browser = await require(input.playwrightModule).chromium.launch(capturePolicy({}).launch);
   try {
+    if (input.panel) {
+      const report = await inspection(browser);
+      assert.deepEqual(errors, []);
+      console.log(JSON.stringify(report));
+      return;
+    }
     await meeting(browser);
     await webinar(browser);
     assert.deepEqual(errors,[]);

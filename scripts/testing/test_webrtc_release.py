@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -17,6 +18,58 @@ def module(path):
 
 release = module(ROOT / 'check-webrtc-release.py')
 harness = module(ROOT.parent.parent / 'examples/webrtc/media_harness.py')
+
+class InspectionTests(unittest.TestCase):
+    def test_typed_answers(self):
+        for key, limit in (("min_noul", 0.9), ("max_noul", 0)):
+            args = SimpleNamespace(choice=None, min_noul=None, max_noul=None)
+            setattr(args, key, limit)
+            self.assertEqual(harness.assert_decision({"type": "noul", "noul": limit}, args), limit)
+            for value in (False, True, "1", -1, 1.1, float("nan"), 0.5):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    harness.assert_decision({"type": "noul", "noul": value}, args)
+        args = SimpleNamespace(choice="red")
+        self.assertEqual(harness.assert_decision({"type": "choice", "choice": "red"}, args), "red")
+        for answer in (None, {}, {"type": "choice"}, {"type": "choice", "choice": "Red"},
+                       {"type": "noul", "choice": "red"}):
+            with self.assertRaises(ValueError):
+                harness.assert_decision(answer, args)
+
+    def test_reject_bad_threshold_before_submission(self):
+        for limit in ("nan", "-1", "1.1"):
+            argv = ["media_harness.py", "inspect", "00000000-0000-4000-8000-000000000001",
+                    "before", "--question", "review", "--min-noul", limit]
+            with patch.object(harness, "request") as request, patch.object(harness.sys, "argv", argv), \
+                    patch.object(harness.sys, "stderr"), self.assertRaises(SystemExit) as exit:
+                harness.main()
+            self.assertEqual(exit.exception.code, 2)
+            request.assert_not_called()
+
+    def test_same_publication_and_later_observation_across_rtp_wrap(self):
+        before = dict(rtc_stream_id="stream", rtc_session_id="session", track_id="track",
+                      observed_at="2026-01-01T01:00:00Z", ssrc=22, rtp_start=4294967295)
+        after = dict(before, observed_at="2026-01-01T01:00:01Z", rtp_start=0)
+        harness.require_later(before, after)
+        for key in ("rtc_stream_id", "rtc_session_id", "track_id", "observed_at", "rtp_start"):
+            wrong = "different" if key.endswith("_id") else before[key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                harness.require_later(before, {**after, key: wrong})
+
+    def test_private_frame_and_observation_stay_out_of_report(self):
+        frame = dict(type="image/jpeg", size=4, file="data:image/jpeg;base64,/9j/2Q==")
+        evidence = dict(clock="server_observation", rtc_stream_id="s", rtc_session_id="x", track_id="t")
+        result = dict(file=[frame], evidence=evidence, observation="private",
+                      decision_model="review", vision_model="vision")
+        row = dict(result=result, operation="observe", state="completed", rtc_stream_id="s")
+        report = json.dumps(harness.inspection(row, "s"))
+        self.assertNotIn("private", report)
+        self.assertNotIn("base64", report)
+        with self.assertRaises(ValueError):
+            harness.inspection(row, "another")
+        frame["size"] += 1
+        with self.assertRaises(ValueError):
+            harness.inspection(row, "s")
+
 
 class ReleaseEvidenceTests(unittest.TestCase):
     def evidence(self, root):
@@ -47,7 +100,8 @@ class ReleaseEvidenceTests(unittest.TestCase):
 
     def test_release_requires_bootstrap_first_call_and_recipes(self):
         for test in ('TestRTCPostgresBootstrapRestartRealE2E', 'TestRTCFirstCallAndProvisioningRealE2E',
-                     'TestRTCMeetingAndWebinarRecipesRealE2E'):
+                     'TestRTCMeetingAndWebinarRecipesRealE2E',
+                     'TestRTCVisualInspectionAndControlRealE2E'):
             with self.subTest(test=test), tempfile.TemporaryDirectory() as name:
                 root = pathlib.Path(name)
                 self.evidence(root)

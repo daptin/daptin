@@ -252,10 +252,15 @@ func rtcQualificationTeam(t *testing.T, f *daptinE2EFixture, admin string, names
 
 func rtcLocalBrowserFixture(t *testing.T) (*daptinE2EFixture, string, string) {
 	t.Helper()
-	app := httptest.NewServer(http.FileServer(http.Dir("examples/webrtc")))
-	t.Cleanup(app.Close)
 	f := startDaptinE2E(t, transportE2EDaptinOptions{})
 	admin := f.SignupAdmin(t)
+	return f, admin, rtcServeBrowserExamples(t, f, admin)
+}
+
+func rtcServeBrowserExamples(t *testing.T, f *daptinE2EFixture, admin string) string {
+	t.Helper()
+	app := httptest.NewServer(http.FileServer(http.Dir("examples/webrtc")))
+	t.Cleanup(app.Close)
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		t.Fatal(err)
@@ -273,5 +278,5 @@ func rtcLocalBrowserFixture(t *testing.T) (*daptinE2EFixture, string, string) {
 	transportE2EPostJSON(t, f.Client, f.URL+"/action/world/restart_daptin", admin, map[string]interface{}{"attributes": map[string]interface{}{}})
 	waitForAdminRestart(t, f.Client, f.URL)
 	rtcApplyConfig(t, f, admin, map[string]interface{}{"udp_address": "127.0.0.1:0", "session_seconds": 600, "setup_seconds": 30, "max_bytes": 1 << 30, "origins": []string{app.URL}, "turn": map[string]interface{}{"public_ip": "127.0.0.1", "hostname": "localhost", "listen": "127.0.0.1:" + jsonNumber(port), "tls_listen": "127.0.0.1:" + jsonNumber(tlsPort), "min_port": 49160, "max_port": 49287, "credential_id": credential, "peers": []string{"127.0.0.0/8"}}})
-	return f, admin, app.URL
+	return app.URL
 }

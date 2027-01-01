@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inspection panel</title>
+<style>
+body{max-width:720px;margin:3rem auto;padding:1rem;font:16px system-ui;color:#18302c;background:#f5f8f6}
+input,button{padding:.6rem;font:inherit}label{display:block;margin:1rem 0}canvas{width:100%;border-radius:12px;background:#343e43}
+</style>
+<h1>Inspection panel</h1>
+<p>Use the optional inspection panel schema. Sign in and load the panel before sharing this tab. Only share the panel view.</p>
+<section id="setup">
+<label>API URL <input id="base"></label>
+<label>Access token <input id="token" type="password" autocomplete="off"></label>
+<label>Panel reference <input id="panel"></label>
+<button id="show">Show panel</button>
+</section>
+<p id="status" role="status">Waiting for a panel</p>
+<canvas width="640" height="360" aria-label="Review indicator"></canvas>
+<script>
+const el = id => document.getElementById(id);
+const ctx = document.querySelector('canvas').getContext('2d');
+function draw(color, text) {
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 640, 360);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'white';
+  ctx.font = 'bold 42px system-ui';
+  ctx.fillText(text, 320, 190);
+  el('status').textContent = text;
+}
+let timer;
+async function refresh() {
+  try {
+    const url = el('base').value.replace(/\/$/,'') + '/api/inspection_panel/' + encodeURIComponent(el('panel').value);
+    const response = await fetch(url, {headers:{Authorization:'Bearer '+el('token').value},cache:'no-store',signal:AbortSignal.timeout(5000)});
+    if (!response.ok) throw Error('Panel unavailable');
+    const state = (await response.json()).data.attributes.indicator;
+    if (state === 'pending') draw('#ac172a', 'Review required');
+    else if (state === 'acknowledged') draw('#097337', 'Acknowledged');
+    else throw Error('Unknown panel state');
+    el('setup').hidden = true;
+    timer = setTimeout(refresh, 1000);
+  } catch {
+    draw('#343e43', 'Panel unavailable');
+    el('show').disabled = false;
+  }
+}
+el('show').onclick = () => {el('show').disabled=true;refresh()};
+window.addEventListener('pagehide', () => clearTimeout(timer));
+</script>
+<script src="auth.js"></script>
+</html>
