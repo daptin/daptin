@@ -101,6 +101,33 @@ async function meeting(browser) {
   await own.getByRole('button',{name:'Unmute',exact:true}).click();
   await own.getByRole('button',{name:'Mute',exact:true}).waitFor();
   await playback(peer,true);
+  // Switch live sources in place without renegotiating the published streams.
+  await host.evaluate(async () => {
+    const replacements = await navigator.mediaDevices.getUserMedia({audio:true, video:true});
+    for (const [id, old] of localPublications) {
+      const next = replacements.getTracks().find(track => track.kind === old.kind);
+      if (!next || next.id === old.id) throw Error('missing replacement source');
+      await pc.getSenders().find(sender => sender.track === old).replaceTrack(next);
+      next.onended = old.onended;
+      local.removeTrack(old);
+      old.stop();
+      local.addTrack(next);
+      localPublications.set(id,next);
+    }
+  });
+  assert.deepEqual(await publications(host,2),av);
+  await playback(peer,true);
+  // Model a dismissed picker without opening an OS dialog or sharing the desktop.
+  await peer.evaluate(() => {
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      throw new DOMException('Picker cancelled','NotAllowedError');
+    };
+  });
+  await peer.click('#addscreen');
+  await peer.waitForFunction(() => document.querySelector('#log').textContent.includes('Picker cancelled'));
+  assert.equal(await peer.evaluate(() => localPublications.size),0);
+  assert.equal(await peer.evaluate(() => session),sessions.peer.at(-1));
+  await playback(peer,true);
   // Synthetic display input exercises the screen path without capturing a desktop.
   await peer.evaluate(() => {
     navigator.mediaDevices.getDisplayMedia = async () => {

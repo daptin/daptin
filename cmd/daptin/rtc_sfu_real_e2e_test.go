@@ -58,22 +58,25 @@ func (c *sfuLossConn) ReadFrom(buffer []byte) (int, net.Addr, error) {
 }
 
 type sfuE2EPeer struct {
-	loss      *sfuLossConn
-	session   string
-	requestID string
-	streams   map[string]string
-	pc        *webrtc.PeerConnection
-	echo      *webrtc.DataChannel
-	ws        *websocket.Conn
-	mu        sync.Mutex
-	reports   map[uint32]sfuReceptionReport
-	counts    map[string]int
-	headers   map[string]rtp.Header
-	widths    map[string]int
-	pli       atomic.Int64
-	remb      atomic.Int64
-	stop      chan struct{}
-	shutdown  func()
+	loss       *sfuLossConn
+	session    string
+	requestID  string
+	streams    map[string]string
+	pc         *webrtc.PeerConnection
+	echo       *webrtc.DataChannel
+	ws         *websocket.Conn
+	mu         sync.Mutex
+	reports    map[uint32]sfuReceptionReport
+	counts     map[string]int
+	headers    map[string]rtp.Header
+	widths     map[string]int
+	pli        atomic.Int64
+	remb       atomic.Int64
+	stop       chan struct{}
+	shutdown   func()
+	holdAnswer atomic.Bool
+	held       chan rtc.Message
+	signal     func(rtc.Message)
 }
 
 type sfuReceptionReport struct {
@@ -148,7 +151,11 @@ func newSFUE2EPeerOn(t *testing.T, f *daptinE2EFixture, token, room string, fram
 	p := &sfuE2EPeer{streams: map[string]string{}, counts: map[string]int{}, headers: map[string]rtp.Header{}, widths: map[string]int{}, stop: make(chan struct{})}
 	p.requestID = uuid.NewString()
 	p.session = rtcE2EAction(t, f, token, "rtc_room", "join", room, map[string]interface{}{"request_id": p.requestID})
-	socket, err := net.ListenPacket("udp4", listen)
+	network, kind := "udp4", webrtc.NetworkTypeUDP4
+	if strings.HasPrefix(listen, "[") {
+		network, kind = "udp6", webrtc.NetworkTypeUDP6
+	}
+	socket, err := net.ListenPacket(network, listen)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +164,7 @@ func newSFUE2EPeerOn(t *testing.T, f *daptinE2EFixture, token, room string, fram
 	settings := webrtc.SettingEngine{}
 	settings.SetICEUDPMux(mux)
 	settings.SetIncludeLoopbackCandidate(true)
-	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	settings.SetNetworkTypes([]webrtc.NetworkType{kind})
 	engine := &webrtc.MediaEngine{}
 	if err := engine.RegisterDefaultCodecs(); err != nil {
 		t.Fatal(err)
@@ -289,6 +296,8 @@ func newSFUE2EPeerOn(t *testing.T, f *daptinE2EFixture, token, room string, fram
 	var writes sync.Mutex
 	var revision atomic.Int64
 	send := func(message rtc.Message) { writes.Lock(); defer writes.Unlock(); _ = ws.WriteJSON(message) }
+	p.signal = send
+	p.held = make(chan rtc.Message, 1)
 	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
 		if candidate != nil {
 			value := candidate.ToJSON()
@@ -341,7 +350,16 @@ func newSFUE2EPeerOn(t *testing.T, f *daptinE2EFixture, token, room string, fram
 					errors <- err
 					return
 				}
-				send(rtc.Message{Version: 1, Type: "answer_applied", Revision: message.Revision})
+				ack := rtc.Message{Version: 1, Type: "answer_applied", Revision: message.Revision}
+				if p.holdAnswer.Load() {
+					select {
+					case p.held <- ack:
+					case <-p.stop:
+						return
+					}
+				} else {
+					send(ack)
+				}
 				for _, candidate := range pending {
 					_ = pc.AddICECandidate(candidate)
 				}
@@ -704,4 +722,64 @@ func (t *sfuRIDSample) Bind(c webrtc.TrackLocalContext) (webrtc.RTPCodecParamete
 		return ""
 	}
 	return t.TrackLocalStaticSample.Bind(sfuRIDContext{TrackLocalContext: c, writer: writer})
+}
+
+// A custom viewer may apply the SDP before it tells the SFU to start egress.
+func TestRTCAnswerAppliedCompatibilityRealE2E(t *testing.T) {
+	requireRealE2E(t)
+	for _, listen := range []string{"127.0.0.1:0", "[::1]:0"} {
+		t.Run(listen, func(t *testing.T) { checkRTCAnswerApplied(t, listen) })
+	}
+}
+
+func checkRTCAnswerApplied(t *testing.T, listen string) {
+	f := startDaptinE2E(t, transportE2EDaptinOptions{})
+	admin := f.SignupAdmin(t)
+	rtcApplyConfig(t, f, admin, map[string]interface{}{"udp_address": listen, "session_seconds": 60, "setup_seconds": 10})
+	room := accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "rtc_room", map[string]interface{}{"name": "answer compatibility", "enable": true})
+	ivf := mediaFixtureBytes(t, "ivf")
+	pub := newSFUE2EPeerOn(t, f, admin, room, ivf[44:44+int(binary.LittleEndian.Uint32(ivf[32:36]))], listen, false)
+	video, audio := pub.streams["video"], pub.streams["audio"]
+	subscribe := func(p *sfuE2EPeer, stream string) {
+		rtcE2EAction(t, f, admin, "rtc_session", "subscribe", p.session, map[string]interface{}{"stream_id": stream})
+	}
+	withhold := func(p *sfuE2EPeer, stream string) rtc.Message {
+		t.Helper()
+		p.holdAnswer.Store(true)
+		subscribe(p, stream)
+		select {
+		case ack := <-p.held:
+			time.Sleep(500 * time.Millisecond)
+			if p.count(stream) != 0 {
+				t.Fatal("media escaped before answer_applied")
+			}
+			return ack
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing renegotiation answer")
+			return rtc.Message{}
+		}
+	}
+	old := newSFUE2EPeerOn(t, f, admin, room, nil, listen, false)
+	withhold(old, video)
+	old.shutdown()
+	rtcQualificationSettled(t, f, admin, room, old.session, old.requestID, "completed")
+	viewer := newSFUE2EPeerOn(t, f, admin, room, nil, listen, false)
+	if viewer.session == old.session {
+		t.Fatal("reused closed admission")
+	}
+	subscribe(viewer, video)
+	waitSFUPackets(t, viewer, video)
+	ack := withhold(viewer, audio)
+	waitSFUPackets(t, viewer, video)
+	if viewer.count(audio) != 0 {
+		t.Fatal("unacknowledged audio escaped during video playback")
+	}
+	viewer.signal(ack)
+	waitSFUPackets(t, viewer, audio)
+	waitSFUPackets(t, viewer, video)
+	ack.Revision--
+	viewer.signal(ack)
+	if row := rtcQualificationSettled(t, f, admin, room, viewer.session, viewer.requestID, "completed"); row["reason"] != "stale_revision" {
+		t.Fatalf("unexpected close reason: %v", row["reason"])
+	}
 }

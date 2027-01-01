@@ -4,6 +4,7 @@ import pathlib
 import os
 import subprocess
 import tempfile
+import runpy
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,6 +19,60 @@ def module(path):
 
 release = module(ROOT / 'check-webrtc-release.py')
 harness = module(ROOT.parent.parent / 'examples/webrtc/media_harness.py')
+
+class NativeTurnTests(unittest.TestCase):
+    def test_stage_uses_consistent_relay_and_sfu_address_family(self):
+        cases = [('192.0.2.1', '10.0.0.1', [], '0.0.0.0:5349', ['192.0.2.1/32', '10.0.0.1/32']),
+                 ('2001:db8::1', '2001:db8::1', ['--turn-tls-port', '443'], '[2001:db8::1]:443', ['2001:db8::1/128'])]
+        for public, private, args, listener, peers in cases:
+            with self.subTest(public=public), tempfile.TemporaryDirectory() as root:
+                state = pathlib.Path(root) / 'state.json'
+                state.write_text(json.dumps({'token': 'fixture', 'turn_credential': 'credential-ref'}))
+                argv = ['stage', 'configure', '--state', str(state), '--hostname', 'rtc.example',
+                        '--public-ip', public, '--private-ip', private, *args]
+                with patch('sys.argv', argv), patch('time.sleep'), patch('builtins.print'), \
+                        patch('urllib.request.urlopen') as urlopen:
+                    response = urlopen.return_value.__enter__.return_value
+                    response.status = 200
+                    response.read.return_value = b''
+                    runpy.run_path(str(ROOT / 'webrtc-stage.py'))
+                requests = [call.args[0] for call in urlopen.call_args_list]
+                config, = [json.loads(req.data) for req in requests
+                           if getattr(req, 'full_url', '').endswith('/_config/backend/rtc.config')]
+                self.assertEqual(config['turn']['tls_listen'], listener)
+                self.assertEqual(config['turn']['peers'], peers)
+                self.assertEqual(config['turn']['credential_id'], 'credential-ref')
+                self.assertEqual(config['advertised_ips'], [cidr.split('/')[0] for cidr in peers])
+                self.assertEqual(config['udp_address'], listener.rsplit(':', 1)[0] + ':7882')
+
+    def test_impairment_checks_match_configured_turn_port(self):
+        # Simulate tc output in the shell. Never touch a real interface.
+        fixture = """
+tc() {
+  case "$1 $2" in
+    'qdisc show') echo 'qdisc prio 7a01: root bands 4' ;;
+    'filter show')
+      for port in 3478 3478 443; do
+        echo 'dst_ip 192.0.2.7'
+        echo "src_port $port"
+      done ;;
+    '-s qdisc')
+      for band in 2 3 4; do
+        echo "qdisc netem 7a0$band:"
+        echo 'Sent 1024 bytes 10 pkt (dropped 1, overlimits 0 requeues 0)'
+      done ;;
+    *) exit 9 ;;
+  esac
+}
+source "$0" "$@"
+"""
+        for client, port, success in [('192.0.2.7', '443', True), ('192.0.2.8', '443', False),
+                                      ('192.0.2.7', '5349', False), ('192.0.2.7', '80', False)]:
+            with self.subTest(client=client, port=port):
+                result = subprocess.run(['bash', '-c', fixture, ROOT / 'webrtc-netem.sh',
+                                         'check', 'fixture', client, port], capture_output=True)
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+
 
 class MediaIntelligenceTests(unittest.TestCase):
     def test_transcript_is_read_only_scoped_and_redacted(self):
@@ -150,6 +205,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
 
     def test_release_requires_bootstrap_first_call_and_recipes(self):
         for test in ('TestRTCPostgresBootstrapRestartRealE2E', 'TestRTCFirstCallAndProvisioningRealE2E',
+                     'TestRTCAnswerAppliedCompatibilityRealE2E',
                      'TestRTCCollaborationRealE2E',
                      'TestRTCMediaIntelligenceRealE2E',
                      'TestRTCMeetingAndWebinarRecipesRealE2E',

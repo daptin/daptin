@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Configure an explicitly selected disposable Daptin stage through its APIs."""
 import argparse
+import ipaddress
 import json
 import os
 import secrets
@@ -15,8 +16,12 @@ parser.add_argument('--email')
 parser.add_argument('--hostname')
 parser.add_argument('--public-ip')
 parser.add_argument('--private-ip')
+parser.add_argument('--turn-tls-port', type=int, choices=(443, 5349), default=5349)
 args = parser.parse_args()
-state = json.load(open(args.state)) if os.path.exists(args.state) else {}
+state = {}
+if os.path.exists(args.state):
+    with open(args.state) as source:
+        state = json.load(source)
 
 def request(method, path, body=None, authenticated=True):
     headers = {'Content-Type': 'application/json'}
@@ -64,15 +69,22 @@ if args.operation == 'init':
         time.sleep(4)
 elif args.operation == 'configure':
     if not all([args.hostname, args.public_ip, args.private_ip]): parser.error('hostname and both IPs required')
+    public, private = map(ipaddress.ip_address, [args.public_ip, args.private_ip])
+    if public.version != private.version:
+        parser.error('SFU and TURN relay addresses must use the same IP family')
+    # IPv6 stages commonly have a directly assigned external address. Bind the
+    # relay allocator to that family as well as the client-facing TLS socket.
+    listen = f'[{private}]' if private.version == 6 else '0.0.0.0'
+    addresses = list(dict.fromkeys([str(public), str(private)]))
     if not state.get('turn_credential'):
         state['turn_credential'] = create('credential', {'name': 'Native TURN stage', 'content': json.dumps({'turn_secret': secrets.token_hex(32)})})
     configure('hostname', args.hostname)
     configure('enable_https', 'true')
     configure('rtc.enabled', 'true')
-    configure('rtc.config', {'udp_address': '0.0.0.0:7882', 'advertised_ips': [args.public_ip, args.private_ip], 'session_seconds': 1800, 'setup_seconds': 30,
+    configure('rtc.config', {'udp_address': f'{listen}:7882', 'advertised_ips': addresses, 'session_seconds': 1800, 'setup_seconds': 30,
         'max_sessions': 64, 'max_bytes': 2*1024**3, 'egress_bps': 100000000, 'origins': ['https://' + args.hostname + ':6338'],
-        'turn': {'public_ip': args.public_ip, 'hostname': args.hostname, 'listen': '0.0.0.0:3478', 'tls_listen': '0.0.0.0:5349', 'min_port': 49160, 'max_port': 49215, 'credential_id': state['turn_credential'],
-            'peers': [args.public_ip + '/32', args.private_ip + '/32']}})
+        'turn': {'public_ip': args.public_ip, 'hostname': args.hostname, 'listen': f'{listen}:3478', 'tls_listen': f'{listen}:{args.turn_tls_port}', 'min_port': 49160, 'max_port': 49215, 'credential_id': state['turn_credential'],
+            'peers': [f'{ip}/{public.max_prefixlen}' for ip in addresses]}})
     state['hostname'] = args.hostname
     restart()
 else:

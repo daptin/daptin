@@ -221,7 +221,8 @@ go test ./cmd/daptin -count=1 -v -timeout=13m \
   -run '^TestRTCBrowserNetworkAndNativeTURNRealE2E$'
 ```
 
-The final viewer remains connected for the requested interval. Every five
+Every viewer must advance packet and byte counts on the same audio and video
+reports, decode new video frames and render video. The final viewer remains connected for the requested interval. Every five
 seconds both inbound packet growth and a newly presented video frame must be
 observed. Evidence includes browser versions, selected ICE path, packet/loss/RTT
 statistics, sample timestamps, screenshots, silent browser videos and current
@@ -246,6 +247,114 @@ and `hostname` through `/_config/backend/rtc.config`. Its restart applies
 the separate HTTP hostname/HTTPS settings; RTC-only edits apply automatically. The script does not provision cloud resources, install an OS
 service, or expose the credential state file as a web asset. Delete the disposable
 VM, firewall rules and network after preserving evidence.
+
+### Restricted media and native viewers
+
+Reserve TCP 443 for Daptin's native TURN/TLS listener on the stage. Keep the
+HTTPS application, API and WSS on a separate reachable port (6338 in this
+example). Pass `--turn-tls-port 443` to the stage helper's `configure` operation.
+Confirm that the certificate matches the advertised TURN hostname and that
+the process can bind the port. Restrict the client source at the firewall.
+For the restricted test, block client UDP and TCP 3478 and all direct UDP
+media including the relay range. Keep the stage's own relay-to-SFU path open.
+Verify the deny rule and a failed connection to TCP 3478. Run the public
+browser command with the following additional environment settings in a fresh
+directory. Run this separately from the full release matrix.
+
+```bash
+export DAPTIN_RTC_BROWSER_ENGINES=chromium,firefox,webkit
+export DAPTIN_RTC_BROWSER_PROFILES=relay-tls
+```
+
+A TLS-only run forces the publisher through TURN/TLS as well. Inspect
+`publisherStats`, each selected candidate and `browser-settlement.json`.
+Both accounts must have positive relay traffic matching durable usage. A
+successful signaling connection alone cannot qualify a restricted network.
+This setup still requires access to the separate HTTPS port.
+
+For an IPv6 transport check, configure a dedicated stage with the assigned
+IPv6 address as both `--public-ip` and `--private-ip` on a directly addressed
+host. Confirm the SFU and TURN sockets bind that address and the peer list
+contains its exact /128. A dual-stack TLS socket with an IPv4-only relay
+allocator can accept TLS and still reject IPv6 allocations with TURN 508. Set `DAPTIN_RTC_BROWSER_ENGINES=chromium`,
+`DAPTIN_RTC_BROWSER_PROFILES=relay-tls` and
+`DAPTIN_RTC_BROWSER_IPV6` to the stage's literal IPv6 address. Use the same
+HTTPS origin for the application and API. This overrides Chromium DNS for
+the stage hostname while preserving certificate verification. Deny IPv4
+access to the TLS relay from the client and retain failed IPv4 and successful
+IPv6 probes alongside the report. The control fixture still needs API access.
+This tests client-to-relay reachability, independently of the address family
+of the allocated relay-to-SFU socket.
+
+For **native viewers**, use synthetic media, one engine per run, the same
+public HTTPS origin for the application and API, and no device capture
+setting. Use an isolated test browser. Only attach a trusted loopback driver
+with explicit permission. Use the additional focused check below in a new
+shell with the public stage settings. The native test has its own disconnect
+and fresh admission sequence. Keep the full five-minute desktop run separately.
+
+* On macOS, enable Safari's **Allow Remote Automation** for this run and
+  run `safaridriver -p 55689` in a separate terminal. Use `engine=safari`.
+  Stop the driver and restore the original setting afterwards.
+* For Android, authorize USB debugging, open Chrome on the test phone and
+  run `adb -d forward --no-rebind tcp:59222 localabstract:chrome_devtools_remote`.
+  Use `engine=android`. Keep the phone unlocked. Remove the forward with
+  `adb -d forward --remove tcp:59222` and restore debugging settings.
+  Use one USB device with adb on PATH. The harness presses Home for five seconds,
+  brings Chrome back and checks visibility and media progress.
+
+```bash
+DAPTIN_REAL_E2E=1 DAPTIN_RTC_BROWSER_ENGINES="$engine" \
+DAPTIN_RTC_BROWSER_PROFILES=relay-tls DAPTIN_RTC_BROWSER_SOAK_SECONDS=0 \
+DAPTIN_RTC_BROWSER_RESULTS="$(mktemp -d)" \
+go test ./cmd/daptin -count=1 -v -timeout=13m \
+  -run '^TestRTCBrowserNetworkAndNativeTURNRealE2E$'
+```
+
+To include a mobile data handoff, explicitly authorize mobile data use, allow
+both observed client addresses through the stage firewall and set
+`DAPTIN_RTC_ANDROID_HANDOFF=1` only for the Android invocation. Start on
+Wi-Fi with mobile data enabled. The test temporarily disables Wi-Fi, verifies
+the cellular route, restores Wi-Fi and checks both transitions. Verify Wi-Fi
+after any interrupted test. Remove both temporary firewall grants. Use a
+Playwright version supporting `connectOverCDP` with `noDefaults` so that
+focus emulation cannot hide real visibility changes.
+
+For physical iOS Safari and Android Chrome, also join a synthetic meeting as
+an ordinary viewer, subscribe to both streams and record the device, OS,
+browser build, server revision, network and selected ICE pair. Capture inbound
+audio packet and decoded video frame counters twice before and after each
+transition. Background the app, restore it, then switch from Wi-Fi to cellular
+and back with both networks authorized on the stage. Record whether the same
+session recovered. On terminal loss require the old admission to settle once,
+rejoin with a new reference and verify both tracks again. Repeat with a
+routable IPv6 endpoint and confirm the selected address family. A tab switch,
+IPv6 loopback or a desktop browser engine cannot establish these results.
+Keep credentials, device labels and captured media out of reports.
+
+### SFU client rollout and rollback
+
+Run `TestRTCAnswerAppliedCompatibilityRealE2E` and
+`TestRTCMeetingAndWebinarRecipesRealE2E` with the real E2E prerequisites.
+The custom Pion viewer covers IPv4 and IPv6 loopback. It withholds a new
+answer acknowledgement, checks that the established video continues, releases
+audio with the current revision and verifies stale-revision closure and usage.
+The meeting recipe replaces synthetic camera and microphone sources on the
+existing senders and dismisses a simulated screen picker before sharing.
+Repeat with two physical inputs and the OS picker for device-specific claims.
+
+Treat clients and signaling servers as a coordinated deployment. After every
+successful `setRemoteDescription(answer)`, send
+`{"version":1,"type":"answer_applied","revision":N}` for that answer before
+offering again. Older clients can connect without receiving new tracks.
+Older servers may reject the message. Keep old rooms pinned to their original
+build while draining. Pause new admissions during cutover if the routing layer
+cannot separate versions. Deploy matching clients and servers, invalidate
+cached assets and require open tabs to reload. Canary a fresh room with both
+tracks, a second subscription and a disconnect. Check settlement before
+resuming admissions. On failure drain the new rooms, roll back both builds
+together, refresh clients and repeat the canary with fresh admissions.
+Never synthesize acknowledgements for clients that have not applied an answer.
 
 ### Physical camera and microphone
 
@@ -277,7 +386,7 @@ statistics and settlement reports private.
 
 Run a separate public test with synthetic media and the full browser matrix.
 Use a disposable Linux stage with iproute2, the default queue configuration,
-UDP/TCP port 3478 and TLS port 5349. Copy
+UDP/TCP port 3478 and TLS port 5349 or 443. Copy
 [`webrtc-netem.sh`](../scripts/testing/webrtc-netem.sh) to the stage.
 The script temporarily changes the interface's root queue. Never run it
 on a shared host or a production server. On the stage, substitute the real
@@ -286,17 +395,20 @@ egress interface and the public IPv4 address of the browser client.
 ```bash
 dev=ens4
 client=203.0.113.20
-sudo bash webrtc-netem.sh start "$dev" "$client"
-trap 'sudo bash webrtc-netem.sh stop "$dev" "$client"' EXIT
+tls=443 # match the configured listener
+sudo bash webrtc-netem.sh start "$dev" "$client" "$tls"
+trap 'sudo bash webrtc-netem.sh stop "$dev" "$client" "$tls"' EXIT
 ```
 
 Keep that shell open. From the client rerun the public browser test above
 without `DAPTIN_RTC_BROWSER_DEVICE_ORIGIN`, using a fresh results directory.
-After the run, collect counters on the stage and remove the temporary queues.
+For combined hardware and impairment qualification, repeat this procedure
+with the explicit device origin above, keeping all twelve profiles and the
+300-second hold. After each run, collect counters on the stage and remove the temporary queues.
 
 ```bash
-sudo bash webrtc-netem.sh check "$dev" "$client" 2>turn-queues.log
-sudo bash webrtc-netem.sh stop "$dev" "$client"
+sudo bash webrtc-netem.sh check "$dev" "$client" "$tls" 2>turn-queues.log
+sudo bash webrtc-netem.sh stop "$dev" "$client" "$tls"
 trap - EXIT
 ```
 
@@ -639,3 +751,33 @@ per-account relay usage reconciliation. Playback progress at each sample
 does not guarantee uninterrupted full-rate playback. These tests did not
 exercise iOS Safari, Android, cellular handoff or a simultaneous physical
 camera and shaped link.
+
+## Phase 9D qualification on 1 January 2027
+
+The public stage ran Daptin and the browser examples from `dc8ec5df`.
+All 11 selected local E2Es passed together, including the cluster failover
+harness. The SFU compatibility test passed over IPv4 and IPv6 loopback.
+Cross-testing the Pion SFU E2E with `585cd12b` and `dc8ec5df` confirmed
+that both matched versions worked. The earlier viewer received no forwarded
+RTP from the new server. The new peer timed out connecting to the earlier
+server. Follow the [coordinated rollout](#sfu-client-rollout-and-rollback).
+
+| Public network scenario | Result |
+| --- | --- |
+| Synthetic Chromium 149 publisher, Chromium 149, Firefox 151 and WebKit 26.5 viewers | 12 profiles passed. WebKit decoded 3,460 frames over native TURN/TLS in the five-minute hold. |
+| Physical Mac camera at 640×480, 30 fps and 48 kHz microphone using Chrome 159 | 12 profiles passed without added impairment. WebKit decoded 7,622 frames over TURN/TLS in the five-minute hold. |
+| Client UDP and TCP 3478 blocked | All three desktop viewers passed with both ends relaying over TLS on TCP 443. HTTPS signaling used 6338. |
+| IPv6-only SFU and native TURN, IPv4 TURN denied | Chromium 149 publisher and viewer passed over TLS on TCP 443 with 633,858 relay bytes reconciled. The browser used a test DNS override. |
+| Native macOS Safari 18.4 viewer, synthetic Chromium publisher | Playback and fresh admission after signaling loss passed over TURN/TLS on TCP 443. All three sessions settled and 1,160,627 relay bytes reconciled. |
+| Samsung SM-S908U1, Android 14, Chrome 159, synthetic publisher | Home and restore, signaling loss, Wi-Fi to cellular and return to Wi-Fi passed. Each network change required a fresh admission. The publisher and four viewer sessions settled with matching relay usage. |
+| Physical Mac capture and simultaneous TURN impairment | **Failed twice** on WebKit over TLS, including an isolated repeat. The other 11 profiles delivered both tracks. |
+
+In the isolated failure, audio packets and video packets continued to arrive
+while decoded video stopped advancing. The TLS queue dropped 193 packets
+and the viewer's selected pair reached 2.729 seconds of round-trip time.
+The publisher continued encoding. These counters do not identify the first
+point of loss. Keep this combination out of the qualified envelope until the
+same five-minute check passes under impairment. No hardware run saved video
+or screenshots. Audio packet progress does not establish audible quality.
+Physical iOS, switching between two physical inputs and OS picker cancellation
+still need device-specific runs.

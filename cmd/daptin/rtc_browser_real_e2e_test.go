@@ -181,6 +181,18 @@ func TestRTCBrowserNetworkAndNativeTURNRealE2E(t *testing.T) {
 			}
 		}
 	}
+	if len(profiles) == 1 && profiles[0] == "relay-tls" {
+		for i, session := range result.Sessions {
+			owner := accounts[1].Reference
+			if i == 0 {
+				owner = accounts[0].Reference
+			}
+			row := sessionRows[session]
+			if row["user_account_id"] != owner || row["relay_bytes"].(float64) <= 0 {
+				t.Fatal("TURN/TLS admission missing owner or relay traffic")
+			}
+		}
+	}
 	if deviceOrigin != "" {
 		d := result.Device
 		if d == nil || d.Width <= 0 || d.Height <= 0 || d.SampleRate <= 0 {
