@@ -144,7 +144,18 @@ The first server message is `{"version":1,"type":"ready","session":"...","ice_se
 {"version":1,"id":"offer-1","type":"offer","revision":1,"sdp":"..."}
 ```
 
-The server responds with `answer`, trickled `ice`, `end_of_candidates`, `state`, and `negotiate` messages. A `negotiate` message asks the client to issue the next offer after its current negotiation completes; it does not carry an alternative permission or subscription request. Client ICE messages contain `candidate` in standard `RTCIceCandidateInit` form and the current offer revision. Candidates before the first offer are buffered within explicit limits. A subsequent offer at the next revision supports renegotiation/ICE restart on the same channel. Concurrent offers are serialized; stale revisions and unsupported messages close the session. This initial implementation is client-offer/server-answer only.
+The server responds with `answer`, trickled `ice`, `end_of_candidates`, `state`, and `negotiate` messages. Client ICE messages contain `candidate` in standard `RTCIceCandidateInit` form and the current offer revision. Candidates before the first offer are buffered within explicit limits.
+
+**SFU viewers must acknowledge each answer after applying it.** Send the acknowledgement on the same authenticated WebSocket before issuing the next offer. For example, the handler for an `answer` message runs these steps.
+
+```js
+await pc.setRemoteDescription({type: 'answer', sdp: message.sdp})
+ws.send(JSON.stringify({version: 1, type: 'answer_applied', revision: message.revision}))
+```
+
+New subscriptions wait for this acknowledgement so their first RTP packets arrive after the receiver knows the new sources. Existing tracks continue during renegotiation while their grants remain valid. Update custom SFU viewers when deploying this server. A viewer that omits the acknowledgement can connect but will receive no new tracks. The [browser example](../examples/webrtc/index.html) handles this automatically. Direct P2P and HTTP WHIP/WHEP keep their own signaling flows.
+
+A `negotiate` message asks the client to issue the next offer after its current negotiation completes. The next revision also supports ICE restart on the same channel. The server serializes offers and closes signaling on stale revisions, repeated acknowledgements or unsupported messages.
 
 One connection supports up to eight active publications and eight selective subscriptions, with at most 25 SDP media sections including the application section. Reserve receiving transceivers in the client offer for the desired audio/video subscriptions; the browser example reserves eight of each kind. Publication IDs must match the sending track IDs. Track identities and publication owners are immutable. Unpublishing and creating a new track uses the same action and offer path; a connection can retain at most 24 remote track bindings over its lifetime, then needs a fresh session. These are protective bounds, not a capacity estimate.
 

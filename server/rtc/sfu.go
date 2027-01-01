@@ -28,6 +28,7 @@ type forwarder struct {
 	ctx                            context.Context
 	cancel                         context.CancelFunc
 	validUntil                     time.Time // protected by viewer.mu
+	boundRevision                  int       // protected by viewer.mu
 	maxBitrate                     int64
 	maxRID, wanted, selected       string
 	paused                         bool
@@ -39,6 +40,13 @@ type forwarder struct {
 	sequence, sequenceOffset       uint16
 	timestampOffset, lastTimestamp uint32
 	lastPacket                     time.Time
+}
+
+// Called with viewer.mu held. WHEP uses a single HTTP offer before ICE
+// connects. WebSocket subscriptions can bind on an already live transport.
+func (f *forwarder) readyLocked(now time.Time) bool {
+	return now.Before(f.validUntil) && f.stream.State == "published" &&
+		(f.viewer.broadcast != nil || (f.boundRevision > 0 && f.boundRevision <= f.viewer.ackRevision))
 }
 
 func (p *peer) syncStreams(ctx context.Context) error {
@@ -209,7 +217,7 @@ func (p *peer) forward(track, rid string, kind webrtc.RTPCodecType, packet *rtp.
 	for _, f := range routes {
 		f.viewer.mu.Lock()
 		now := time.Now()
-		valid := now.Before(f.validUntil) && f.stream.State == "published"
+		valid := f.readyLocked(now)
 		if len(f.stream.Encodings) > 0 {
 			valid = valid && !f.paused && (rid == f.wanted || rid == f.selected)
 		}
@@ -286,7 +294,7 @@ func (f *forwarder) write() {
 				}
 				f.viewer.mu.Lock()
 			}
-			valid := time.Now().Before(f.validUntil) && f.stream.State == "published"
+			valid := f.readyLocked(time.Now())
 			f.viewer.mu.Unlock()
 			if !valid || time.Now().After(admitted.expires) || f.ctx.Err() != nil {
 				continue

@@ -56,6 +56,10 @@ func decodeMessage(raw []byte) (Message, error) {
 		if message.Candidate == nil || len(message.Candidate.Candidate) > maxICECandidateBytes || message.SDP != "" {
 			return message, errors.New("invalid ICE candidate")
 		}
+	case "answer_applied":
+		if message.Revision < 1 || message.SDP != "" || message.Candidate != nil || message.Target != "" {
+			return message, errors.New("invalid answer acknowledgement")
+		}
 	case "end_of_candidates", "close":
 		if message.SDP != "" || message.Candidate != nil {
 			return message, errors.New("unexpected signaling payload")
@@ -205,6 +209,11 @@ func (p *peer) run() {
 			queued = nil
 			revision = message.Revision
 
+		case "answer_applied":
+			if !p.applyAnswer(message.Revision) {
+				p.stop("stale_revision")
+				return
+			}
 		case "ice", "end_of_candidates":
 			if message.Revision != revision && !(revision == 0 && message.Revision == 1) {
 				p.stop("stale_revision")
@@ -231,6 +240,18 @@ func (p *peer) run() {
 			}
 		}
 	}
+}
+
+// Called by the serialized signaling reader after normal reauthorization.
+// Only the current answer can release its newly negotiated senders.
+func (p *peer) applyAnswer(revision int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if revision != p.revision || revision <= p.ackRevision {
+		return false
+	}
+	p.ackRevision = revision
+	return true
 }
 
 func (p *peer) answerOffer(message Message, queued []webrtc.ICECandidateInit) error {

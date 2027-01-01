@@ -310,8 +310,12 @@ retransmitted, so compare playback and receiver statistics separately.
 `TestRTCCapacityAndSoakRealE2E` drives real authenticated Pion publishers/viewers
 through normal join/publication/subscription/quality/close actions. Its explicit
 stress workload repeats a VP8 640×360 intra frame at 10 video samples/s with
-Opus silence at 50 audio samples/s. Each independent viewing account must receive increasing RTP packet
-counts. It samples administrator `/statistics` once per second and verifies
+Opus silence at 50 audio samples/s. The harness resolves distinct audio and video SSRCs
+from each viewer’s received tracks. Every sample must show increasing packet
+counts on both tracks and an RTCP receiver report no more than three seconds
+old for each SSRC. Both report counters must advance during the measurement.
+The evidence includes `audio_packets`, `video_packets` and `reception_reports`
+by viewer. The harness polls administrator `/statistics` between samples and verifies
 terminal sessions and released reservations. It does not claim browser decode
 capacity or model-provider throughput.
 

@@ -402,6 +402,7 @@ type peer struct {
 	dataWindow     time.Time
 	dataMessages   int
 	revision       int
+	ackRevision    int
 	reason         string
 	out            chan Message
 	broadcast      *broadcastPeer

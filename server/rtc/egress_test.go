@@ -20,8 +20,8 @@ func egressFixture(t *testing.T, budget int64) (interceptor.RTPWriter, *forwarde
 	t.Cleanup(viewerCancel)
 	s := &Service{config: DefaultConfig(), store: resource.NewRTCService(nil, false, 0, 0, 0), writers: map[string]*forwarder{}, peers: map[string]*peer{}}
 	source := &peer{service: s, ctx: sourceCtx, cancel: sourceCancel, validUntil: time.Now().Add(time.Minute), publications: map[string]resource.RTCStream{"camera": {Reference: "stream", State: "published"}}}
-	viewer := &peer{service: s, ctx: viewerCtx, cancel: viewerCancel, validUntil: time.Now().Add(time.Minute), session: resource.RTCSession{MaxBytes: budget}}
-	f := &forwarder{viewer: viewer, ctx: viewerCtx, stream: resource.RTCStream{Reference: "stream", Session: "publisher", Track: "camera", State: "published"}, validUntil: time.Now().Add(time.Minute), bandwidth: rtpBudget{limit: 8000000}}
+	viewer := &peer{ackRevision: 1, service: s, ctx: viewerCtx, cancel: viewerCancel, validUntil: time.Now().Add(time.Minute), session: resource.RTCSession{MaxBytes: budget}}
+	f := &forwarder{boundRevision: 1, viewer: viewer, ctx: viewerCtx, stream: resource.RTCStream{Reference: "stream", Session: "publisher", Track: "camera", State: "published"}, validUntil: time.Now().Add(time.Minute), bandwidth: rtpBudget{limit: 8000000}}
 	s.peers["publisher"], s.writers["sender"] = source, f
 	writes := new(int)
 	engine, _ := (egressFactory{s: s}).NewInterceptor("pc")
@@ -209,5 +209,37 @@ func TestVideoREMBDoesNotPayForUnreportedAudio(t *testing.T) {
 	video.feedbackBudget(&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: 96000, SSRCs: []uint32{ssrc, ssrc + 1}})
 	if p.bandwidth.limit != 96000 || video.bandwidth.limit != 32000 || audio.bandwidth.limit != 64000 {
 		t.Fatal("shared feedback did not reserve audio")
+	}
+}
+
+func TestSFUAnswerAppliedGatesOnlyNewBindings(t *testing.T) {
+	writer, f, _, writes := egressFixture(t, 100)
+	viewer := f.viewer
+	viewer.revision = 2
+	f.boundRevision = 2
+	header := &rtp.Header{SequenceNumber: 3}
+	if viewer.applyAnswer(1) || viewer.applyAnswer(3) {
+		t.Fatal("accepted stale or future answer acknowledgement")
+	}
+	if n, err := writer.Write(header, []byte{1}, nil); err != nil || n != 0 || *writes != 0 || viewer.bytes != 0 {
+		t.Fatal("unacknowledged RTP reached SRTP or charged the viewer")
+	}
+	if !viewer.applyAnswer(2) || viewer.applyAnswer(2) {
+		t.Fatal("current answer must be acknowledged exactly once")
+	}
+	viewer.revision = 3
+	if n, err := writer.Write(header, []byte{1}, nil); err != nil || n != 1 || *writes != 1 || viewer.bytes != 1 {
+		t.Fatal("renegotiation interrupted an existing track")
+	}
+	f.boundRevision = 3
+	if n, err := writer.Write(header, []byte{1}, nil); err != nil || n != 0 || *writes != 1 || viewer.bytes != 1 {
+		t.Fatal("prior acknowledgement released a rebound sender")
+	}
+	if !viewer.applyAnswer(3) || !f.readyLocked(time.Now()) {
+		t.Fatal("latest answer did not release the rebound sender")
+	}
+	f.boundRevision = 0
+	if f.readyLocked(time.Now()) {
+		t.Fatal("unbound sender accepted media")
 	}
 }

@@ -21,7 +21,13 @@ func (t *sfuTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters
 	if err != nil {
 		return codec, err
 	}
-	s := t.forward.viewer.service
+	// SetLocalDescription binds the sender before the answer reaches the
+	// viewer. Early RTP would enter Pion's undeclared SSRC probe.
+	viewer := t.forward.viewer
+	viewer.mu.Lock()
+	t.forward.boundRevision = viewer.revision
+	viewer.mu.Unlock()
+	s := viewer.service
 	s.mu.Lock()
 	if s.writers == nil {
 		s.writers = map[string]*forwarder{}
@@ -31,6 +37,9 @@ func (t *sfuTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters
 	return codec, nil
 }
 func (t *sfuTrack) Unbind(ctx webrtc.TrackLocalContext) error {
+	t.forward.viewer.mu.Lock()
+	t.forward.boundRevision = 0
+	t.forward.viewer.mu.Unlock()
 	s := t.forward.viewer.service
 	s.mu.Lock()
 	if s.writers[ctx.ID()] == t.forward {
@@ -68,7 +77,7 @@ func (i *egressInterceptor) BindLocalStream(info *interceptor.StreamInfo, writer
 			return 0, nil
 		}
 		f.viewer.mu.Lock()
-		valid := time.Now().Before(f.validUntil) && f.stream.State == "published"
+		valid := f.readyLocked(time.Now())
 		f.viewer.mu.Unlock()
 		publisher.mu.Lock()
 		source, exists := publisher.publications[f.stream.Track]

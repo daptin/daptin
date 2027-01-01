@@ -19,8 +19,8 @@ func TestSFUSlowViewerIsIsolatedAndPacketsOwnTheirMemory(t *testing.T) {
 	viewer := func(size int) *forwarder {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		p := &peer{ctx: ctx, cancel: cancel, validUntil: time.Now().Add(time.Second)}
-		return &forwarder{viewer: p, ctx: ctx, cancel: cancel, stream: resource.RTCStream{State: "published"}, validUntil: time.Now().Add(time.Second), packets: make(chan admittedPacket, size)}
+		p := &peer{ackRevision: 1, ctx: ctx, cancel: cancel, validUntil: time.Now().Add(time.Second)}
+		return &forwarder{boundRevision: 1, viewer: p, ctx: ctx, cancel: cancel, stream: resource.RTCStream{State: "published"}, validUntil: time.Now().Add(time.Second), packets: make(chan admittedPacket, size)}
 	}
 	slow, healthy := viewer(1), viewer(4)
 	s.routes["stream"] = map[*forwarder]bool{slow: true, healthy: true}
@@ -48,8 +48,8 @@ func TestSFUSlowViewerIsIsolatedAndPacketsOwnTheirMemory(t *testing.T) {
 func TestSFUQueuedPacketsCannotOutlivePublisherAuthorization(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
-	p := &peer{ctx: ctx, cancel: cancel, session: resource.RTCSession{MaxBytes: 1024}, validUntil: time.Now().Add(time.Second)}
-	f := &forwarder{viewer: p, ctx: ctx, cancel: cancel, validUntil: time.Now().Add(time.Second), stream: resource.RTCStream{State: "published"}, packets: make(chan admittedPacket, 1)}
+	p := &peer{ackRevision: 1, ctx: ctx, cancel: cancel, session: resource.RTCSession{MaxBytes: 1024}, validUntil: time.Now().Add(time.Second)}
+	f := &forwarder{boundRevision: 1, viewer: p, ctx: ctx, cancel: cancel, validUntil: time.Now().Add(time.Second), stream: resource.RTCStream{State: "published"}, packets: make(chan admittedPacket, 1)}
 	f.packets <- admittedPacket{packet: &rtp.Packet{Payload: []byte{1}}, expires: time.Now().Add(-time.Second)}
 	f.write() // An expired packet must not reach the deliberately absent sender.
 	if p.bytes != 0 {
@@ -68,8 +68,8 @@ func BenchmarkSFUFanout(b *testing.B) {
 			source := &peer{service: s, ctx: ctx, cancel: cancel, session: resource.RTCSession{MaxBytes: 1 << 60}, validUntil: time.Now().Add(time.Hour), publications: map[string]resource.RTCStream{"camera": {Reference: "stream", Kind: "video", State: "published"}}}
 			forwards := []*forwarder{}
 			for i := 0; i < fanout; i++ {
-				viewer := &peer{ctx: ctx, cancel: cancel}
-				f := &forwarder{viewer: viewer, ctx: ctx, stream: resource.RTCStream{State: "published"}, validUntil: time.Now().Add(time.Hour), packets: make(chan admittedPacket, 1)}
+				viewer := &peer{ackRevision: 1, ctx: ctx, cancel: cancel}
+				f := &forwarder{boundRevision: 1, viewer: viewer, ctx: ctx, stream: resource.RTCStream{State: "published"}, validUntil: time.Now().Add(time.Hour), packets: make(chan admittedPacket, 1)}
 				forwards = append(forwards, f)
 				s.routes["stream"][f] = true
 			}

@@ -184,34 +184,64 @@ func TestRTCCapacityAndSoakRealE2E(t *testing.T) {
 				connectMs = append(connectMs, float64(time.Since(at))/float64(time.Millisecond))
 			}
 			time.Sleep(2 * time.Second)
-			initial := make([]int, count)
-			previous := make([]int, count)
+			// Resolve the viewer's negotiated SSRC from OnTrack, never from the
+			// publisher or the first report in a map. Pion rewrites both senders.
+			type progress struct {
+				initial, previous int
+				ssrc              uint32
+				initialReports    int
+			}
+			tracks := make([]map[string]*progress, count)
 			for i, p := range peers[1:] {
-				initial[i] = p.count(publisher.streams["video"])
-				previous[i] = initial[i]
+				tracks[i] = make(map[string]*progress)
+				for _, kind := range []string{"video", "audio"} {
+					stream := publisher.streams[kind]
+					p.mu.Lock()
+					n := p.counts[stream]
+					ssrc := p.headers[stream].SSRC
+					base := p.reports[ssrc].Count
+					p.mu.Unlock()
+					if n == 0 || ssrc == 0 || (kind == "audio" && ssrc == tracks[i]["video"].ssrc) {
+						t.Fatalf("viewer %d missing distinct %s track: packets=%d ssrc=%d", i, kind, n, ssrc)
+					}
+					tracks[i][kind] = &progress{n, n, ssrc, base}
+				}
 			}
 			samples := []interface{}{}
 			at := time.Now()
 			deadline := at.Add(time.Duration(seconds) * time.Second)
 			for time.Now().Before(deadline) {
 				time.Sleep(time.Second)
-				counts := []int{}
+				counts := map[string][]int{"audio": {}, "video": {}}
 				reports := []interface{}{}
 				for i, p := range peers[1:] {
-					n := p.count(publisher.streams["video"])
-					if n <= previous[i] {
-						t.Errorf("viewer %d stalled at %d packets", i, n)
+					current := p.receptionReports()
+					for kind, track := range tracks[i] {
+						n := p.count(publisher.streams[kind])
+						if n <= track.previous {
+							t.Errorf("viewer %d %s stalled at %d packets", i, kind, n)
+						}
+						track.previous = n
+						counts[kind] = append(counts[kind], n-track.initial)
+						rr, ok := current[track.ssrc]
+						if !ok || rr.Count == 0 || time.Since(rr.At) > 3*time.Second {
+							t.Errorf("viewer %d missing or stale %s receiver report for SSRC %d", i, kind, track.ssrc)
+						}
 					}
-					previous[i] = n
-					counts = append(counts, n-initial[i])
-					reports = append(reports, p.receptionReports())
+					reports = append(reports, current)
 				}
 				stats := accessGroupsE2ERequestJSON(t, f.Client, "GET", f.URL+"/statistics", admin, nil, 200).(map[string]interface{})
-				samples = append(samples, map[string]interface{}{"seconds": time.Since(at).Seconds(), "video_packets": counts, "reception_reports": reports, "runtime": stats["runtime"]})
+				samples = append(samples, map[string]interface{}{"seconds": time.Since(at).Seconds(), "video_packets": counts["video"], "audio_packets": counts["audio"], "reception_reports": reports, "runtime": stats["runtime"]})
 			}
-			for _, p := range peers[1:] {
-				if len(p.receptionReports()) == 0 {
+			for i, p := range peers[1:] {
+				current := p.receptionReports()
+				if len(current) == 0 {
 					t.Error("viewer emitted no captured RTCP receiver reports")
+				}
+				for kind, track := range tracks[i] {
+					if current[track.ssrc].Count <= track.initialReports {
+						t.Errorf("viewer %d %s receiver reports did not advance for SSRC %d", i, kind, track.ssrc)
+					}
 				}
 			}
 			endpoints := []interface{}{}

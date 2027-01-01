@@ -81,6 +81,8 @@ func TestRTCTransportQualificationRealE2E(t *testing.T) {
 		{"binary", websocket.BinaryMessage, `{"version":1,"type":"close"}`},
 		{"identity", websocket.TextMessage, `{"version":1,"type":"close","user_reference_id":"forged"}`},
 		{"server_state", websocket.TextMessage, `{"version":1,"type":"close","state":"connected"}`},
+		{"premature_ack", websocket.TextMessage, `{"version":1,"type":"answer_applied","revision":1}`},
+		{"invalid_ack", websocket.TextMessage, `{"version":1,"type":"answer_applied","revision":1,"sdp":"x"}`},
 		{"unexpected_answer", websocket.TextMessage, `{"version":1,"type":"answer","revision":1,"sdp":"x"}`},
 		{"stale_revision", websocket.TextMessage, `{"version":1,"type":"offer","revision":2,"sdp":"x"}`},
 		{"inline_candidates", websocket.TextMessage, string(offer)},

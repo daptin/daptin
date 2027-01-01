@@ -341,6 +341,7 @@ func newSFUE2EPeerOn(t *testing.T, f *daptinE2EFixture, token, room string, fram
 					errors <- err
 					return
 				}
+				send(rtc.Message{Version: 1, Type: "answer_applied", Revision: message.Revision})
 				for _, candidate := range pending {
 					_ = pc.AddICECandidate(candidate)
 				}
