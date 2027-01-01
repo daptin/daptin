@@ -230,6 +230,107 @@ RTT, inbound packets/loss/jitter and decoded frames. To diagnose a firewall,
 explicitly try TURN-only UDP, TCP and TLS. That selector filters only server-issued
 ICE URLs; it changes neither backend routing policy nor permission.
 
+## Meeting recipe
+
+Use this for a meeting where either person can publish and subscribe. Start
+with [the first-call setup](#provision-a-first-call), a fresh group for the host
+and another for the invited peer. Give each account membership in its own group.
+Use the administrator's shell for the grants and separate browser profiles for
+the two users. Preview each command without `--apply` before granting access.
+
+```bash
+harness=examples/webrtc/media_harness.py
+python3 "$harness" provision participant "$HOST_GROUP" --apply
+python3 "$harness" provision participant "$PEER_GROUP" --apply
+```
+
+1. The host signs in to [the meeting client](../examples/webrtc/index.html),
+   leaves the team field blank, creates an enabled room, selects camera and
+   microphone, and joins. Copy the room invitation. The link contains only
+   the room reference. Copy the audio and video IDs from the streams list.
+2. The administrator shares the room and the two publications with the peer.
+   A participant can mute, unmute and unpublish their own sources. Sharing a
+   publication gives the receiving group Peek, Read and Refer. It grants no
+   control over someone else's camera.
+
+```bash
+python3 "$harness" provision participant "$PEER_GROUP" --room "$ROOM" \
+  --stream "$AUDIO" --stream "$VIDEO" --apply
+```
+
+3. The peer opens the invitation, signs in, joins and subscribes to both
+   sources. Start audio playback if the browser requests a gesture. Choose
+   **Publish screen** and select a window. Give the new stream ID to the
+   administrator.
+
+```bash
+python3 "$harness" provision participant "$HOST_GROUP" --room "$ROOM" \
+  --stream "$SCREEN" --apply
+```
+
+4. The host refreshes the list and subscribes to the screen. Leaving stops
+   capture. After disconnection, join again and resubscribe. Share newly
+   published stream IDs separately.
+5. To withdraw the peer group's room grant, remove just that relationship.
+   With no other effective grant, the active peer loses access and the same
+   invitation cannot admit them again. Remove obsolete stream grants separately
+   if their metadata must also be private.
+
+```bash
+curl --fail -X DELETE "$DAPTIN_URL/api/rtc_room/$ROOM/relationships/usergroup_id" \
+  -H "Authorization: Bearer $DAPTIN_TOKEN" -H 'Content-Type: application/json' \
+  --data '{"data":[{"type":"usergroup","id":"'"$PEER_GROUP"'"}]}'
+```
+
+Keep new outgoing tracks on dedicated send-only transceivers and reserve
+receive-only slots for SFU subscriptions. The example can publish a screen after
+subscribing without reusing an active receive slot.
+
+## Webinar recipe
+
+1. Provision separate `presenter` and `viewer` groups as in the first-call
+   example. The presenter signs in to [the broadcast client](../examples/webrtc/broadcast.html),
+   chooses **Create webinar room** and **Publish camera**, and accepts the capture
+   prompt. The browser posts a WHIP offer. It looks up the video publication
+   belonging to the admitted session and displays its ID and **Viewer link**.
+2. Share the room and video ID with the intended audience. A room grant alone
+   leaves the video private. Each group member gets their own metered admission.
+
+```bash
+python3 "$harness" provision viewer "$VIEWERS" --room "$ROOM" --stream "$VIDEO"
+python3 "$harness" provision viewer "$VIEWERS" --room "$ROOM" --stream "$VIDEO" --apply
+```
+
+3. Copy the viewer link address and send it to authorized viewers. Each viewer
+   signs in and chooses **Watch video**. The link carries only the video reference.
+   For a separately hosted client, set the API URL after opening the link.
+   This WHEP example plays **video only**. For audio as well, grant the audio
+   publication and subscribe to both through the meeting client.
+4. Close the viewer and presenter sessions. A subsequent broadcast has new
+   stream IDs and needs its own grants. Recording and transcription require
+   separate configuration and rights. See [WHIP and WHEP](WebRTC-Recording-Broadcast.md#whip-ingestion-and-whep-playback)
+   for HTTP details and the standalone Go client.
+
+### Verify both recipes
+
+Use a local Playwright module with Chromium installed, Node.js, Python 3 and Go.
+The shared test fixture creates an isolated server and four accounts. It never
+needs a staging administrator token or physical-device access.
+
+```bash
+DAPTIN_REAL_E2E=1 \
+DAPTIN_E2E_PLAYWRIGHT_MODULE=/absolute/path/to/node_modules/playwright \
+go test -v ./cmd/daptin -count=1 -run '^TestRTCMeetingAndWebinarRecipesRealE2E$'
+```
+
+The [browser harness](../scripts/testing/webrtc-recipes.cjs) exercises the hosted
+pages with synthetic camera, microphone and canvas display input. It verifies
+decoded video and audio packet progress, reverse screen playback, fresh admission,
+revocation and WHEP denial before sharing. The Go fixture checks ownership and
+settlement for five admissions. The JSON test log contains session references
+and playback samples. Native screen pickers, physical devices, public TURN
+and multi-viewer capacity have separate [qualification requirements](WebRTC-Qualification.md).
+
 ## Application scenarios
 
 | Outcome | Native pieces and user workflow | Additional setup or boundary |

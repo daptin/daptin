@@ -36,34 +36,10 @@ func TestRTCFirstCallAndProvisioningRealE2E(t *testing.T) {
 	if status["runtime_id"] == "" || status["enabled"] != true || applied["member"] != rtcE2ELocalMember(t, f, admin) || applied["node"].(map[string]interface{})["turn"].(map[string]interface{})["credential_id"] != credential {
 		t.Fatal("wrong configuration target or credential")
 	}
-	account := func(profile string) (string, string, string) {
-		t.Helper()
-		name := "first-" + profile
-		group := accessGroupsE2ECreateUsergroup(t, f.Client, f.URL, admin, name)
-		preview := mediaHarness(t, f, admin, "provision", profile, group)
-		if preview["changes"].(map[string]interface{})["rtc_room.join"] != float64(auth.GroupExecute) {
-			t.Fatal("missing group execute grant for join")
-		}
-		run := mediaHarness(t, f, admin, "provision", profile, group, "--apply")
-		if !reflect.DeepEqual(run["changes"], preview["changes"]) {
-			t.Fatal("preview changed grants")
-		}
-		if again := mediaHarness(t, f, admin, "provision", profile, group, "--apply"); len(again["changes"].(map[string]interface{})) != 0 {
-			t.Fatal("non-idempotent provisioning")
-		}
-		accessGroupsE2ESignupSigninUser(t, f.Client, f.URL, admin, name)
-		email := name + "@test.local"
-		ref := accessGroupsE2EFindResourceID(t, f.Client, f.URL, admin, "user_account", "email", email)
-		accessGroupsE2EAssertStatus(t, f.Client, "POST", f.URL+"/api/user_account/"+ref+"/relationships/usergroup_id", admin, map[string]interface{}{"data": []map[string]string{{"type": "usergroup", "id": group}}}, 204)
-		response := transportE2EPostJSON(t, f.Client, f.URL+"/action/user_account/signin", "", map[string]interface{}{"attributes": map[string]interface{}{"email": email, "password": "testpass123"}})
-		token, ok := accessGroupsE2EFindString(response, "value")
-		if !ok {
-			t.Fatal("missing account token")
-		}
-		return token, ref, group
-	}
-	host, hostID, _ := account("presenter")
-	guest, guestID, group := account("viewer")
+	presenter, _ := rtcProvisionAccount(t, f, admin, "presenter", "first-presenter")
+	viewerAccount, group := rtcProvisionAccount(t, f, admin, "viewer", "first-viewer")
+	host, hostID := presenter.Token, presenter.Reference
+	guest, guestID := viewerAccount.Token, viewerAccount.Reference
 	outsider := accessGroupsE2ESignupSigninUser(t, f.Client, f.URL, admin, "first-outsider")
 	room := accessGroupsE2ECreateRecord(t, f.Client, f.URL, host, "rtc_room", map[string]interface{}{"name": "First call", "enable": true})
 	mediaHarness(t, f, admin, "provision", "viewer", group, "--room", room, "--apply")
@@ -174,4 +150,30 @@ func TestRTCFirstCallAndProvisioningRealE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("first-call %s", evidence)
+}
+
+func rtcProvisionAccount(t *testing.T, f *daptinE2EFixture, admin, profile, name string) (rtcTestAccount, string) {
+	t.Helper()
+	group := accessGroupsE2ECreateUsergroup(t, f.Client, f.URL, admin, name)
+	preview := mediaHarness(t, f, admin, "provision", profile, group)
+	if preview["changes"].(map[string]interface{})["rtc_room.join"] != float64(auth.GroupExecute) {
+		t.Fatal("missing group execute grant for join")
+	}
+	run := mediaHarness(t, f, admin, "provision", profile, group, "--apply")
+	if !reflect.DeepEqual(run["changes"], preview["changes"]) {
+		t.Fatal("preview changed grants")
+	}
+	if again := mediaHarness(t, f, admin, "provision", profile, group, "--apply"); len(again["changes"].(map[string]interface{})) != 0 {
+		t.Fatal("non-idempotent provisioning")
+	}
+	accessGroupsE2ESignupSigninUser(t, f.Client, f.URL, admin, name)
+	email := name + "@test.local"
+	ref := accessGroupsE2EFindResourceID(t, f.Client, f.URL, admin, "user_account", "email", email)
+	accessGroupsE2EAssertStatus(t, f.Client, "POST", f.URL+"/api/user_account/"+ref+"/relationships/usergroup_id", admin, map[string]interface{}{"data": []map[string]string{{"type": "usergroup", "id": group}}}, 204)
+	response := transportE2EPostJSON(t, f.Client, f.URL+"/action/user_account/signin", "", map[string]interface{}{"attributes": map[string]interface{}{"email": email, "password": "testpass123"}})
+	token, ok := accessGroupsE2EFindString(response, "value")
+	if !ok {
+		t.Fatal("missing account token")
+	}
+	return rtcTestAccount{email, "testpass123", token, ref}, group
 }

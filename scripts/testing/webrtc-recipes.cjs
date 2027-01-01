@@ -1,0 +1,185 @@
+// Driven by the disposable Go fixture. Only this process and the existing
+// provisioning CLI receive the administrator token, never a browser context.
+const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
+const {capturePolicy} = require('./webrtc-browser-check.cjs');
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const {appURL, baseURL, users} = input;
+const sessions = {host: [], peer: [], speaker: [], audience: []};
+const errors = [];
+const samples = [];
+
+function grant(name, profile, room, streams = []) {
+  const result = execFileSync('python3', ['examples/webrtc/media_harness.py', 'provision',
+    profile, users[name].group, '--room', room, ...streams.flatMap(id => ['--stream', id]), '--apply'],
+    {env: {...process.env, DAPTIN_URL:baseURL, DAPTIN_TOKEN:input.admin}, timeout:15000});
+  assert.ok(JSON.parse(result).applied);
+}
+async function open(browser, name, url) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15000);
+  page.on('response', r => {
+    if (r.status() >= 400) console.error(name, r.request().method(), new URL(r.url()).pathname, r.status());
+  });
+  page.on('pageerror', e => errors.push(e.name));
+  await page.goto(url);
+  await page.locator('#base, #url').fill(baseURL);
+  await page.fill('#email', users[name].email);
+  await page.fill('#password', users[name].password);
+  await page.click('#signin');
+  await page.waitForFunction(() => el('authstatus').textContent.startsWith('Signed in'));
+  return page;
+}
+async function create(page) {
+  await page.click('#create');
+  await page.waitForFunction(() => el('room').value);
+  return page.inputValue('#room');
+}
+async function join(page, name) {
+  await page.click('#start');
+  await page.waitForFunction(() => pc?.connectionState === 'connected');
+  sessions[name].push(await page.evaluate(() => session));
+}
+async function publications(page, count) {
+  await page.waitForFunction(n => localPublications.size === n, count);
+  return page.evaluate(() => [...localPublications.keys()]);
+}
+async function playback(page, audio) {
+  const deadline = Date.now() + 15000;
+  let first, current;
+  while (Date.now() < deadline) {
+    current = await page.evaluate(async () => {
+      if (pc?.connectionState !== 'connected') return {};
+      const inbound = [...(await pc.getStats()).values()].filter(s => s.type === 'inbound-rtp');
+      return {
+        frames:inbound.find(s => s.kind === 'video')?.framesDecoded,
+        packets:inbound.find(s => s.kind === 'audio')?.packetsReceived,
+        rendered:[...document.querySelectorAll('video:not(#local)')].some(v => v.videoWidth && v.currentTime > 0)
+      };
+    });
+    if (current.rendered && current.frames > 2 && (!audio || current.packets > 2)) {
+      if (first && current.frames > first.frames && (!audio || current.packets > first.packets)) {
+        samples.push({session:await page.evaluate(() => session), ...current});
+        return;
+      }
+      first ??= current;
+    }
+    await new Promise(resolve => setTimeout(resolve,100));
+  }
+  throw Error('No playback progress: '+JSON.stringify({first,current}));
+}
+async function subscribe(page, ids) {
+  await page.click('#refresh');
+  for (const id of ids) {
+    await page.locator('#streams p').filter({hasText:id}).getByRole('button', {name:'Subscribe',exact:true}).click();
+    await page.waitForFunction(ref => subscriptions.has(ref), id);
+  }
+  await playback(page, ids.length === 2);
+}
+async function meeting(browser) {
+  const host = await open(browser, 'host', appURL+'/?private=discard#fragment');
+  const room = await create(host);
+  await host.evaluate(() => {navigator.clipboard.writeText = async value => {window.invitation=value;};});
+  await host.click('#invite');
+  const link = await host.evaluate(() => window.invitation);
+  assert.equal(link, appURL+'/?room='+room);
+  await host.check('#camera');
+  await join(host, 'host');
+  const av = await publications(host, 2);
+  grant('peer', 'participant', room, av);
+  const peer = await open(browser, 'peer', link);
+  assert.equal(await peer.inputValue('#room'), room);
+  await join(peer, 'peer');
+  await subscribe(peer, av);
+  // Both participants may run mute, but only the publisher controls this row.
+  const camera = await host.evaluate(() => [...localPublications].find(([,t]) => t.kind === 'video')[0]);
+  const deniedMute = peer.waitForResponse(r => r.request().method()==='POST' && r.url().endsWith('/rtc_stream/mute'));
+  await peer.evaluate(id => action('rtc_stream','mute',id).catch(() => {}),camera);
+  assert.equal((await deniedMute).status(),403);
+  const own = host.locator('#streams p').filter({hasText:camera});
+  await own.getByRole('button',{name:'Mute',exact:true}).click();
+  await own.getByRole('button',{name:'Unmute',exact:true}).click();
+  await own.getByRole('button',{name:'Mute',exact:true}).waitFor();
+  await playback(peer,true);
+  // Synthetic display input exercises the screen path without capturing a desktop.
+  await peer.evaluate(() => {
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      let frame = 0;
+      const timer = setInterval(() => {
+        ctx.fillStyle = ++frame % 2 ? 'blue' : 'green';
+        ctx.fillRect(0,0,canvas.width,canvas.height);
+      }, 100);
+      const media = canvas.captureStream(10);
+      media.oninactive = () => clearInterval(timer);
+      return media;
+    };
+  });
+  await peer.click('#addscreen');
+  const screen = await publications(peer, 1);
+  grant('host', 'participant', room, screen);
+  await subscribe(host, screen);
+  await playback(peer, true);
+  const screenTrack = await peer.evaluateHandle(() => [...localPublications.values()][0]);
+  await peer.evaluate(() => ws.close());
+  await peer.waitForFunction(() => !el('start').disabled && !session);
+  assert.equal(await screenTrack.evaluate(t => t.readyState), 'ended');
+  await join(peer, 'peer');
+  assert.notEqual(sessions.peer[0], sessions.peer[1]);
+  await subscribe(peer, av);
+  const removed = await fetch(baseURL+'/api/rtc_room/'+room+'/relationships/usergroup_id', {
+    method:'DELETE', headers:{Authorization:'Bearer '+input.admin,'Content-Type':'application/json'},
+    body:JSON.stringify({data:[{type:'usergroup',id:users.peer.group}]})
+  });
+  assert.equal(removed.status, 204);
+  await peer.waitForFunction(() => !session && !el('start').disabled);
+  assert.equal(await host.evaluate(() => pc.connectionState), 'connected');
+  const denied = peer.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/rtc_room/join'));
+  await peer.click('#start');
+  const rejection = await denied;
+  assert.equal(rejection.status(), 400);
+  assert.match((await rejection.json())[0].Attributes.message, /\(403\)/);
+  await peer.waitForFunction(() => !el('start').disabled && !session);
+  await host.click('#stop');
+  await host.waitForFunction(() => !session);
+  await peer.close();
+  await host.close();
+}
+async function webinar(browser) {
+  const speaker = await open(browser, 'speaker', appURL+'/broadcast.html?private=discard#fragment');
+  const room = await create(speaker);
+  await speaker.click('#publish');
+  await speaker.waitForFunction(() => !el('publication').hidden && pc.connectionState === 'connected');
+  sessions.speaker.push(await speaker.evaluate(() => session));
+  const stream = await speaker.inputValue('#stream');
+  const link = await speaker.locator('#watchlink').getAttribute('href');
+  assert.equal(link,appURL+'/broadcast.html?stream='+stream);
+  grant('audience','viewer',room);
+  const audience = await open(browser,'audience',link);
+  assert.equal(await audience.inputValue('#stream'),stream);
+  const denied = audience.waitForResponse(r => r.request().method()==='POST' && r.url().endsWith('/whep'));
+  await audience.click('#watch');
+  assert.equal((await denied).status(),403);
+  await audience.waitForFunction(() => !el('watch').disabled && !session);
+  grant('audience','viewer',room,[stream]);
+  await audience.click('#watch');
+  await playback(audience,false);
+  sessions.audience.push(await audience.evaluate(() => session));
+  for (const page of [audience,speaker]) {
+    const deleted = page.waitForResponse(r => r.request().method()==='DELETE');
+    await page.click('#close');
+    assert.equal((await deleted).status(),200);
+    await page.waitForFunction(() => !session && !pc);
+    await page.close();
+  }
+}
+(async () => {
+  const browser = await require(input.playwrightModule).chromium.launch(capturePolicy({}).launch);
+  try {
+    await meeting(browser);
+    await webinar(browser);
+    assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({sessions,samples,screen:'synthetic',whepDeniedBeforeGrant:true}));
+  } finally {await browser.close();}
+})().catch(error => {console.error(error);process.exitCode=1;});

@@ -77,16 +77,19 @@ def resources(table):
 def provision(group, profile, apply, room=None, streams=()):
     # Explicit group grants from server/auth/auth.go. Membership and row sharing
     # are separate administrator decisions, never implied by a table grant.
-    peek, read, create, execute, refer = (1 << bit for bit in (14, 15, 16, 19, 20))
+    peek, read, create, update, execute, refer = (1 << bit for bit in (14, 15, 16, 17, 19, 20))
     browse = peek | read | refer
     tables = {"rtc_room": browse | execute, "rtc_session": browse | create | execute,
               "rtc_stream": browse}
     actions = [("rtc_room", "join"), ("rtc_session", "close")]
-    if profile == "presenter":
+    if profile in ("presenter", "participant"):
         tables["rtc_room"] |= create
         tables["rtc_stream"] |= create | execute
         actions.append(("rtc_session", "publish"))
-    else:
+    if profile == "participant":
+        tables["rtc_stream"] |= update  # Publication controls still require row permission.
+        actions.extend(("rtc_stream", op) for op in ("mute", "unmute", "unpublish"))
+    if profile in ("viewer", "participant"):
         tables["rtc_sub"] = browse | create | execute
         actions.extend([("rtc_session", "subscribe"), ("rtc_sub", "quality"),
                         ("rtc_sub", "unsubscribe")])
@@ -128,9 +131,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     grants = commands.add_parser("provision", help="preview first-call grants for a dedicated group")
-    grants.add_argument("profile", choices=["presenter", "viewer"])
+    grants.add_argument("profile", choices=["presenter", "viewer", "participant"])
     grants.add_argument("group", type=uuid.UUID, help="existing usergroup reference")
-    grants.add_argument("--room", type=uuid.UUID, help="share this room with the viewer group")
+    grants.add_argument("--room", type=uuid.UUID, help="share this room with the selected group")
     grants.add_argument("--stream", type=uuid.UUID, action="append", default=[], help="share a stream in that room")
     grants.add_argument("--apply", action="store_true", help="add missing grants")
     config = commands.add_parser("config", help="inspect or replace administrator-managed rtc.config")
@@ -166,8 +169,8 @@ def main():
     cancel.add_argument("job")
     args = parser.parse_args()
     if args.command == "provision":
-        if (args.stream and not args.room) or (args.room and args.profile != "viewer"):
-            parser.error("room and stream grants require viewer and --room")
+        if (args.stream and not args.room) or (args.room and args.profile == "presenter"):
+            parser.error("room and stream grants require viewer or participant and --room")
         print(json.dumps(provision(str(args.group), args.profile, args.apply,
                                    str(args.room) if args.room else None, map(str, args.stream))))
         return

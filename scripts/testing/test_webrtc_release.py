@@ -45,8 +45,9 @@ class ReleaseEvidenceTests(unittest.TestCase):
             self.evidence(root)
             self.assertEqual(set(release.verify(root)), {'core', 'browser', 'load'})
 
-    def test_release_requires_bootstrap_and_first_call(self):
-        for test in ('TestRTCPostgresBootstrapRestartRealE2E', 'TestRTCFirstCallAndProvisioningRealE2E'):
+    def test_release_requires_bootstrap_first_call_and_recipes(self):
+        for test in ('TestRTCPostgresBootstrapRestartRealE2E', 'TestRTCFirstCallAndProvisioningRealE2E',
+                     'TestRTCMeetingAndWebinarRecipesRealE2E'):
             with self.subTest(test=test), tempfile.TemporaryDirectory() as name:
                 root = pathlib.Path(name)
                 self.evidence(root)
@@ -95,20 +96,36 @@ class FirstCallTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 list(harness.resources("action"))
 
+    @staticmethod
+    def grant_rows(table):
+        if table == "world":
+            return [{"id": name, "attributes": {"table_name": name}}
+                    for name in ("rtc_room", "rtc_session", "rtc_stream", "rtc_sub")]
+        if table == "action":
+            return [{"id": name, "attributes": {"world_id": target, "action_name": name}}
+                    for target, name in (("rtc_room", "join"), ("rtc_session", "close"),
+                                         ("rtc_session", "publish"), ("rtc_session", "subscribe"),
+                                         ("rtc_sub", "quality"), ("rtc_sub", "unsubscribe"),
+                                         ("rtc_stream", "mute"), ("rtc_stream", "unmute"),
+                                         ("rtc_stream", "unpublish"))]
+        if table == "action/publish/usergroup_id":
+            return [{"attributes": {"relation_reference_id": "team", "permission": 0}}]
+        return []
+
+    def test_participant_controls_do_not_grant_control_of_shared_streams(self):
+        record = {"data": {"attributes": {"name": "Participants", "rtc_room_id": "room"}}}
+        with patch.object(harness, "resources", side_effect=self.grant_rows), \
+                patch.object(harness, "request", return_value=record) as request:
+            plan = harness.provision("peers", "participant", False, "room", ["camera"])
+            actions = {key for key in plan["changes"] if "." in key}
+            self.assertEqual(actions, {"rtc_room.join", "rtc_session.close", "rtc_session.publish",
+                                       "rtc_session.subscribe", "rtc_sub.quality", "rtc_sub.unsubscribe",
+                                       "rtc_stream.mute", "rtc_stream.unmute", "rtc_stream.unpublish"})
+            self.assertEqual(plan["changes"]["stream/camera"], (1 << 14) | (1 << 15) | (1 << 20))
+            self.assertTrue(all(call.args[0] == "GET" for call in request.call_args_list))
+
     def test_conflicting_grants_and_cross_room_sharing_stop_before_writes(self):
-        def rows(table):
-            if table == "world":
-                return [{"id": name, "attributes": {"table_name": name}}
-                        for name in ("rtc_room", "rtc_session", "rtc_stream", "rtc_sub")]
-            if table == "action":
-                return [{"id": name, "attributes": {"world_id": target, "action_name": name}}
-                        for target, name in (("rtc_room", "join"), ("rtc_session", "close"),
-                                             ("rtc_session", "publish"), ("rtc_session", "subscribe"),
-                                             ("rtc_sub", "quality"), ("rtc_sub", "unsubscribe"))]
-            if table == "action/publish/usergroup_id":
-                return [{"attributes": {"relation_reference_id": "team", "permission": 0}}]
-            return []
-        with patch.object(harness, "resources", side_effect=rows), patch.object(harness, "request") as request:
+        with patch.object(harness, "resources", side_effect=self.grant_rows), patch.object(harness, "request") as request:
             with self.assertRaisesRegex(ValueError, "rtc_session.publish"):
                 harness.provision("team", "presenter", True)
             request.return_value = {"data": {"attributes": {"rtc_room_id": "other"}}}

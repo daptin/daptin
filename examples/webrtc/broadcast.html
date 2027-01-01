@@ -6,8 +6,10 @@
 <label>Server URL <input id="url" value="http://localhost:6336"></label>
 <label>Access token <input id="token" type="password" autocomplete="off"></label>
 <label>Room ID for publishing <input id="room"></label>
+<button id="create">Create webinar room</button>
 <label>Stream ID for playback <input id="stream"></label>
 <button id="publish">Publish camera</button><button id="watch">Watch video</button><button id="close" disabled>Close session</button>
+<p id="publication" hidden>Give your administrator the room and video stream IDs to grant audience access. The link alone grants no access. <a id="watchlink">Viewer link</a></p>
 <button id="record" disabled>Start recording</button><button id="stop" disabled>Finalize recording</button><button id="cancel" disabled>Cancel recording</button>
 <video id="video" autoplay playsinline controls muted></video><pre id="log"></pre>
 <script>
@@ -19,14 +21,41 @@ async function request(url,method='GET',body,type){const response=await fetch(ur
 function receipt(value){if(value&&typeof value==='object'){if(typeof value.reference_id==='string')return value;for(const child of Object.values(value)){const found=receipt(child);if(found)return found}}}
 async function action(table,name,id,attributes={}){const r=await request(base()+'/action/'+table+'/'+name,'POST',JSON.stringify({attributes:{...attributes,[table+'_id']:id}}),'application/json');return receipt(await r.json())}
 async function poll(){if(!job)return;const response=await request(base()+'/api/media_job/'+job),row=(await response.json()).data.attributes;log({reference_id:job,state:row.state,record_seconds:row.record_seconds,record_bytes:row.record_bytes,result:row.result,error:row.error,artifact:row.artifact});if(row.state!=='pending'){clearInterval(poller);poller=null;el('stop').disabled=true;el('cancel').disabled=true;el('record').disabled=!local;job=null}}
-async function close(){clearInterval(poller);if(job){try{await action('media_job','cancel',job)}catch(e){log(e.message)}}if(locationURL){try{await request(locationURL,'DELETE')}catch(e){log(e.message)}}pc?.close();local?.getTracks().forEach(track=>track.stop());pc=null;local=null;locationURL=null;session=null;job=null;el('video').srcObject=null;el('publish').disabled=false;el('watch').disabled=false;el('close').disabled=true;el('record').disabled=true;el('stop').disabled=true;el('cancel').disabled=true}
-async function connect(publish){el('publish').disabled=true;el('watch').disabled=true;try{
+const invited=new URL(location.href).searchParams.get('stream');
+if(invited && /^[0-9a-f-]{36}$/i.test(invited)) el('stream').value=invited;
+el('create').onclick=async()=>{
+ try {
+  const response=await request(base()+'/api/rtc_room','POST',JSON.stringify({
+   data:{type:'rtc_room',attributes:{name:'Webinar',enable:true}}
+  }),'application/json');
+  el('room').value=(await response.json()).data.id;
+ } catch(error){log(error.message)}
+};
+async function viewerLink(sourceSession){
+ const query=encodeURIComponent(JSON.stringify([{column:'rtc_session_id',operator:'eq',value:sourceSession}]));
+ const response=await request(base()+'/api/rtc_stream?query='+query);
+ const stream=(await response.json()).data.find(row=>row.attributes.rtc_session_id===sourceSession && row.attributes.kind==='video');
+ if(session!==sourceSession)return;
+ if(!stream)throw Error('Video publication unavailable');
+ el('stream').value=stream.id;
+ const url=new URL(location.href);
+ url.search='';url.hash='';
+ url.searchParams.set('stream',stream.id);
+ el('watchlink').href=url.href;
+ el('publication').hidden=false;
+}
+async function close(){el('publication').hidden=true;el('create').disabled=false;clearInterval(poller);if(job){try{await action('media_job','cancel',job)}catch(e){log(e.message)}}if(locationURL){try{await request(locationURL,'DELETE')}catch(e){log(e.message)}}pc?.close();local?.getTracks().forEach(track=>track.stop());pc=null;local=null;locationURL=null;session=null;job=null;el('video').srcObject=null;el('publish').disabled=false;el('watch').disabled=false;el('close').disabled=true;el('record').disabled=true;el('stop').disabled=true;el('cancel').disabled=true}
+async function connect(publish){el('create').disabled=true;el('publish').disabled=true;el('watch').disabled=true;try{
  pc=new RTCPeerConnection({bundlePolicy:'max-bundle'});pc.ontrack=event=>{el('video').srcObject=event.streams[0]||new MediaStream([event.track])};
- if(publish){local=await navigator.mediaDevices.getUserMedia({audio:true,video:true});for(const track of local.getTracks())pc.addTrack(track,local);el('video').srcObject=local}else pc.addTransceiver('video',{direction:'recvonly'});
+ if(publish){el('stream').value='';local=await navigator.mediaDevices.getUserMedia({audio:true,video:true});for(const track of local.getTracks())pc.addTrack(track,local);el('video').srcObject=local}else pc.addTransceiver('video',{direction:'recvonly'});
  await pc.setLocalDescription(await pc.createOffer());if(pc.iceGatheringState!=='complete')await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('ICE gathering timed out')),6000);function gathered(){if(pc?.iceGatheringState==='complete'){clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',gathered);resolve()}}pc.addEventListener('icegatheringstatechange',gathered)});
  const path=publish?'/rtc/rooms/'+el('room').value+'/whip':'/rtc/streams/'+el('stream').value+'/whep';const response=await request(base()+path,'POST',pc.localDescription.sdp,'application/sdp');
- const target=new URL(response.headers.get('Location'),base());if(target.origin!==new URL(base()).origin)throw Error('Session Location changed origin');locationURL=target.href;session=target.pathname.split('/').pop();
+ const locationHeader=response.headers.get('Location');if(!locationHeader)throw Error('Missing session Location');
+ const target=new URL(locationHeader,base());if(target.origin!==new URL(base()).origin)throw Error('Session Location changed origin');locationURL=target.href;session=target.pathname.split('/').pop();
  await pc.setRemoteDescription({type:'answer',sdp:await response.text()});el('close').disabled=false;el('record').disabled=!publish;log({session,protocol:publish?'whip':'whep',location:target.pathname});
+ if(publish){
+  try{await viewerLink(session)}catch(error){log('Viewer link unavailable. Check publication read access. '+error.message)}
+ }
  }catch(e){log(e.message);await close()}}
 el('publish').onclick=()=>connect(true);el('watch').onclick=()=>connect(false);el('close').onclick=close;
 el('record').onclick=async()=>{try{el('record').disabled=true;job=(await action('rtc_session','record',session,{request_id:crypto.randomUUID()})).reference_id;el('stop').disabled=false;el('cancel').disabled=false;poller=setInterval(()=>poll().catch(e=>log(e.message)),1000);log({recording:job})}catch(e){log(e.message);el('record').disabled=false}};

@@ -464,7 +464,7 @@ Each phase is a separately reviewable increment with its own evidence and docume
 
 ## 10. Phase 9 delivery plan
 
-**Scope.** The [first-call workflow](WebRTC-Applications.md#provision-a-first-call) implements the 9A provisioning path and initial 9C evidence. Later application, device and capacity targets remain planned work in Daptin. Deliver versioned API examples, runnable recipes, minimal protocol clients and acceptance tests. The release must work without Dadadash installed. Keep the [application guide](WebRTC-Applications.md) as the setup reference and the [qualification guide](WebRTC-Qualification.md) as the evidence reference.
+**Scope.** The [first-call workflow](WebRTC-Applications.md#provision-a-first-call) implements the 9A provisioning path and initial 9C evidence. The [meeting](WebRTC-Applications.md#meeting-recipe) and [webinar](WebRTC-Applications.md#webinar-recipe) recipes implement the first 9B increment with 9C browser verification. Other application, device and capacity targets remain planned work in Daptin. Deliver versioned API examples, runnable recipes, minimal protocol clients and acceptance tests. The release must work without Dadadash installed. Keep the [application guide](WebRTC-Applications.md) as the setup reference and the [qualification guide](WebRTC-Qualification.md) as the evidence reference.
 
 ### What Dadadash actually consumes
 
