@@ -110,6 +110,11 @@ func (s *RTCService) Authorize(ctx context.Context, reference string, active *au
 	if err != nil {
 		return RTCSession{}, err
 	}
+	// A permission loader can return an empty grant on SQL cancellation.
+	// Even an owner or administrator must finish validation within budget.
+	if err = ctx.Err(); err != nil {
+		return RTCSession{}, err
+	}
 	return s.session(row, user), nil
 }
 
@@ -237,7 +242,7 @@ func (s *RTCService) Finish(ctx context.Context, reference, reason string, conne
 	}
 	// A resumed or fenced runtime cannot extend billed time past its last
 	// persisted checkpoint. Terminalization still uses the original account.
-	if s.cluster != nil && s.validateOwner(row, tx) != nil {
+	if !connected.IsZero() && s.cluster != nil && s.validateOwner(row, tx) != nil {
 		connected = time.Time{}
 	}
 	if !connected.IsZero() {

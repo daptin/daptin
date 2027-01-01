@@ -141,19 +141,15 @@ func (s *RTCService) streamWithContext(ref daptinid.DaptinReferenceId, viewer *a
 	if owner != streamOwner {
 		return RTCStream{}, rtcError(403, "RTC stream publisher mismatch")
 	}
-	roomID, err := ResourceRowInt64(session["rtc_room_id"])
-	if err != nil {
-		return RTCStream{}, err
-	}
-	roomRef, err := GetIdToReferenceIdWithTransaction("rtc_room", roomID, tx)
-	if err != nil {
-		return RTCStream{}, err
-	}
-	if !rooms[roomID] {
+	if !rooms[sessionRoom] {
+		roomRef, err := GetIdToReferenceIdWithTransaction("rtc_room", sessionRoom, tx)
+		if err != nil {
+			return RTCStream{}, err
+		}
 		if _, err = s.room(roomRef, viewer, false, tx); err != nil {
 			return RTCStream{}, err
 		}
-		rooms[roomID] = true
+		rooms[sessionRoom] = true
 	}
 	encodings, err := rtcEncodings(row["encodings"])
 	if err != nil {
@@ -207,7 +203,13 @@ func (s *RTCService) StreamView(ctx context.Context, reference string, active *a
 		return nil, nil, rtcError(429, "RTC publication limit exceeded")
 	}
 	publishers := map[int64]rtcPublisherContext{id: {session, ref, user}}
-	rooms := map[int64]bool{}
+	// authorized already checked this viewer in the session room in this
+	// transaction. Other rooms still require their own viewer check.
+	roomID, err := ResourceRowInt64(session["rtc_room_id"])
+	if err != nil {
+		return nil, nil, err
+	}
+	rooms := map[int64]bool{roomID: true}
 	publications := []RTCStream{}
 	for _, row := range rows {
 		stream, e := s.streamWithContext(daptinid.InterfaceToDIR(row["reference_id"]), user, tx, publishers, rooms)

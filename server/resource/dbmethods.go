@@ -227,22 +227,13 @@ func loadObjectPermission(objectType string, referenceId daptinid.DaptinReferenc
 		return perm
 	}
 
-	stmt, err := transaction.Preparex(selectQuery)
-	if err != nil {
-		log.Errorf("[347] failed to prepare statment: %v", err)
+	// These are single-use lookups. Explicitly preparing and closing each
+	// statement adds round trips for every grant in a live authorization.
+	resultObject := make(map[string]interface{})
+	if err := transaction.QueryRowx(selectQuery, queryParameters...).MapScan(resultObject); err != nil {
+		log.Errorf("Failed to scan permission 1 [%v]: %v", referenceId, err)
 		return perm
 	}
-
-	resultObject := make(map[string]interface{})
-	errScan := stmt.QueryRowx(queryParameters...).MapScan(resultObject)
-	err = stmt.Close()
-	if err != nil {
-		log.Errorf("failed to close prepared statement: %v", err)
-	}
-	if errScan != nil {
-		log.Errorf("Failed to scan permission 1 [%v]: %v", referenceId, errScan)
-	}
-	//log.Printf("permi map: %v", resultObject)
 	if resultObject[USER_ACCOUNT_ID_COLUMN] != nil {
 
 		user, err := GetIdToReferenceIdWithTransaction(USER_ACCOUNT_TABLE_NAME, resultObject[USER_ACCOUNT_ID_COLUMN].(int64), transaction)
@@ -258,7 +249,7 @@ func loadObjectPermission(objectType string, referenceId daptinid.DaptinReferenc
 	}
 	if objectResource == nil || !objectResource.tableInfo.IsJoinTable ||
 		CRUD_MAP[fmt.Sprintf("%s_%s_id_has_usergroup_usergroup_id", objectType, objectType)] != nil {
-		perm.UserGroupId = loadObjectGroups(objectType, i, transaction, cache)
+		perm.UserGroupId = loadObjectGroups(objectType, i, referenceId, transaction, cache)
 	}
 
 	perm.Permission = auth.AuthPermission(resultObject["permission"].(int64))
@@ -716,10 +707,10 @@ func (dbResource *DbResource) GetObjectGroupsByObjectId(objType string, objectId
 }
 
 func GetObjectGroupsByObjectIdWithTransaction(objectType string, objectId int64, transaction *sqlx.Tx) auth.GroupPermissionList {
-	return loadObjectGroups(objectType, objectId, transaction, OlricCache)
+	return loadObjectGroups(objectType, objectId, daptinid.NullReferenceId, transaction, OlricCache)
 }
 
-func loadObjectGroups(objectType string, objectId int64, transaction *sqlx.Tx, cache olric.DMap) auth.GroupPermissionList {
+func loadObjectGroups(objectType string, objectId int64, refId daptinid.DaptinReferenceId, transaction *sqlx.Tx, cache olric.DMap) auth.GroupPermissionList {
 	cacheCtx, cancelCache := context.WithTimeout(context.Background(), permissionCacheTimeout)
 	defer cancelCache()
 
@@ -741,15 +732,16 @@ func loadObjectGroups(objectType string, objectId int64, transaction *sqlx.Tx, c
 	}
 	groupPermissionList := make(auth.GroupPermissionList, 0)
 
-	refId, err := GetIdToReferenceIdWithTransaction(objectType, objectId, transaction)
-
-	if objectType == "usergroup" {
-
+	if refId == daptinid.NullReferenceId {
+		var err error
+		refId, err = GetIdToReferenceIdWithTransaction(objectType, objectId, transaction)
 		if err != nil {
 			log.Printf("Failed to get id to reference id [%v][%v] == %v", objectType, objectId, err)
 			return groupPermissionList
 		}
+	}
 
+	if objectType == "usergroup" {
 		usergroupObjectResult, err := GetSingleColumnValueByReferenceIdWithTransaction("usergroup", []interface{}{"permission"},
 			"reference_id", []string{refId.String()}, transaction)
 		if err != nil {
@@ -777,14 +769,11 @@ func loadObjectGroups(objectType string, objectId int64, transaction *sqlx.Tx, c
 			fmt.Sprintf("uug.%s_id", objectType): objectId,
 		}).ToSQL()
 
-	stmt, err := transaction.Preparex(sql)
 	if err != nil {
-		log.Errorf("[501] failed to prepare statment: %v", err)
+		log.Errorf("Failed to build object group query: %v", err)
 		return nil
 	}
-	defer stmt.Close()
-	res, err := stmt.Queryx(args...)
-
+	res, err := transaction.Queryx(sql, args...)
 	if err != nil {
 		log.Errorf("Failed to query object group by object id 403 [%v][%v] == %v", objectType, objectId, err)
 		return groupPermissionList
@@ -2662,20 +2651,9 @@ func getReferenceIdByWhereClauseWithTransaction(typeName string, transaction *sq
 		return nil, err
 	}
 
-	stmt, err := transaction.Preparex(s)
-	if err != nil {
-		log.Errorf("[1525] failed to prepare statment: %v", err)
-		return nil, err
-	}
-	defer func(stmt1 *sqlx.Stmt) {
-		err := stmt1.Close()
-		if err != nil {
-			log.Errorf("failed to close prepared statement: %v", err)
-		}
-	}(stmt)
-
-	res, err := stmt.Queryx(q...)
-
+	// A settlement scans several related resources once each. Keep each
+	// bounded reference scan to a single driver query.
+	res, err := transaction.Queryx(s, q...)
 	if err != nil {
 		return nil, err
 	}

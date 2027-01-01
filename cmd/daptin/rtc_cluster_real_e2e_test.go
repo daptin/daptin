@@ -354,24 +354,28 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 	response.Body.Close()
 	// Exactly one metering terminal record survives both new-owner sweeping
 	// and old-owner teardown. Billing remains on the admitted account.
-	usages := accessGroupsE2EDataArray(t, accessGroupsE2ERequestJSON(t, c.Client, "GET", c.URL+"/api/api_usage?page[size]=200", admin, nil, 200))
-	for _, request := range []string{pub.requestID, pendingRequest} {
-		key := sha256.Sum256([]byte(original["user_account_id"].(string) + "/" + room + "/join/" + request))
-		requestID := "rtc/" + hex.EncodeToString(key[:])
-		matches := 0
-		for _, entry := range usages {
-			attrs := entry.(map[string]interface{})["attributes"].(map[string]interface{})
-			if attrs["request_id"] == requestID {
-				matches++
-				if attrs["state"] == "held" || attrs["user_account_id"] != original["user_account_id"] {
-					t.Fatalf("stale usage owner/terminal mismatch %+v", attrs)
+	assertSettledUsage := func(f *daptinE2EFixture, owner, room string, requests ...string) {
+		t.Helper()
+		usages := accessGroupsE2EDataArray(t, accessGroupsE2ERequestJSON(t, f.Client, "GET", f.URL+"/api/api_usage?page[size]=200", admin, nil, 200))
+		for _, request := range requests {
+			key := sha256.Sum256([]byte(owner + "/" + room + "/join/" + request))
+			requestID := "rtc/" + hex.EncodeToString(key[:])
+			matches := 0
+			for _, entry := range usages {
+				attrs := entry.(map[string]interface{})["attributes"].(map[string]interface{})
+				if attrs["request_id"] == requestID {
+					matches++
+					if attrs["state"] == "held" || attrs["user_account_id"] != owner {
+						t.Fatalf("stale usage owner/terminal mismatch %+v", attrs)
+					}
 				}
 			}
-		}
-		if matches != 1 {
-			t.Fatalf("owner failover produced %d usage records", matches)
+			if matches != 1 {
+				t.Fatalf("owner failover produced %d usage records", matches)
+			}
 		}
 	}
+	assertSettledUsage(c, original["user_account_id"].(string), room, pub.requestID, pendingRequest)
 	// Rejoining membership can invalidate a newly acquired Olric lock as well.
 	// Let that bounded lease window pass, then reconnect with fresh sessions;
 	// no existing PeerConnection is promised transparent migration.
@@ -402,6 +406,15 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 	if row(a, "rtc_session", crashed.session)["state"] != "closed" {
 		t.Fatal("crashed room did not settle without rejoin")
 	}
+	if row(a, "rtc_session", final)["state"] != "closed" {
+		t.Fatal("pending session survived the crashed generation")
+	}
+	for kind, stream := range crashed.streams {
+		if row(a, "rtc_stream", stream)["state"] != "closed" {
+			t.Fatalf("crashed publisher retained %s stream", kind)
+		}
+	}
+	assertSettledUsage(a, crashedRow["user_account_id"].(string), rollingRoom, crashed.requestID)
 	fresh := rtcE2EJoinAfterFailure(t, a, admin, rollingRoom)
 	freshRow := row(a, "rtc_session", fresh)
 	if freshRow["node_key"] != resource.RTCNodeKey(fmt.Sprintf("127.0.0.1:%d", nodes[0].cache)) || freshRow["generation"] == crashedRow["generation"] {

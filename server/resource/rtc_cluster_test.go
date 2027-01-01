@@ -2,8 +2,11 @@ package resource
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +17,8 @@ import (
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/daptin/server/statementbuilder"
 	"github.com/doug-martin/goqu/v9"
+	"github.com/jmoiron/sqlx"
+	"github.com/mattn/go-sqlite3"
 )
 
 type rtcTestLock struct {
@@ -561,5 +566,89 @@ func TestRTCPostgresAdmissionContentionPreservesOnlyExistingLease(t *testing.T) 
 	lease.until = time.Now().Add(-time.Second)
 	if err = f.service.RefreshRoomLeases(context.Background()); err == nil || locks.locks[0].renewals != 2 || f.service.RoomLeaseValid(room.String(), session.Generation) {
 		t.Fatal("contended room revived an expired lease")
+	}
+}
+
+// Observe driver calls, including explicit prepares, without measuring
+// machine speed or counting SQLite's internal statement recompilations.
+type rtcReadProbe struct {
+	sqlite3.SQLiteDriver
+	reads      int
+	cancelRoom context.CancelFunc
+}
+
+func (p *rtcReadProbe) Driver() driver.Driver { return &p.SQLiteDriver }
+func (p *rtcReadProbe) Connect(context.Context) (driver.Conn, error) {
+	c, err := p.Open(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	return &rtcReadConn{c.(*sqlite3.SQLiteConn), p}, nil
+}
+
+type rtcReadConn struct {
+	*sqlite3.SQLiteConn
+	probe *rtcReadProbe
+}
+
+func (c *rtcReadConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	c.probe.reads++
+	if c.probe.cancelRoom != nil && strings.Contains(q, "rtc_room_rtc_room_id_has_usergroup_usergroup_id") {
+		c.probe.cancelRoom()
+		return nil, context.Canceled
+	}
+	return c.SQLiteConn.QueryContext(ctx, q, args)
+}
+
+func (c *rtcReadConn) PrepareContext(ctx context.Context, q string) (driver.Stmt, error) {
+	c.probe.reads++
+	return c.SQLiteConn.PrepareContext(ctx, q)
+}
+
+func TestRTCClusterPublisherAttachmentQueryBudget(t *testing.T) {
+	probe := &rtcReadProbe{}
+	db := sqlx.NewDb(sql.OpenDB(probe), "sqlite3")
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	f := rtcFixtureOnDB(t, db)
+	room := f.room(t, f.user)
+	f.service.cluster = &rtcCluster{values: &rtcTestDMap{}, key: "local", rooms: map[string]*rtcRoomLease{}, max: 2}
+	session, err := f.join(t, room, "attach", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	tx, err := db.Beginx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, kind := range []string{"audio", "video"} {
+		_, err = f.service.streamControl(ctx, f.user, "rtc_session", "publish", daptinid.InterfaceToDIR(session.Reference), map[string]interface{}{"track_id": kind, "kind": kind}, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.service.Claim(ctx, session.Reference, f.user); err != nil {
+		t.Fatal(err)
+	}
+	// Keep a two-track publisher below 40 driver reads in its initial
+	// authorization window, including the owner and both stream grants.
+	probe.reads = 0
+	streams, _, err := f.service.StreamView(ctx, session.Reference, f.user)
+	if err != nil || len(streams) != 2 || probe.reads == 0 || probe.reads > 40 {
+		t.Fatalf("publisher attachment: streams=%d driver reads=%d err=%v", len(streams), probe.reads, err)
+	}
+
+	// Cancel the final room group lookup. The persisted owner can still
+	// match CanExecute, but incomplete validation cannot authorize an offer.
+	offer, cancel := context.WithCancel(ctx)
+	defer cancel()
+	probe.cancelRoom = cancel
+	if _, err := f.service.Authorize(offer, session.Reference, f.user); !errors.Is(err, context.Canceled) || offer.Err() == nil {
+		t.Fatalf("authorization after cancelled room lookup: %v", err)
 	}
 }

@@ -212,3 +212,29 @@ func TestRTCByteAndAuthorizationDeadlineStopForwarding(t *testing.T) {
 		}
 	}
 }
+
+// A blocked row must not starve another fenced session in the same tick.
+func TestRTCRefreshBatchProgressAndCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	started, finished := make(chan struct{}), make(chan struct{})
+	refreshBatch(ctx, []string{"pending", "publisher"}, func(ref string) {
+		if ref == "pending" {
+			close(started)
+			select {
+			case <-finished:
+			case <-ctx.Done():
+				t.Error("pending settlement blocked publisher")
+			}
+			return
+		}
+		select {
+		case <-started:
+			close(finished)
+		case <-ctx.Done():
+			t.Error("publisher blocked pending settlement")
+		}
+	})
+	cancel()
+	refreshBatch(ctx, []string{"cancelled"}, func(string) { t.Error("started work after cancellation") })
+}

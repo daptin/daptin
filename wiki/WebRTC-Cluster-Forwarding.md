@@ -179,11 +179,14 @@ expiring its room leases and releasing locks.
 
 On a crash, paused process or lost lease, old sessions are fenced and settled
 through the ordinary session/metering terminalization path. Reconciliation also
-covers expired owners whose rooms nobody rejoins. Concurrent teardown and
-sweeping lock the session row and cannot produce a second usage record. A stale
-runtime cannot extend billed time beyond its persisted checkpoint. A resumed
-process cannot resume an old generation's media. Rejoining Olric membership can
-invalidate a lock; if the bounded recovery above fails, clients must reconnect.
+covers expired owners whose rooms nobody rejoins. A bounded worker pool settles
+independent sessions concurrently. If a settlement fails, the surviving node
+logs the session reference. The next sweep can retry any session still open.
+Concurrent teardown and sweeping lock the session row and cannot produce a
+second usage record. A stale runtime cannot extend billed time beyond its
+persisted checkpoint. A resumed process cannot restore an old generation's
+media. Rejoining Olric membership can invalidate a lock. Clients must reconnect
+if the bounded recovery above fails.
 
 Clients reconnect with a fresh `join` request ID after closure or a generation
 error. During lease expiry or routing failure, expect bounded unavailability
@@ -358,7 +361,10 @@ hard crash, rejoin, rolling drain, terminalization and billing ownership.
 Admission while the owner/cache member is paused has a three-second client
 bound and must retain the unexpired SQL generation. After takeover, both that
 pending session and the connected publisher must close and settle exactly one
-usage record on the admitted account.
+usage record on the admitted account. After a hard crash, the harness checks
+that the pending session, publisher and both tracks close before another join.
+It also checks that the publisher has one terminal usage record on the original
+account.
 Adaptive tests use real SRTP, independent viewer ceilings and RTCP REMB.
 
 ```bash

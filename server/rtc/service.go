@@ -179,6 +179,26 @@ func (s *Service) CheckReady() error {
 	return s.store.NodeAdvertisementReady()
 }
 
+func refreshBatch[T any](ctx context.Context, items []T, run func(T)) {
+	jobs := make(chan T, len(items))
+	for _, item := range items {
+		jobs <- item
+	}
+	close(jobs)
+	var workers sync.WaitGroup
+	for range min(8, len(items)) {
+		workers.Go(func() {
+			for item := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				run(item)
+			}
+		})
+	}
+	workers.Wait()
+}
+
 func (s *Service) refresh() {
 	if err := s.store.RefreshNodeAdvertisement(s.ctx); err != nil && s.ctx.Err() == nil {
 		log.WithError(err).Error("RTC node advertisement refresh failed")
@@ -198,55 +218,50 @@ func (s *Service) refresh() {
 		peers = append(peers, p)
 	}
 	s.mu.Unlock()
-	jobs := make(chan *peer, len(peers))
-	for _, p := range peers {
-		jobs <- p
-	}
-	close(jobs)
-	var workers sync.WaitGroup
-	for i := 0; i < min(8, len(peers)); i++ {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for p := range jobs {
-				ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
-				validatedAt := time.Now()
-				connected, bytes, relayBytes := p.usage()
-				err := p.authenticate(ctx)
-				if err == nil {
-					err = s.store.Checkpoint(ctx, p.session.Reference, p.session.User, connected, bytes, relayBytes)
-				}
-				if err == nil && p.session.Topology == "p2p" {
-					err = p.checkDirect(ctx)
-				}
-				if err == nil && p.session.Topology != "p2p" {
-					err = p.syncStreams(ctx)
-				}
-				if err == nil && p.session.Topology != "p2p" {
-					err = p.syncData(ctx)
-				}
-				cancel()
-				if err != nil {
-					p.stop("access_or_limit")
-				} else {
-					p.mu.Lock()
-					p.validUntil = validatedAt.Add(3 * time.Second)
-					p.mu.Unlock()
-				}
-			}
-		}()
-	}
-	workers.Wait()
+	refreshBatch(s.ctx, peers, func(p *peer) {
+		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+		validatedAt := time.Now()
+		connected, bytes, relayBytes := p.usage()
+		err := p.authenticate(ctx)
+		if err == nil {
+			err = s.store.Checkpoint(ctx, p.session.Reference, p.session.User, connected, bytes, relayBytes)
+		}
+		if err == nil && p.session.Topology == "p2p" {
+			err = p.checkDirect(ctx)
+		}
+		if err == nil && p.session.Topology != "p2p" {
+			err = p.syncStreams(ctx)
+		}
+		if err == nil && p.session.Topology != "p2p" {
+			err = p.syncData(ctx)
+		}
+		cancel()
+		if err != nil {
+			p.stop("access_or_limit")
+		} else {
+			p.mu.Lock()
+			p.validUntil = validatedAt.Add(3 * time.Second)
+			p.mu.Unlock()
+		}
+	})
 	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 	defer cancel()
 	if err := s.store.SweepFiles(ctx); err != nil && s.ctx.Err() == nil {
 		log.WithError(err).Error("RTC file reconciliation failed")
 	}
 	fenced, err := s.store.FencedSessions(ctx)
-	if err == nil {
-		for _, ref := range fenced {
-			_ = s.store.Finish(ctx, ref, "room_generation_fenced", time.Time{}, 0, 0)
+	if err != nil {
+		if s.ctx.Err() == nil {
+			log.WithError(err).Error("RTC fenced session scan failed")
 		}
+	} else {
+		// Independent sessions each lock their own row. A slow settlement
+		// must not consume the entire reconciliation window for its siblings.
+		refreshBatch(ctx, fenced, func(ref string) {
+			if err := s.store.Finish(ctx, ref, "room_generation_fenced", time.Time{}, 0, 0); err != nil && s.ctx.Err() == nil {
+				log.WithError(err).WithField("session", ref).Error("RTC fenced session settlement failed")
+			}
+		})
 	}
 	refs, err := s.store.Expired(ctx)
 	if err != nil {
