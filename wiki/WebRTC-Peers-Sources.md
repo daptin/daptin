@@ -105,7 +105,9 @@ the live generation lease. Queues and signaling rates remain bounded.
 The [browser file example](../examples/webrtc/peer.html) and
 [Go peer harness](../examples/webrtc/peer/main.go) gather ICE into SDP, exchange a
 reliable ordered `file` DataChannel, limit files to 4 MiB and verify SHA-256 at
-the receiving endpoint. The receiver's local output path is explicit; a remote
+the receiving endpoint. Senders check the acknowledgement against the size and
+digest of their outgoing file. The [collaboration recipe](WebRTC-Applications.md#exchange-directly-with-mutual-consent)
+covers browser setup with dedicated groups. The receiver's local output path is explicit; a remote
 filename cannot select it. Their file envelope is an application example,
 not a server-enforced P2P payload protocol.
 

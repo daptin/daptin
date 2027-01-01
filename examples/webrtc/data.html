@@ -1,11 +1,18 @@
 <!doctype html>
-<meta charset="utf-8">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Daptin application DataChannels</title>
 <style>body{font:16px system-ui;max-width:850px;margin:3em auto;padding:1em}label{display:block;margin:1em 0}input,textarea{width:100%;box-sizing:border-box;padding:.6em}button{padding:.6em;margin:.4em}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eee;padding:1em}a{display:block;margin:1em}</style>
 <h1>Application DataChannels</h1>
 <p>Connect to a backend-configured channel for room messages, a named action, or verified files. Serve this page on localhost or HTTPS.</p>
 <label>Server URL <input id="url" value="http://localhost:6336"></label>
 <label>Access token <input id="token" type="password" autocomplete="off"></label>
+<details id="review">
+<summary>Shared document review</summary>
+<p>Use the optional review schema. Reading a note needs document access only. To edit, connect to its configured action channel and send <code>{"note":"Reviewed"}</code>.</p>
+<label>Document reference <input id="document"></label>
+<button id="read">Read review note</button>
+<output id="note" aria-live="polite"></output>
+</details>
 <label>Room reference ID <input id="room"></label>
 <label>Channel reference ID <input id="channel"></label>
 <button id="connect">Connect</button><button id="disconnect" disabled>Disconnect</button>
@@ -22,13 +29,24 @@ let pc,ws,dc,session,binding,sending,revision=1,serial=Promise.resolve(),candida
 const waiting=new Map(),receiving=new Map(),urls=new Set();
 const base=()=>el('url').value.replace(/\/$/,'');
 async function api(path,body){const response=await fetch(base()+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+el('token').value,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});if(!response.ok)throw Error('HTTP '+response.status);return response.json()}
+el('read').onclick=async()=>{
+ const id=el('document').value.trim();
+ el('note').textContent='';
+ if(!id)return;
+ el('read').disabled=true;
+ try{
+  const row=(await api('/api/document/'+encodeURIComponent(id))).data;
+  el('note').textContent=row.attributes.review_note??'No review note';
+ }catch(e){el('note').textContent=e.message}
+ finally{el('read').disabled=false}
+};
 function receipt(value){if(value&&typeof value==='object'){if(typeof value.reference_id==='string')return value;for(const child of Object.values(value)){const r=receipt(child);if(r)return r}}}
 async function action(table,name,subject,attributes={}){return receipt(await api('/action/'+table+'/'+name,{attributes:{...attributes,[table+'_id']:subject}}))}
 function send(value){if(dc?.readyState!=='open')throw Error('Channel unavailable');const text=JSON.stringify(value);if(new TextEncoder().encode(text).length>20*1024)throw Error('Message exceeds 20 KiB');dc.send(text)}
 function waitFor(transfer,type){const key=transfer+':'+type;if(waiting.has(key))throw Error('Already waiting');return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{waiting.delete(key);reject(Error('Transfer response timed out'))},10000);waiting.set(key,{resolve:value=>{clearTimeout(timer);waiting.delete(key);resolve(value)},reject:error=>{clearTimeout(timer);waiting.delete(key);reject(error)}})})}
 function dropIncoming(id){const file=receiving.get(id);if(file)clearTimeout(file.timer);receiving.delete(id)}
 function reset(){for(const value of waiting.values())value.reject(Error('Disconnected'));waiting.clear();for(const id of receiving.keys())dropIncoming(id);sending=null;el('cancel').disabled=true;el('transfer').disabled=true;el('send').disabled=true;el('disconnect').disabled=false;el('status').textContent='Disconnected'}
-async function disconnect(){ws?.close();pc?.close();if(session){const old=session;session=null;try{await action('rtc_session','close',old)}catch(e){log(e.message)}}reset();el('connect').disabled=false;el('disconnect').disabled=true}
+async function disconnect(){el('disconnect').disabled=true;if(session){const old=session;session=null;try{await action('rtc_session','close',old)}catch(e){log(e.message)}}ws?.close();pc?.close();reset();el('connect').disabled=false;el('disconnect').disabled=true}
 const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),n=>n.toString(16).padStart(2,'0')).join('');
 const uuidBytes=id=>Uint8Array.from(id.replaceAll('-','').match(/../g),n=>parseInt(n,16));
 const bytesUuid=bytes=>{const s=Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');return [s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join('-')};
@@ -46,7 +64,7 @@ async function incoming(event){
   if(value.type==='file.complete'&&receiving.has(value.transfer_id)){
    const file=receiving.get(value.transfer_id);dropIncoming(value.transfer_id);
    const data=new Uint8Array(file.received);let offset=0;for(const chunk of file.chunks){data.set(chunk,offset);offset+=chunk.length}
-   if(data.length!==file.size||await digest(data)!==file.sha256)throw Error('File checksum mismatch');
+   if(value.size!==file.size||value.sha256!==file.sha256||data.length!==file.size||await digest(data)!==file.sha256)throw Error('File checksum mismatch');
    if(urls.size>=8){for(const url of urls)URL.revokeObjectURL(url);urls.clear();el('downloads').replaceChildren()}
    const url=URL.createObjectURL(new Blob([data],{type:file.mime_type}));urls.add(url);const link=document.createElement('a');link.textContent='Download verified '+file.name;link.download=file.name;link.href=url;el('downloads').append(link);
   }
@@ -74,9 +92,14 @@ async function bufferReady(){if(dc.bufferedAmount<=256*1024)return;await new Pro
 el('transfer').onclick=async()=>{el('transfer').disabled=true;try{
  const file=el('file').files[0];if(!file||file.size>4*1024*1024)throw Error('Choose a file up to 4 MiB');const data=await file.arrayBuffer(),sha256=await digest(data);
  const admitted=await action('rtc_session','send_file',session,{channel_id:el('channel').value,request_id:crypto.randomUUID(),name:file.name,mime_type:file.type||'application/octet-stream',size:data.byteLength,sha256});sending=admitted.reference_id;el('cancel').disabled=false;const transfer=sending,id=uuidBytes(transfer);
- let pending=waitFor(transfer,'file.ack');send({id:crypto.randomUUID(),type:'file.start',transfer_id:transfer});await pending;
- for(let offset=0,seq=0;offset<data.byteLength;seq++){if(sending!==transfer)throw Error('Cancelled');const chunk=new Uint8Array(data.slice(offset,offset+16*1024)),packet=new Uint8Array(21+chunk.length);packet[0]=1;packet.set(id,1);new DataView(packet.buffer).setUint32(17,seq);packet.set(chunk,21);await bufferReady();pending=waitFor(transfer,'file.ack');dc.send(packet);const ack=await pending;if(ack.next!==seq+1)throw Error('Unexpected acknowledgement');offset+=chunk.length}
- pending=waitFor(transfer,'file.complete');send({id:crypto.randomUUID(),type:'file.finish',transfer_id:transfer});await pending;
+ let pending=waitFor(transfer,'file.ack');send({id:crypto.randomUUID(),type:'file.start',transfer_id:transfer});
+ const start=await pending;
+ if(start.next!==0||start.received_bytes!==0)throw Error('Unexpected initial acknowledgement');
+ for(let offset=0,seq=0;offset<data.byteLength;seq++){if(sending!==transfer)throw Error('Cancelled');const chunk=new Uint8Array(data.slice(offset,offset+16*1024)),packet=new Uint8Array(21+chunk.length);packet[0]=1;packet.set(id,1);new DataView(packet.buffer).setUint32(17,seq);packet.set(chunk,21);await bufferReady();pending=waitFor(transfer,'file.ack');dc.send(packet);const ack=await pending;if(ack.next!==seq+1||ack.received_bytes!==offset+chunk.length)throw Error('Unexpected acknowledgement');offset+=chunk.length}
+ pending=waitFor(transfer,'file.complete');send({id:crypto.randomUUID(),type:'file.finish',transfer_id:transfer});
+ const complete=await pending;
+ if(complete.sha256!==sha256||complete.size!==data.byteLength)throw Error('File receipt mismatch');
+ el('status').textContent='Verified transfer '+transfer+' · '+complete.size+' bytes · SHA-256 '+sha256;
  }catch(e){log(e.message);if(sending){try{await action('rtc_file','cancel',sending)}catch(e){log(e.message)}}}finally{sending=null;el('cancel').disabled=true;el('transfer').disabled=dc?.readyState!=='open'}};
 el('cancel').onclick=async()=>{const file=sending;sending=null;if(file){try{await action('rtc_file','cancel',file)}catch(e){log(e.message)}}};
 window.addEventListener('pagehide',()=>{ws?.close();pc?.close();for(const url of urls)URL.revokeObjectURL(url)});

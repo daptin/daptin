@@ -308,11 +308,101 @@ async function mediaIntelligence(browser) {
   await page.waitForFunction(()=>!session);
   return {document,transcript,caption,session:sessions.host[0],stream,gap:gap.cursor,resumed:next.cursor};
 }
+async function collaboration(browser) {
+  const {document:doc,room,files,command,direct,group}=input;
+  const bytes=Buffer.from('shared review attachment\n'.repeat(2400));
+  const digest=require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+  const file={name:'review.txt',mimeType:'text/plain',buffer:bytes};
+  const connect=async(name,channel,kind)=>{
+    const page=await open(browser,name,appURL+'/data.html');
+    await page.fill('#room',room);
+    await page.fill('#channel',channel);
+    await page.click('#connect');
+    await page.locator('#status').filter({hasText:'Connected: '+kind}).waitFor();
+    return page;
+  };
+  const close=async page=>{
+    const done=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/rtc_session/close'));
+    await page.click('#disconnect');
+    assert.equal((await done).status(),200);
+    await page.waitForFunction(()=>!session);
+    await page.close();
+  };
+  const sender=await connect('author',files,'file');
+  await sender.setInputFiles('#file',file);
+  await sender.click('#transfer');
+  await sender.locator('#status').filter({hasText:'Verified transfer'}).waitFor();
+  const receipt=JSON.parse((await sender.textContent('#log')).trim().split('\n')[0]);
+  assert.equal(receipt.sha256,digest);
+  assert.equal(receipt.size,bytes.length);
+  const transfer=receipt.transfer_id;
+  await close(sender);
+  const editor=await connect('reviewer',command,'action');
+  const headers={Authorization:'Bearer '+await editor.inputValue('#token')};
+  await editor.click('#review summary');
+  await editor.fill('#document',doc);
+  const note=async()=>{
+    await editor.click('#read');
+    await editor.waitForFunction(()=>!el('read').disabled);
+    return editor.textContent('#note');
+  };
+  const asset=await fetch(baseURL+'/asset/document/'+doc+'/document_content?file='+transfer+'-review.txt',{headers});
+  assert.equal(asset.status,200);
+  assert.ok(Buffer.from(await asset.arrayBuffer()).equals(bytes));
+  const send=async(page,attributes,kind)=>{
+    await page.fill('#attributes',JSON.stringify(attributes));
+    await page.click('#send');
+    await page.locator('#log').filter({hasText:'"type":"'+kind+'"'}).waitFor();
+  };
+  const writer=await connect('author',command,'action');
+  await send(writer,{note:'Not permitted'},'error');
+  assert.equal(await note(),'Pending');
+  await close(writer);
+  await send(editor,{document_id:doc,note:'Override'},'error');
+  assert.equal(await note(),'Pending');
+  await send(editor,{note:'Reviewed'},'result');
+  assert.equal(await note(),'Reviewed');
+  await close(editor);
+  const joinPeer=async name=>{
+    const page=await open(browser,name,appURL+'/peer.html');
+    await page.fill('#room',direct);
+    await page.fill('#group',group);
+    await page.click('#join');
+    await page.waitForFunction(()=>!el('consent').disabled);
+    return page;
+  };
+  const first=await joinPeer('author'), second=await joinPeer('reviewer');
+  const consent=async(page,peer)=>{
+    await page.fill('#target',await peer.textContent('#session'));
+    await page.click('#consent');
+    await page.locator('#log').filter({hasText:'Consent saved'}).waitFor();
+  };
+  await consent(first,second);
+  assert.ok(await first.isDisabled('#send') && await second.isDisabled('#send'));
+  await consent(second,first);
+  await first.setInputFiles('#file',file);
+  await first.click('#send');
+  await first.locator('#log').filter({hasText:'Peer verified '+bytes.length+' bytes, SHA-256 '+digest}).waitFor();
+  const received=await second.locator('#download a').evaluate(async a=>hash(await (await fetch(a.href)).arrayBuffer()));
+  assert.equal(received,digest);
+  // A second acknowledgement without an outstanding send must not verify anything.
+  await second.evaluate(()=>dc.send(JSON.stringify({type:'received',size:1,sha256:'0'.repeat(64)})));
+  await first.locator('#log').filter({hasText:'Peer acknowledgement mismatch'}).waitFor();
+  await first.waitForFunction(()=>el('send').disabled);
+  for(const page of [first,second]){
+    await page.click('#leave');
+    await page.waitForFunction(()=>!session);
+    assert.equal(await page.locator('#download a').count(),0);
+    assert.equal(await page.inputValue('#target'),'');
+  }
+  return {document:doc,transfer,digest,size:bytes.length,peerDigest:received};
+}
 (async () => {
   const browser = await require(input.playwrightModule).chromium.launch(capturePolicy({}).launch);
   try {
-    if (input.panel || input.clip) {
-      const report = input.panel ? await inspection(browser) : await mediaIntelligence(browser);
+    if (input.panel || input.clip || input.direct) {
+      const recipe = input.direct ? collaboration : input.panel ? inspection : mediaIntelligence;
+      const report = await recipe(browser);
       assert.deepEqual(errors, []);
       console.log(JSON.stringify(report));
       return;

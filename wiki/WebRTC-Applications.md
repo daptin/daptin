@@ -560,6 +560,157 @@ and reads retained history. The `media intelligence` report uses references
 and sequence numbers. Real speech recognition accuracy requires a separate
 approved clip and provider evaluation.
 
+## File review, application commands and direct exchange
+
+Use a shared document for a file that should survive the call. Send a second
+file over a direct connection when the endpoints should handle its contents.
+The review note is a field on the document. Readers can see the latest saved
+note without joining a room. Concurrent updates use ordinary document update
+semantics.
+
+### Prepare the review
+
+1. Complete [server setup](#deploy-a-complete-server). On a fresh application,
+   synchronize [schema_review.yaml](../examples/webrtc/schema_review.yaml) at
+   startup. Create a private [cloud store](Cloud-Storage.md) named `review-files`
+   and restart to activate the file binding. The example uses the `reviews`
+   directory and owner-only document defaults. If your application already
+   binds `document_content`, keep its store and permissions and merge just
+   the new column and action. The media upload and review examples specify
+   different bindings for the same column.
+2. As administrator, create two enabled `rtc_room` rows, **File review** and
+   **Direct handoff**. Save their references as `ROOM` and `DIRECT`. Add only
+   the direct room to [backend P2P configuration](WebRTC-Peers-Sources.md#select-p2p-rooms-on-the-backend)
+   and wait for the configuration to apply before joining.
+3. Create a document with a small initial attachment. Keep its `data.id` as
+   `DOC`. Look up the `action` row for `document.set_review_note` by its
+   `world_id` and `action_name` and keep that row's reference as `ACTION`.
+
+```json
+{
+  "data": {
+    "type": "document",
+    "attributes": {
+      "document_name": "review",
+      "document_path": "",
+      "document_extension": "txt",
+      "mime_type": "text/plain",
+      "review_note": "Pending",
+      "document_content": [
+        {"name":"seed.txt","type":"text/plain","file":"data:text/plain;base64,c2VlZA=="}
+      ]
+    }
+  }
+}
+```
+
+Create two [channel records](WebRTC-DataChannels.md#configure-a-channel) by
+posting the following attributes separately to `/api/rtc_chan` inside
+`{"data":{"type":"rtc_chan","attributes":{...}}}`. Substitute the references
+and save the returned IDs as `FILES` and `COMMAND`. Keep channel configuration
+under administrator control.
+
+```json
+{"name":"Review attachment","rtc_room_id":"ROOM","kind":"file","ordered":true,"enable":true,"document_id":"DOC"}
+```
+
+```json
+{"name":"Review note","rtc_room_id":"ROOM","kind":"action","ordered":true,"enable":true,"action_id":"ACTION","attributes":"{\"document_id\":\"DOC\"}"}
+```
+
+### Provision the accounts
+
+Use separate dedicated groups for authors, reviewers and readers. Add both
+the author and reviewer to a fourth group for the direct exchange. Use the
+administrator's `DAPTIN_TOKEN` and direct node `DAPTIN_URL` to preview each
+grant. Check the group name and changes, then repeat each command with
+`--apply`. Existing incomplete grants require manual review.
+
+```bash
+h=examples/webrtc/media_harness.py
+python3 "$h" provision data "$AUTHORS" --room "$ROOM" --channel "$FILES" --channel "$COMMAND"
+python3 "$h" provision data "$REVIEWERS" --room "$ROOM" --channel "$COMMAND"
+python3 "$h" provision peer "$PEERS" --room "$DIRECT"
+```
+
+The `data` profile grants the session, binding and transfer operations and the
+specified room and channels. The `peer` profile enables session sharing,
+consent and disconnect. Neither grants the application action or document
+rights. Configure these [independent grants](Permissions.md) as well.
+
+| Resource | Grants |
+|---|---|
+| Document table and selected document | Authors and reviewers get Peek, Read, Update, Refer and Execute. Readers get Peek and Read only. |
+| `document.set_review_note` action | Reviewers get Execute. Remove unintended guest or other grants. |
+| Selected peer usergroup row | Each endpoint needs Refer on the group it selects for metadata sharing. The harness supplies table Refer. Only intended peers should belong to this group. |
+
+The author can bind the command channel but cannot invoke the review action.
+Both writers have ordinary document Update rights, so they can also edit
+through CRUD. Use separate resources for independently protected fields.
+Sharing a document or sending a room reference grants no room access.
+
+### Exchange and review
+
+1. Sign in as the author at [DataChannels](../examples/webrtc/data.html).
+   Enter `ROOM` and `FILES`, connect and send a small text file. Wait for
+   **Verified transfer** with the transfer reference, size and SHA-256.
+   Disconnect. A document-bound channel stores verified bytes on that
+   document. Other channel participants do not receive a broadcast copy.
+2. The reviewer can retrieve the attachment with the ordinary asset API.
+   Use the exact original filename after the transfer reference. For a file
+   named `review.txt`, the path is
+   `/asset/document/DOC/document_content?file=TRANSFER-review.txt`.
+   The sender's private `rtc_file` receipt remains separately protected.
+3. Sign in as the reviewer, connect to `ROOM` and `COMMAND` and send
+   `{"note":"Reviewed"}`. Wait for `result`. A caller-supplied `document_id`
+   or an unauthorized action returns `error`. Open **Shared document review**,
+   enter `DOC` and choose **Read review note**. A reader can do this without
+   connecting. Disconnect when finished.
+
+For automation use the same two accounts in separate shells. Set the relevant
+user token in each shell. The Go harness joins and binds its own session.
+
+```bash
+# Author
+go run ./examples/webrtc/harness -room "$ROOM" -channel "$FILES" -mode send-file -file ./review.txt
+# Reviewer
+go run ./examples/webrtc/harness -room "$ROOM" -channel "$COMMAND" -mode action -attributes '{"note":"Reviewed"}'
+```
+
+### Exchange directly with mutual consent
+
+Both users open [Direct peer file exchange](../examples/webrtc/peer.html),
+sign in separately, enter `DIRECT` and `PEERS` and choose **Join and share
+session reference**. Exchange only the displayed session references. Confirm
+the intended peer out of band, enter their reference and select **Consent to
+this peer** on both sides. One consent leaves sending disabled. After the
+direct channel opens, send a file of 1 byte to 4 MiB. The receiver verifies
+the bytes before showing a download link. The sender checks the returned
+size and digest. A matching receipt cannot prove the recipient kept a copy.
+
+Choose **Leave** on both endpoints. Remove temporary grants and clean up the
+review document under your retention policy. Daptin meters direct signaling
+and cannot inspect or stop an already established peer payload path. See
+[the two-process peer harness](WebRTC-Peers-Sources.md#direct-signaling-and-peer-applications)
+for terminal use and revocation limits.
+
+### Verify collaboration locally
+
+With Go, Python 3, Node.js and Playwright with Chromium installed, run the
+isolated browser recipe and the existing Go transport harnesses.
+
+```bash
+DAPTIN_REAL_E2E=1 \
+DAPTIN_E2E_PLAYWRIGHT_MODULE=/absolute/path/to/node_modules/playwright \
+go test -v ./cmd/daptin -count=1 \
+  -run '^TestRTC(Collaboration|ApplicationDataFilesAndHarness|DirectConsentFileHarnessAndMetering)RealE2E$'
+```
+
+The `collaboration` report contains the document and transfer references,
+byte count and digests. Check that only the server transfer created a file
+receipt. The three channel sessions, two signaling sessions and file bytes
+settle under their respective accounts.
+
 ## Application scenarios
 
 | Outcome | Native pieces and user workflow | Additional setup or boundary |

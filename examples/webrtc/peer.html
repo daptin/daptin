@@ -14,17 +14,66 @@
 <div id="download"></div><pre id="log" aria-live="polite"></pre>
 <script>
 const el=id=>document.getElementById(id),limit=4*1024*1024;
-let ws,pc,dc,session,target,revision=0,objectURL;
+let ws,pc,dc,session,target,revision=0,objectURL,outgoing;
 const log=s=>el('log').textContent+=`${s}\n`;
 async function action(table,name,id,values={}){const r=await fetch(el('base').value.replace(/\/$/, '')+`/action/${table}/${name}`,{method:'POST',headers:{Authorization:`Bearer ${el('token').value}`,'Content-Type':'application/json'},body:JSON.stringify({attributes:{[table+'_id']:id,...values}})});const v=await r.json();if(!r.ok)throw Error(`${r.status} ${JSON.stringify(v)}`);const receipt=v.find(x=>x.ResponseType?.startsWith('rtc.'))?.Attributes;if(!receipt?.reference_id)throw Error('Missing RTC receipt');return receipt}
 const signal=m=>ws.send(JSON.stringify({version:1,target,...m}));
 const hash=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
 async function describe(type,rev){const desc=type==='offer'?await pc.createOffer():await pc.createAnswer();await pc.setLocalDescription(desc);if(pc.iceGatheringState!=='complete')await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pc.removeEventListener('icegatheringstatechange',changed);reject(Error('ICE gathering timeout'))},8000);function changed(){if(pc.iceGatheringState==='complete'){clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',changed);resolve()}}pc.addEventListener('icegatheringstatechange',changed);changed()});signal({type,revision:rev,sdp:pc.localDescription.sdp})}
-function channel(c){if(c.label!=='file'||!c.ordered||dc){c.close();return}dc=c;c.binaryType='arraybuffer';let expected,chunks=[],size=0;c.onopen=()=>{el('send').disabled=false;log('Direct channel ready')};c.onclose=()=>{el('send').disabled=true};c.onmessage=async event=>{try{if(typeof event.data==='string'){const m=JSON.parse(event.data);if(m.type==='received'){log(`Peer verified ${m.size} bytes, SHA-256 ${m.sha256}`);return}if(m.type!=='file'||expected||!Number.isInteger(m.size)||m.size<1||m.size>limit||!/^[a-f0-9]{64}$/.test(m.sha256))throw Error('Invalid file declaration');expected=m;return}if(!expected||event.data.byteLength>16384||size+event.data.byteLength>expected.size)throw Error('Invalid file chunk');chunks.push(new Uint8Array(event.data));size+=event.data.byteLength;if(size===expected.size){const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length}if(await hash(bytes)!==expected.sha256)throw Error('File hash mismatch');if(objectURL)URL.revokeObjectURL(objectURL);objectURL=URL.createObjectURL(new Blob([bytes]));const link=document.createElement('a');link.href=objectURL;link.download=String(expected.name||'peer.bin').split(/[\\/]/).pop();link.textContent=`Download verified ${size}-byte file`;el('download').replaceChildren(link);c.send(JSON.stringify({...expected,type:'received'}));log(`Verified ${size} received bytes`);expected=undefined;chunks=[];size=0}}catch(e){log(e.message);c.close()}}}
-async function leave(){el('send').disabled=true;el('consent').disabled=true;pc?.close();ws?.close();if(session){try{await action('rtc_session','close',session)}catch(e){log(e.message)}}session=undefined;target=undefined;dc=undefined;revision=0;el('join').disabled=false;el('leave').disabled=true;el('target').disabled=false;el('session').textContent=''}
+function clearOutgoing(){
+ clearTimeout(outgoing?.timer);
+ outgoing=undefined;
+}
+function channel(c){if(c.label!=='file'||!c.ordered||dc){c.close();return}dc=c;c.binaryType='arraybuffer';let expected,chunks=[],size=0;c.onopen=()=>{el('send').disabled=false;log('Direct channel ready')};c.onclose=()=>{if(dc===c){clearOutgoing();el('send').disabled=true}};c.onmessage=async event=>{try{if(typeof event.data==='string'){const m=JSON.parse(event.data);if(m.type==='received'){
+ if(!outgoing||outgoing.channel!==c||!outgoing.sent||m.sha256!==outgoing.sha256||m.size!==outgoing.size)throw Error('Peer acknowledgement mismatch');
+ clearOutgoing();
+ el('send').disabled=false;
+ log(`Peer verified ${m.size} bytes, SHA-256 ${m.sha256}`);return}if(m.type!=='file'||expected||!Number.isInteger(m.size)||m.size<1||m.size>limit||!/^[a-f0-9]{64}$/.test(m.sha256))throw Error('Invalid file declaration');expected=m;return}if(!expected||!event.data.byteLength||event.data.byteLength>16384||size+event.data.byteLength>expected.size)throw Error('Invalid file chunk');chunks.push(new Uint8Array(event.data));size+=event.data.byteLength;if(size===expected.size){const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length}if(await hash(bytes)!==expected.sha256)throw Error('File hash mismatch');
+ if(c!==dc||c.readyState!=='open')return;
+ if(objectURL)URL.revokeObjectURL(objectURL);objectURL=URL.createObjectURL(new Blob([bytes]));const link=document.createElement('a');link.href=objectURL;link.download=String(expected.name||'peer.bin').split(/[\\/]/).pop();link.textContent=`Download verified ${size}-byte file`;el('download').replaceChildren(link);c.send(JSON.stringify({...expected,type:'received'}));log(`Verified ${size} received bytes`);expected=undefined;chunks=[];size=0}}catch(e){log(e.message);c.close()}}}
+async function leave(){
+ clearOutgoing();
+ el('send').disabled=el('consent').disabled=el('leave').disabled=true;
+ pc?.close();
+ ws?.close();
+ if(objectURL)URL.revokeObjectURL(objectURL);
+ objectURL=undefined;
+ el('download').replaceChildren();
+ el('file').value=el('target').value='';
+ if(session){try{await action('rtc_session','close',session)}catch(e){log(e.message)}}
+ session=target=dc=undefined;
+ revision=0;
+ el('join').disabled=el('target').disabled=false;
+ el('session').textContent='';
+}
 el('join').onclick=async()=>{try{el('join').disabled=true;const admitted=await action('rtc_room','join',el('room').value,{request_id:crypto.randomUUID()});session=admitted.reference_id;if(admitted.topology!=='p2p')throw Error('Choose a backend-configured P2P room');if(!el('group').value)throw Error('Provide a group for session reference sharing');await action('rtc_session','share',session,{group_id:el('group').value,enable:true});el('session').textContent=session;const u=new URL(el('base').value.replace(/\/$/,'')+admitted.signal);u.protocol=u.protocol==='https:'?'wss:':'ws:';u.searchParams.set('token',el('token').value);ws=new WebSocket(u);ws.onclose=()=>{pc?.close();el('send').disabled=true;log('Signaling ended; join with a fresh session')};ws.onmessage=async event=>{try{const m=JSON.parse(event.data);if(m.type==='ready'){if(m.topology!=='p2p')throw Error('Unexpected topology');pc=new RTCPeerConnection({iceServers:m.ice_servers||[]});pc.ondatachannel=e=>channel(e.channel);el('consent').disabled=false;el('leave').disabled=false;log('Share your session reference with your intended peer')}else if(m.type==='peer_ready'){if(m.target!==target)throw Error('Unexpected peer');if(session<target){channel(pc.createDataChannel('file'));await describe('offer',++revision)}}else if(m.type==='offer'||m.type==='answer'){if(m.target!==target)throw Error('Unintended signaling sender');await pc.setRemoteDescription({type:m.type,sdp:m.sdp});if(m.type==='offer'){revision=m.revision;await describe('answer',revision)}}else throw Error('Unsupported signaling event')}catch(e){log(e.message);await leave()}}}catch(e){log(e.message);await leave()}};
 el('consent').onclick=async()=>{try{if(target)throw Error('Use a fresh session to select another peer');target=el('target').value;await action('rtc_session','connect',session,{target_id:target});el('target').disabled=true;el('consent').disabled=true;log('Consent saved; waiting for reciprocal consent and attachment')}catch(e){target=undefined;log(e.message)}};
-el('send').onclick=async()=>{try{const file=el('file').files[0];if(!file||file.size<1||file.size>limit)throw Error('Select a file between 1 byte and 4 MiB');el('send').disabled=true;const bytes=await file.arrayBuffer();dc.send(JSON.stringify({type:'file',name:file.name,size:bytes.byteLength,sha256:await hash(bytes)}));for(let offset=0;offset<bytes.byteLength;offset+=16384){const started=Date.now();while(dc.bufferedAmount>262144){if(Date.now()-started>5000||dc.readyState!=='open')throw Error('Peer backpressure timeout');await new Promise(resolve=>setTimeout(resolve,10))}dc.send(bytes.slice(offset,offset+16384))}log('Sent; waiting for peer verification')}catch(e){log(e.message)}finally{el('send').disabled=dc?.readyState!=='open'}};
+el('send').onclick=async()=>{
+ const file=el('file').files[0],channel=dc;
+ if(!file||file.size<1||file.size>limit)return log('Select a file between 1 byte and 4 MiB');
+ if(outgoing||channel?.readyState!=='open')return;
+ el('send').disabled=true;
+ const transfer={channel,size:file.size};
+ outgoing=transfer;
+ try{
+  const bytes=await file.arrayBuffer();
+  transfer.sha256=await hash(bytes);
+  if(outgoing!==transfer)return;
+  channel.send(JSON.stringify({type:'file',name:file.name,size:file.size,sha256:transfer.sha256}));
+  for(let offset=0;offset<bytes.byteLength;offset+=16384){
+   const started=Date.now();
+   while(channel.bufferedAmount>262144){
+    if(Date.now()-started>5000||channel.readyState!=='open')throw Error('Peer backpressure timeout');
+    await new Promise(resolve=>setTimeout(resolve,10));
+   }
+   if(outgoing!==transfer)return;
+   channel.send(bytes.slice(offset,offset+16384));
+  }
+  transfer.sent=true;
+  transfer.timer=setTimeout(()=>{log('Peer verification timed out');channel.close()},10000);
+  log('Sent; waiting for peer verification');
+ }catch(e){log(e.message);channel.close()}
+};
 el('leave').onclick=leave;window.addEventListener('pagehide',()=>{pc?.close();ws?.close();if(objectURL)URL.revokeObjectURL(objectURL)});
 </script></html>
 

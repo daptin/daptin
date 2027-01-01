@@ -150,6 +150,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
 
     def test_release_requires_bootstrap_first_call_and_recipes(self):
         for test in ('TestRTCPostgresBootstrapRestartRealE2E', 'TestRTCFirstCallAndProvisioningRealE2E',
+                     'TestRTCCollaborationRealE2E',
                      'TestRTCMediaIntelligenceRealE2E',
                      'TestRTCMeetingAndWebinarRecipesRealE2E',
                      'TestRTCVisualInspectionAndControlRealE2E'):
@@ -205,17 +206,38 @@ class FirstCallTests(unittest.TestCase):
     def grant_rows(table):
         if table == "world":
             return [{"id": name, "attributes": {"table_name": name}}
-                    for name in ("rtc_room", "rtc_session", "rtc_stream", "rtc_sub")]
+                    for name in ("rtc_room", "rtc_session", "rtc_stream", "rtc_sub", "rtc_chan",
+                                 "rtc_link", "rtc_file", "rtc_peer", "usergroup")]
         if table == "action":
             return [{"id": name, "attributes": {"world_id": target, "action_name": name}}
                     for target, name in (("rtc_room", "join"), ("rtc_session", "close"),
                                          ("rtc_session", "publish"), ("rtc_session", "subscribe"),
                                          ("rtc_sub", "quality"), ("rtc_sub", "unsubscribe"),
                                          ("rtc_stream", "mute"), ("rtc_stream", "unmute"),
-                                         ("rtc_stream", "unpublish"))]
+                                         ("rtc_stream", "unpublish"), ("rtc_session", "bind"),
+                                         ("rtc_link", "unbind"), ("rtc_session", "send_file"),
+                                         ("rtc_file", "cancel"), ("rtc_session", "share"),
+                                         ("rtc_session", "connect"), ("rtc_session", "disconnect"))]
         if table == "action/publish/usergroup_id":
             return [{"attributes": {"relation_reference_id": "team", "permission": 0}}]
         return []
+
+    def test_channel_and_direct_profiles_keep_consent_and_destination_separate(self):
+        record = {"data": {"attributes": {"name": "Review", "rtc_room_id": "room"}}}
+        with patch.object(harness, "resources", side_effect=self.grant_rows), \
+                patch.object(harness, "request", return_value=record) as request:
+            data = harness.provision("review", "data", False, "room", channels=["files"])["changes"]
+            peer = harness.provision("direct", "peer", False, "other")["changes"]
+            self.assertIn("rtc_session.send_file", data)
+            self.assertIn("channel/files", data)
+            self.assertNotIn("document", data)
+            self.assertNotIn("rtc_session.connect", data)
+            self.assertIn("rtc_session.connect", peer)
+            self.assertNotIn("rtc_file", peer)
+            self.assertNotIn("rtc_stream", peer)
+            with self.assertRaisesRegex(ValueError, "another room"):
+                harness.provision("review", "data", True, "other", channels=["files"])
+            self.assertTrue(all(call.args[0] == "GET" for call in request.call_args_list))
 
     def test_participant_controls_do_not_grant_control_of_shared_streams(self):
         record = {"data": {"attributes": {"name": "Participants", "rtc_room_id": "room"}}}

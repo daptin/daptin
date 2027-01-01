@@ -77,14 +77,24 @@ def resources(table):
     raise ValueError("incomplete catalogue for " + table)
 
 
-def provision(group, profile, apply, room=None, streams=()):
+def provision(group, profile, apply, room=None, streams=(), channels=()):
     # Explicit group grants from server/auth/auth.go. Membership and row sharing
     # are separate administrator decisions, never implied by a table grant.
     peek, read, create, update, execute, refer = (1 << bit for bit in (14, 15, 16, 17, 19, 20))
     browse = peek | read | refer
-    tables = {"rtc_room": browse | execute, "rtc_session": browse | create | execute,
-              "rtc_stream": browse}
+    tables = {"rtc_room": browse | execute, "rtc_session": browse | create | execute}
     actions = [("rtc_room", "join"), ("rtc_session", "close")]
+    if profile == "data":
+        tables.update(rtc_chan=browse | execute, rtc_link=peek | read | create | execute,
+                      rtc_file=peek | read | create | execute)
+        actions.extend([("rtc_session", "bind"), ("rtc_link", "unbind"),
+                        ("rtc_session", "send_file"), ("rtc_file", "cancel")])
+    elif profile == "peer":
+        tables["rtc_session"] |= update
+        tables.update(rtc_peer=create, usergroup=refer)
+        actions.extend(("rtc_session", op) for op in ("share", "connect", "disconnect"))
+    else:
+        tables["rtc_stream"] = browse
     if profile in ("presenter", "participant"):
         tables["rtc_room"] |= create
         tables["rtc_stream"] |= create | execute
@@ -108,6 +118,11 @@ def provision(group, profile, apply, room=None, streams=()):
     if room:
         request("GET", "/api/rtc_room/" + room)
         expected.append(("rtc_room", room, "room/" + room, browse | execute))
+        for ref in dict.fromkeys(channels):
+            row = request("GET", "/api/rtc_chan/" + ref)["data"]["attributes"]
+            if row["rtc_room_id"] != room:
+                raise ValueError("channel belongs to another room")
+            expected.append(("rtc_chan", ref, "channel/" + ref, browse | execute))
         for ref in dict.fromkeys(streams):
             row = request("GET", "/api/rtc_stream/" + ref)["data"]["attributes"]
             if row["rtc_room_id"] != room:
@@ -233,10 +248,11 @@ def caption_updates(row, cursor):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    grants = commands.add_parser("provision", help="preview first-call grants for a dedicated group")
-    grants.add_argument("profile", choices=["presenter", "viewer", "participant"])
+    grants = commands.add_parser("provision", help="preview RTC grants for a dedicated group")
+    grants.add_argument("profile", choices=["presenter", "viewer", "participant", "data", "peer"])
     grants.add_argument("group", type=uuid.UUID, help="existing usergroup reference")
     grants.add_argument("--room", type=uuid.UUID, help="share this room with the selected group")
+    grants.add_argument("--channel", type=uuid.UUID, action="append", default=[], help="share a data channel in that room")
     grants.add_argument("--stream", type=uuid.UUID, action="append", default=[], help="share a stream in that room")
     grants.add_argument("--apply", action="store_true", help="add missing grants")
     config = commands.add_parser("config", help="inspect or replace administrator-managed rtc.config")
@@ -286,10 +302,12 @@ def main():
     cancel.add_argument("job")
     args = parser.parse_args()
     if args.command == "provision":
-        if (args.stream and not args.room) or (args.room and args.profile == "presenter"):
+        if args.channel and (not args.room or args.profile != "data"):
+            parser.error("channel grants require data and --room")
+        if (args.stream and (not args.room or args.profile not in ("viewer", "participant"))) or (args.room and args.profile == "presenter"):
             parser.error("room and stream grants require viewer or participant and --room")
         print(json.dumps(provision(str(args.group), args.profile, args.apply,
-                                   str(args.room) if args.room else None, map(str, args.stream))))
+                                   str(args.room) if args.room else None, map(str, args.stream), map(str, args.channel))))
         return
     if args.command == "config":
         writing = args.file or args.node_file or args.endpoint is not None

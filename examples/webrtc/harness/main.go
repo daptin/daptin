@@ -331,7 +331,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		if ack["next"] != float64(0) {
+		if ack["transfer_id"] != ref || ack["next"] != float64(0) || ack["received_bytes"] != float64(0) {
 			return errors.New("unexpected initial acknowledgement")
 		}
 		for offset, seq := 0, 0; offset < len(data); seq++ {
@@ -348,7 +348,7 @@ func run() error {
 			if err != nil {
 				return err
 			}
-			if ack["next"] != float64(seq+1) {
+			if ack["transfer_id"] != ref || ack["next"] != float64(seq+1) || ack["received_bytes"] != float64(end) {
 				return errors.New("unexpected chunk acknowledgement")
 			}
 			offset = end
@@ -359,6 +359,9 @@ func run() error {
 		v, err := c.control("file.complete")
 		if err != nil {
 			return err
+		}
+		if v["transfer_id"] != ref || v["sha256"] != hex.EncodeToString(sum[:]) || v["size"] != float64(len(data)) {
+			return errors.New("file completion receipt mismatch")
 		}
 		return json.NewEncoder(os.Stdout).Encode(v)
 	case "receive-file":
@@ -387,7 +390,7 @@ func run() error {
 				if err = json.Unmarshal(m.Data, &v); err != nil {
 					return err
 				}
-				if v["type"] != "file.complete" || v["transfer_id"] != ref {
+				if v["type"] != "file.complete" || v["transfer_id"] != ref || v["sha256"] != meta["sha256"] || v["size"] != size {
 					return errors.New("transfer interrupted")
 				}
 				sum := sha256.Sum256(received)

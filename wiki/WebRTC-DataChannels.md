@@ -5,6 +5,9 @@ permissions and usage. Applications and deterministic harnesses use the same
 operations. Start with [Native WebRTC](WebRTC.md) for runtime, origins, TURN,
 room admission and authenticated signaling.
 
+For a complete application with separate sender, reviewer and reader accounts,
+follow [file review and direct exchange](WebRTC-Applications.md#file-review-application-commands-and-direct-exchange).
+
 ## Configure a channel
 
 Create an ordinary `rtc_chan` resource through JSON:API. Backend operators

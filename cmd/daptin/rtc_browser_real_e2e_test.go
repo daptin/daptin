@@ -257,7 +257,7 @@ func rtcLocalBrowserFixture(t *testing.T) (*daptinE2EFixture, string, string) {
 	return f, admin, rtcServeBrowserExamples(t, f, admin)
 }
 
-func rtcServeBrowserExamples(t *testing.T, f *daptinE2EFixture, admin string) string {
+func rtcServeBrowserExamples(t *testing.T, f *daptinE2EFixture, admin string, directRooms ...string) string {
 	t.Helper()
 	app := httptest.NewServer(http.FileServer(http.Dir("examples/webrtc")))
 	t.Cleanup(app.Close)
@@ -276,6 +276,6 @@ func rtcServeBrowserExamples(t *testing.T, f *daptinE2EFixture, admin string) st
 	waitForAdminRestart(t, f.Client, f.URL)
 	// Choose after restart. The second port is probed for both TCP and UDP.
 	port := freeTransportE2EPortPair(t, map[int]bool{}) + 1
-	rtcApplyConfig(t, f, admin, map[string]interface{}{"udp_address": "127.0.0.1:0", "session_seconds": 600, "setup_seconds": 30, "max_bytes": 1 << 30, "origins": []string{app.URL}, "turn": map[string]interface{}{"public_ip": "127.0.0.1", "hostname": "localhost", "listen": "127.0.0.1:" + jsonNumber(port), "tls_listen": "127.0.0.1:0", "min_port": 49160, "max_port": 49287, "credential_id": credential, "peers": []string{"127.0.0.0/8"}}})
+	rtcApplyConfig(t, f, admin, map[string]interface{}{"udp_address": "127.0.0.1:0", "session_seconds": 600, "p2p_rooms": directRooms, "setup_seconds": 30, "max_bytes": 1 << 30, "origins": []string{app.URL}, "turn": map[string]interface{}{"public_ip": "127.0.0.1", "hostname": "localhost", "listen": "127.0.0.1:" + jsonNumber(port), "tls_listen": "127.0.0.1:0", "min_port": 49160, "max_port": 49287, "credential_id": credential, "peers": []string{"127.0.0.0/8"}}})
 	return app.URL
 }

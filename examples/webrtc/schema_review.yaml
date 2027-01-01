@@ -1,0 +1,21 @@
+# Optional document binding for the collaboration recipe.
+Tables:
+  - TableName: document
+    DefaultPermission: 16256
+    Columns:
+      - Name: document_content
+        IsForeignKey: true
+        ForeignKeyData: {DataSource: cloud_store, Namespace: review-files, KeyName: reviews}
+      - {Name: review_note, ColumnType: content, DataType: text, IsNullable: true}
+Actions:
+  - Name: set_review_note
+    OnType: document
+    InstanceOptional: false
+    InFields:
+      - {Name: note, ColumnName: note, ColumnType: label, DataType: varchar(255)}
+    OutFields:
+      - Method: PATCH
+        Type: document
+        Attributes:
+          reference_id: ~subject.reference_id
+          review_note: ~note
