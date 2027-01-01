@@ -189,6 +189,7 @@ func (dbResource *DbResource) deleteWithoutFiltersWithData(id daptinid.DaptinRef
 					"path":            filePath,
 					"root_path":       storagePath,
 				}
+				markFileMutation(req.PlainRequest.Context())
 				_, _, errList := deleteFileActionPerformer.DoAction(outcome, actionParameters, transaction)
 				if len(errList) > 0 {
 					log.Errorf("[108] Failed to delete file: %v", errList)

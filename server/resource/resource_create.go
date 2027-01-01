@@ -209,6 +209,7 @@ func (dbResource *DbResource) insertResource(obj interface{}, req api2go.Request
 
 					log.Printf("Initiate file upload action from resource create")
 					if len(actionRequestParameters["file"].([]interface{})) > 0 {
+						markFileMutation(req.PlainRequest.Context())
 						_, _, errs := uploadActionPerformer.DoAction(actionresponse.Outcome{}, actionRequestParameters, createTransaction)
 						if len(errs) > 0 {
 							log.Errorf("Failed to upload attachments: %v", errs)

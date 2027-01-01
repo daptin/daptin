@@ -228,6 +228,7 @@ func (dbResource *DbResource) updateWithoutFilters(obj interface{}, req api2go.R
 					}
 
 					if len(actionRequestParameters["file"].([]interface{})) > 0 {
+						markFileMutation(req.PlainRequest.Context())
 						_, _, errs := uploadActionPerformer.DoAction(actionresponse.Outcome{}, actionRequestParameters, updateTransaction)
 						if len(errs) > 0 {
 							log.Errorf("Failed to upload attachments: %v", errs)

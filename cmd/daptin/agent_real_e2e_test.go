@@ -31,6 +31,7 @@ Tables:
         ColumnName: name
         ColumnType: label
         DataType: varchar(100)
+        IsUnique: true
 Actions:
   - Name: verify
     Permission: 0
@@ -228,6 +229,19 @@ func TestAgentDurableInterfaceRealE2E(t *testing.T) {
 				tool("daptin_action", map[string]interface{}{"entity": "agitem", "action": "effect", "attributes": map[string]interface{}{"agitem_id": effectReference}})
 			}
 
+		case "reject-writes":
+			switch len(results) {
+			case 0:
+				tool("daptin_create", map[string]interface{}{"entity": "agitem", "attributes": map[string]interface{}{}})
+			case 1:
+				tool("daptin_create", map[string]interface{}{"entity": "agitem", "attributes": map[string]interface{}{"name": "corrected"}})
+			case 2:
+				tool("daptin_update", map[string]interface{}{"entity": "agitem", "reference": results[1]["reference_id"], "attributes": map[string]interface{}{"name": "taken", "version": results[1]["version"]}})
+			case 3, 4:
+				tool("daptin_delete", map[string]interface{}{"entity": "agitem", "reference": results[1]["reference_id"]})
+			default:
+				message["content"] = strings.Join(toolTexts, "\n")
+			}
 		case "crud":
 			switch len(results) {
 			case 0:
@@ -501,6 +515,26 @@ func TestAgentDurableInterfaceRealE2E(t *testing.T) {
 		}
 	})
 
+	t.Run("rejected writes allow correction in the same run", func(t *testing.T) {
+		record := accessGroupsE2ECreateRecord(t, client, baseA, admin, "agitem", map[string]interface{}{"name": "taken"})
+		defer accessGroupsE2EAssertStatus(t, client, http.MethodDelete, baseA+"/api/agitem/"+record, admin, nil, 200)
+		items := func() []interface{} {
+			rows := accessGroupsE2ERequestJSON(t, client, http.MethodGet, baseA+"/api/agitem", admin, nil, 200)
+			data, _ := transportE2EPath(rows, "data")
+			return data.([]interface{})
+		}
+		before := len(items())
+		run := submit(t, baseA, admin, "reject-writes")
+		result := answer(t, baseA, wait(t, baseA, run, "completed"))
+		for _, want := range []string{"(422) required value missing", "(409) unique constraint violated", "(404) Cannot find this object"} {
+			if !strings.Contains(result, `"error":{"message":"http error `+want) {
+				t.Fatalf("missing tool rejection %q in %s", want, result)
+			}
+		}
+		if rows := items(); len(rows) != before || strings.Contains(string(mustAgentJSON(rows)), "corrected") {
+			t.Fatalf("unexpected remaining records: %#v", rows)
+		}
+	})
 	t.Run("discovery update relations list and delete reuse resources", func(t *testing.T) {
 		run := submit(t, baseA, admin, "crud")
 		wait(t, baseA, run, "completed")
@@ -676,27 +710,38 @@ func TestAgentDurableInterfaceRealE2E(t *testing.T) {
 		wait(t, baseB, cancelled, "cancelled")
 		member := accessGroupsE2ESignupSigninUser(t, client, baseB, admin, "agent-member")
 		denied := submit(t, baseB, member, "denied")
-		deniedState := wait(t, baseB, denied, "unknown")
+		deniedState := wait(t, baseB, denied, "completed")
 		memberReference := accessGroupsE2EFindResourceID(t, client, baseB, admin, "user_account", "email", "agent-member@test.local")
 		if deniedState["user_account_id"] != memberReference {
 			t.Fatal("run belongs to the wrong execution account")
 		}
-		assertLLMUsageOwnedBy(t, client, baseB, admin, memberReference, 1)
-		attemptReference := deniedState["active_try_id"].(string)
-		attempt := accessGroupsE2ERequestJSON(t, client, http.MethodGet, baseB+"/api/agenttry/"+attemptReference, member, nil, 200)
-		owner, _ := transportE2EPath(attempt, "data.attributes.user_account_id")
-		if owner != memberReference {
-			t.Fatal("tool attempt belongs to the wrong execution account")
+		assertLLMUsageOwnedBy(t, client, baseB, admin, memberReference, 2)
+		attempts := accessGroupsE2ERequestJSON(t, client, http.MethodGet, baseB+"/api/agenttry", member, nil, 200)
+		data, _ := transportE2EPath(attempts, "data")
+		found := false
+		for _, attempt := range data.([]interface{}) {
+			runID, _ := transportE2EPath(attempt, "attributes.agentrun_id")
+			message, _ := transportE2EPath(attempt, "attributes.result.error.message")
+			if runID == denied && strings.Contains(fmt.Sprint(message), "(403)") {
+				owner, _ := transportE2EPath(attempt, "attributes.user_account_id")
+				if owner != memberReference {
+					t.Fatal("tool attempt belongs to the wrong execution account")
+				}
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("missing denied tool attempt")
 		}
 		t.Run("action privileges do not escape into independent CRUD", func(t *testing.T) {
 			record := accessGroupsE2ECreateRecord(t, client, baseB, member, "agitem", map[string]interface{}{"name": "member-owned"})
 			run := submit(t, baseB, member, "privilege:"+record)
-			attrs := wait(t, baseB, run, "unknown")
+			attrs := wait(t, baseB, run, "completed")
 			state := attrs["state"].(map[string]interface{})
 			if state["calls"].(float64) != 2 {
 				t.Fatalf("named action did not finish before CRUD denial: %#v", state)
 			}
-			assertLLMUsageOwnedBy(t, client, baseB, admin, memberReference, 3)
+			assertLLMUsageOwnedBy(t, client, baseB, admin, memberReference, 5)
 		})
 		raw := accessGroupsE2ERequestJSON(t, client, http.MethodGet, baseB+"/api/credential", admin, nil, 200)
 		if strings.Contains(string(mustAgentJSON(raw)), "agent-must-not-create") {

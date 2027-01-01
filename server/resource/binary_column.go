@@ -1,13 +1,30 @@
 package resource
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 const YjsStateMediaType = "x-crdt/yjs"
+
+type fileMutationKey struct{}
+
+// TrackFileMutations reports whether a resource operation attempted file work
+// that cannot be undone by rolling back its database transaction.
+func TrackFileMutations(ctx context.Context) (context.Context, func() bool) {
+	started := new(atomic.Bool)
+	return context.WithValue(ctx, fileMutationKey{}, started), started.Load
+}
+
+func markFileMutation(ctx context.Context) {
+	if started, ok := ctx.Value(fileMutationKey{}).(*atomic.Bool); ok {
+		started.Store(true)
+	}
+}
 
 func isInlineFileAsset(file map[string]interface{}) bool {
 	return file["type"] == YjsStateMediaType

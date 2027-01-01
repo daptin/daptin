@@ -1,11 +1,28 @@
 package resource
 
 import (
+	"context"
 	"testing"
 
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/table_info"
 )
+
+func TestFileMutationTrackingIsScopedToOneWrite(t *testing.T) {
+	parent := context.Background()
+	ctx, started := TrackFileMutations(parent)
+	_, other := TrackFileMutations(parent)
+	markFileMutation(parent)
+	if started() {
+		t.Fatal("unrelated file work affected the write")
+	}
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	markFileMutation(child)
+	if !started() || other() {
+		t.Fatal("nested file work must affect only its owning write")
+	}
+}
 
 func TestBinaryColumnValueUsesStableCloudStorageName(t *testing.T) {
 	calendarResource := &DbResource{tableInfo: &table_info.TableInfo{

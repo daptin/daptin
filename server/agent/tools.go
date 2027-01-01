@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -216,6 +218,29 @@ func (s store) discover(ctx context.Context, state *runState, entity string, pag
 
 type toolRejection struct{ error }
 
+// Only classify resource rejections before commit. Actions may already have
+// performed external work, and commit failures leave the outcome uncertain.
+func writeRejection(name string, err error) error {
+	var requestError api2go.HTTPError
+	if errors.As(err, &requestError) {
+		switch requestError.Status() {
+		case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity:
+			// HTTPError.Error also includes the private underlying error.
+			message := http.StatusText(requestError.Status())
+			if len(requestError.Errors) > 0 && requestError.Errors[0].Title != "" {
+				message = requestError.Errors[0].Title
+			}
+			if _, field, ok := resource.ConstraintField(requestError); ok && field != "" {
+				message += ": " + field
+			}
+			return api2go.NewHTTPError(nil, message, requestError.Status())
+		}
+	} else if name == "daptin_delete" && errors.Is(err, sql.ErrNoRows) {
+		return api2go.NewHTTPError(nil, "Cannot find this object", http.StatusNotFound)
+	}
+	return nil
+}
+
 func (s store) dispatch(ctx context.Context, state *runState, operation string, call contract.ToolCall) (result interface{}, err error) {
 	started := false
 	defer func() {
@@ -286,6 +311,7 @@ func (s store) dispatch(ctx context.Context, state *runState, operation string, 
 	if name != "daptin_list" && name != "daptin_create" && daptinid.InterfaceToDIR(ref) == daptinid.NullReferenceId {
 		return nil, errors.New("invalid record reference")
 	}
+	ctx, fileMutationStarted := resource.TrackFileMutations(ctx)
 	var response api2go.Responder
 	switch name {
 	case "daptin_list":
@@ -389,6 +415,9 @@ func (s store) dispatch(ctx context.Context, state *runState, operation string, 
 		return nil, errors.New("unsupported tool")
 	}
 	if err != nil {
+		if rejection := writeRejection(name, err); rejection != nil && !fileMutationStarted() && tx.Rollback() == nil {
+			return nil, &toolRejection{rejection}
+		}
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
