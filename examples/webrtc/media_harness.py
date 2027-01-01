@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 import urllib.parse
+import uuid
 
 
 def request(method, path, body=None):
@@ -55,10 +56,85 @@ def receipt(value):
     return None
 
 
+def resources(table):
+    """Walk the JSON:API catalogue without depending on a dashboard page size."""
+    seen = set()
+    for page in range(1, 101):
+        params = {"page[number]": page, "page[size]": 50, "sort": "reference_id"}
+        result = request("GET", "/api/" + table + "?" + urllib.parse.urlencode(params))
+        for row in result["data"]:
+            if row["id"] in seen:
+                raise ValueError("duplicate record while paging " + table)
+            seen.add(row["id"])
+            yield row
+        if len(seen) == result["links"]["total"]:
+            return
+        if not result["data"]:
+            break
+    raise ValueError("incomplete catalogue for " + table)
+
+
+def provision(group, profile, apply, room=None, streams=()):
+    # Explicit group grants from server/auth/auth.go. Membership and row sharing
+    # are separate administrator decisions, never implied by a table grant.
+    peek, read, create, execute, refer = (1 << bit for bit in (14, 15, 16, 19, 20))
+    browse = peek | read | refer
+    tables = {"rtc_room": browse | execute, "rtc_session": browse | create | execute,
+              "rtc_stream": browse}
+    actions = [("rtc_room", "join"), ("rtc_session", "close")]
+    if profile == "presenter":
+        tables["rtc_room"] |= create
+        tables["rtc_stream"] |= create | execute
+        actions.append(("rtc_session", "publish"))
+    else:
+        tables["rtc_sub"] = browse | create | execute
+        actions.extend([("rtc_session", "subscribe"), ("rtc_sub", "quality"),
+                        ("rtc_sub", "unsubscribe")])
+
+    request("GET", "/statistics")  # administrator-only preflight
+    target = request("GET", "/api/usergroup/" + group)["data"]
+    worlds = {row["attributes"]["table_name"]: row["id"] for row in resources("world")}
+    catalogue = {(row["attributes"]["world_id"], row["attributes"]["action_name"]): row["id"]
+                 for row in resources("action")}
+    expected = [("world", worlds[name], name, mask) for name, mask in tables.items()]
+    expected += [("action", catalogue[worlds[table], name], table + "." + name, execute)
+                 for table, name in actions]
+    if room:
+        request("GET", "/api/rtc_room/" + room)
+        expected.append(("rtc_room", room, "room/" + room, browse | execute))
+        for ref in dict.fromkeys(streams):
+            row = request("GET", "/api/rtc_stream/" + ref)["data"]["attributes"]
+            if row["rtc_room_id"] != room:
+                raise ValueError("stream belongs to another room")
+            expected.append(("rtc_stream", ref, "stream/" + ref, browse))
+    missing = []
+    for table, ref, label, mask in expected:
+        grants = resources(table + "/" + ref + "/usergroup_id")
+        existing = next((int(row["attributes"]["permission"]) for row in grants
+                         if row["attributes"]["relation_reference_id"] == group), None)
+        if existing is None:
+            missing.append((table, ref, label, mask))
+        elif existing & mask != mask:
+            raise ValueError("review existing incomplete grant for " + label)
+    if apply:
+        for table, ref, label, mask in missing:
+            request("POST", "/api/" + table + "/" + ref + "/relationships/usergroup_id",
+                    {"data": [{"type": "usergroup", "id": group, "attributes": {"permission": mask}}]})
+    return {"group": group, "name": target["attributes"]["name"], "profile": profile,
+            "applied": apply, "changes": {label: mask for _, _, label, mask in missing}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    grants = commands.add_parser("provision", help="preview first-call grants for a dedicated group")
+    grants.add_argument("profile", choices=["presenter", "viewer"])
+    grants.add_argument("group", type=uuid.UUID, help="existing usergroup reference")
+    grants.add_argument("--room", type=uuid.UUID, help="share this room with the viewer group")
+    grants.add_argument("--stream", type=uuid.UUID, action="append", default=[], help="share a stream in that room")
+    grants.add_argument("--apply", action="store_true", help="add missing grants")
     config = commands.add_parser("config", help="inspect or replace administrator-managed rtc.config")
+    config.add_argument("--check", action="store_true", help="require enabled, applied and ready; print only status")
     config.add_argument("--timeout",type=float,default=30,help="seconds to wait for saved settings to apply locally")
     config.add_argument("--file", help="complete rtc.config JSON file; omitted for readback")
     node_input = config.add_mutually_exclusive_group()
@@ -89,7 +165,16 @@ def main():
     cancel = commands.add_parser("cancel")
     cancel.add_argument("job")
     args = parser.parse_args()
+    if args.command == "provision":
+        if (args.stream and not args.room) or (args.room and args.profile != "viewer"):
+            parser.error("room and stream grants require viewer and --room")
+        print(json.dumps(provision(str(args.group), args.profile, args.apply,
+                                   str(args.room) if args.room else None, map(str, args.stream))))
+        return
     if args.command == "config":
+        writing = args.file or args.node_file or args.endpoint is not None
+        if args.check and writing:
+            parser.error("--check is read-only")
         stats = request("GET", "/statistics")
         member = stats["olric"].get("member")
         if not member:
@@ -113,9 +198,14 @@ def main():
             value = read_config(node_path)
             value["endpoint"] = args.endpoint
             request("POST", node_path, value)
-        stats = wait_configuration(args.timeout, member) if (args.file or args.node_file or args.endpoint is not None) else request("GET", "/statistics")
+        stats = wait_configuration(args.timeout, member) if (args.check or writing) else request("GET", "/statistics")
         if stats["olric"].get("member") != member:
             raise RuntimeError("RTC configuration target changed; use a direct node URL")
+        if args.check:
+            if stats["rtc"]["enabled"] is not True:
+                raise ValueError("RTC is disabled")
+            print(json.dumps({"member": member, "status": stats["rtc"]}))
+            return
         print(json.dumps({"config": read_config("/_config/backend/rtc.config"), "node": read_config(node_path),
                           "member": member, "members": stats["olric"].get("members", []), "status": stats["rtc"]}))
         return
@@ -178,6 +268,6 @@ def observe(job, args, captions):
 if __name__ == "__main__":
     try:
         main()
-    except (KeyError, ValueError, TimeoutError, urllib.error.URLError) as error:
+    except (KeyError, ValueError, RuntimeError, TimeoutError, urllib.error.URLError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

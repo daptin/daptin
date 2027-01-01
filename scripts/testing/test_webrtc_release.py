@@ -45,16 +45,16 @@ class ReleaseEvidenceTests(unittest.TestCase):
             self.evidence(root)
             self.assertEqual(set(release.verify(root)), {'core', 'browser', 'load'})
 
-    def test_release_requires_postgres_bootstrap_restart_coverage(self):
-        with tempfile.TemporaryDirectory() as name:
-            root = pathlib.Path(name)
-            self.evidence(root)
-            path = root / 'core.jsonl'
-            bootstrap = 'TestRTCPostgresBootstrapRestartRealE2E'
-            path.write_text(''.join(line for line in path.read_text().splitlines(True)
-                                    if json.loads(line).get('Test') != bootstrap))
-            with self.assertRaisesRegex(ValueError, bootstrap):
-                release.verify(root)
+    def test_release_requires_bootstrap_and_first_call(self):
+        for test in ('TestRTCPostgresBootstrapRestartRealE2E', 'TestRTCFirstCallAndProvisioningRealE2E'):
+            with self.subTest(test=test), tempfile.TemporaryDirectory() as name:
+                root = pathlib.Path(name)
+                self.evidence(root)
+                core = root / 'core.jsonl'
+                core.write_text(''.join(line for line in core.read_text().splitlines(True)
+                                        if json.loads(line).get('Test') != test))
+                with self.assertRaisesRegex(ValueError, test):
+                    release.verify(root)
 
     def test_skip_or_failure_cannot_be_hidden_by_later_pass(self):
         for action in ('skip', 'fail'):
@@ -75,6 +75,47 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 (root / 'load.jsonl').write_text(payload)
                 with self.assertRaises(ValueError):
                     release.verify(root)
+
+class FirstCallTests(unittest.TestCase):
+    def test_preflight_rejects_disabled_runtime(self):
+        stats = {"olric": {"member": "a"}, "rtc": {"state": "applied", "ready": True,
+                 "enabled": False, "applied_revision": "new", "desired_revision": "new"}}
+        with patch.object(harness, "request", return_value=stats) as request, \
+                patch.object(harness.sys, "argv", ["media_harness.py", "config", "--check"]):
+            with self.assertRaisesRegex(ValueError, "disabled"):
+                harness.main()
+            self.assertTrue(all(call.args == ("GET", "/statistics") for call in request.call_args_list))
+
+    def test_paging_must_reach_the_reported_total_without_duplicates(self):
+        page = {"links": {"total": 2}, "data": [{"id": "first"}]}
+        with patch.object(harness, "request", return_value=page):
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                list(harness.resources("world"))
+        with patch.object(harness, "request", side_effect=[page, {"links": {"total": 2}, "data": []}]):
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                list(harness.resources("action"))
+
+    def test_conflicting_grants_and_cross_room_sharing_stop_before_writes(self):
+        def rows(table):
+            if table == "world":
+                return [{"id": name, "attributes": {"table_name": name}}
+                        for name in ("rtc_room", "rtc_session", "rtc_stream", "rtc_sub")]
+            if table == "action":
+                return [{"id": name, "attributes": {"world_id": target, "action_name": name}}
+                        for target, name in (("rtc_room", "join"), ("rtc_session", "close"),
+                                             ("rtc_session", "publish"), ("rtc_session", "subscribe"),
+                                             ("rtc_sub", "quality"), ("rtc_sub", "unsubscribe"))]
+            if table == "action/publish/usergroup_id":
+                return [{"attributes": {"relation_reference_id": "team", "permission": 0}}]
+            return []
+        with patch.object(harness, "resources", side_effect=rows), patch.object(harness, "request") as request:
+            with self.assertRaisesRegex(ValueError, "rtc_session.publish"):
+                harness.provision("team", "presenter", True)
+            request.return_value = {"data": {"attributes": {"rtc_room_id": "other"}}}
+            with self.assertRaisesRegex(ValueError, "another room"):
+                harness.provision("team", "viewer", True, "room", ["stream"])
+            self.assertTrue(all(call.args[0] == "GET" for call in request.call_args_list))
+
 
 class ConfigurationReceiptTests(unittest.TestCase):
     def test_stale_applied_receipt_does_not_acknowledge_saved_settings(self):

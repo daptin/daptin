@@ -5,7 +5,7 @@ Status: phases 1–7 have bounded initial implementations: [Native WebRTC](WebRT
 Phase 8 adds [production qualification](WebRTC-Qualification.md): shared transport
 bounds, lifecycle/coordination failure checks, quota enforcement and a repeatable
 harness gate. Deployment-specific browser/network and capacity acceptance remain
-explicit gates.
+explicit gates. The [phase 9 delivery plan](#10-phase-9-delivery-plan) covers onboarding, application recipes, harnesses and deployment acceptance.
 
 **Invariant:** every WebRTC operation uses the active Daptin account, persisted resource permissions, normal resource lifecycle, shared actions, and generic metering, regardless of which API or protocol starts it.
 
@@ -461,3 +461,76 @@ Run focused resource/runtime/action tests and the generated-schema name checks w
 Do not change unrelated FTP, mail, OAuth, DAV, Yjs, or storage implementations. Use their existing authorities and public operations. If a required external library/provider change becomes a blocker, create an issue in its owning repository and keep Daptin changes scoped here.
 
 Each phase is a separately reviewable increment with its own evidence and documentation. The first transport slice is phases 1–2: resource-backed admission, correct action semantics, a runtime-owned Pion peer, and an authenticated browser demo. The first product slice immediately follows with phases 2A–2B: snapshot/decision and automatic transcription recipes, both usable by deterministic/external harnesses. Conferencing, files, broadcasting, and native realtime providers extend those same paths rather than introducing independent services.
+
+## 10. Phase 9 delivery plan
+
+**Scope.** The [first-call workflow](WebRTC-Applications.md#provision-a-first-call) implements the 9A provisioning path and initial 9C evidence. Later application, device and capacity targets remain planned work in Daptin. Deliver versioned API examples, runnable recipes, minimal protocol clients and acceptance tests. The release must work without Dadadash installed. Keep the [application guide](WebRTC-Applications.md) as the setup reference and the [qualification guide](WebRTC-Qualification.md) as the evidence reference.
+
+### What Dadadash actually consumes
+
+Source review of the local Dadadash checkout at `b6f99c5` including local changes and its installed `daptin-client`. These observations describe source paths. Live compatibility still needs testing.
+
+| Surface | Observed behavior | Daptin deliverable |
+|---|---|---|
+| Tables, users and groups | `src/store/daptin/actions.js` loads world models, calls JSON:API and updates relationships. The Vue router exposes table, user and group editors. | Verify discoverable metadata, public IDs and permitted relationship operations as ordinary accounts. Keep session lifecycle writes behind named actions. |
+| Actions | `src/pages/Actions.vue` and `src/pages/UserApps/FlowBuilder.vue` list, edit and execute actions. The store loads a page of 500 actions. The client posts an attributes object and returns the response list. Saving a definition can invoke `world.restart_daptin`. | Test discovery separately from direct invocation, including pagination. Supply explicit subject and request examples and test typed receipts. Never save an action definition or restart the server just to run an operation or change RTC settings. |
+| Administration | `src/pages/Index.vue` uses the store's configuration manager to read settings and save specific named keys. The page has dedicated controls for selected services. | Verify the existing Config API and node-local status independently. Generic client methods do not establish that the admin page can edit RTC settings. |
+| Workspace | `WorkspaceBrowser.vue` loads `document` rows. `BaseViewRouter.vue` selects a registered Vue component by `document_extension` for tables, folders, calendars and spreadsheets. | Use ordinary permissioned documents for evidence where appropriate. A schema alone cannot install a meeting view. Serve [reference clients](../examples/webrtc/applications.html) through a Daptin subsite or the documented isolated demo. |
+
+No RTC signaling or peer connection implementation was found in Dadadash's `src`. A successful join action creates an admission. The browser must still attach signaling, negotiate, acknowledge answers and render media. Keep capture and playback in the actual client. Do not put tokens in workspace links, expose credentials in configuration diagnostics or treat a visible action as proof of permission.
+
+### 9A — Fresh installation to first call
+
+1. Audit the existing [stage setup](../scripts/testing/webrtc-stage.py), [configuration harness](../examples/webrtc/media_harness.py) and [node application status](WebRTC-Cluster-Forwarding.md). Reuse them for a documented preflight. Add status fields only for demonstrated diagnostic gaps. Separate local readiness from external reachability.
+2. Provide repeatable, previewable provisioning examples for a host, viewer and unrelated account. Use normal account, group, table, row, relation and action grants. Show quota assignment and secret references. Reapplying the example must preserve unrelated grants and avoid duplicate records.
+3. Test the request shapes seen in Dadadash against a fresh Daptin instance. Read world and action metadata, page through actions, make authorized relationship updates, POST configuration and invoke an action with an attributes envelope. Check both successful receipts and denial. Record any client display limitations separately. Keep the public API identical for all callers.
+4. Read the desired settings back and verify matching applied and desired revisions, ready state and target member via administrator `/statistics`. Exercise a rejected configuration, restoration and a node-only change. Never infer application from a successful save.
+
+**Exit test.** Starting with DNS and network access provisioned, configure HTTPS and native TURN using documented APIs. Two ordinary accounts complete a call through the hosted example, including a forced relay path. Verify distinct audio/video progress and receiver reports, deny the unrelated account before side effects, close and reconcile usage. Repeat without a global restart or a required frontend build.
+
+### 9B — Reproducible application recipes
+
+Deliver each recipe with required resources, grants, named actions, example inputs, expected receipts, terminal evidence, failure behavior and cleanup. Reuse [existing application examples](WebRTC-Applications.md#application-scenarios). Add a schema only when the application needs durable domain records.
+
+| Increment | Acceptance scenario |
+|---|---|
+| Meeting and webinar | Sign in, invite an authorized teammate, publish, subscribe, share a screen, revoke access and reconnect with fresh admission. Separately test WHIP ingest and WHEP playback with an independent client. |
+| Inspection and remote testing | Capture an authorized screen or RTP source, run a typed decision, persist evidence and require a separately authorized control action. Verify a denied command causes no effect even after a positive decision. |
+| Media intelligence | Upload a document through the normal file path, trigger automatic transcription, follow the private job and verify readable results and denied access. Test caption sequencing and gaps separately. Use deterministic providers in CI and opt-in real gateway evaluations with approved fixtures and a cost limit. |
+| Data and collaboration | Transfer a file, verify receipts and document access, exercise a bound command channel and a consented P2P exchange. Demonstrate a calendar invitation or collaborative note through existing application relationships without granting room access via the invitation. |
+
+**Exit test.** An external caller can reproduce each advertised recipe from its documentation, verify the result as the intended account and prove denial and settlement. Keep the current recording duration and format limits explicit. Longer segmented recordings need separate consent, storage, crash recovery and quota design before advertising archival support.
+
+### 9C — Harnesses and evidence
+
+Start the first 9C fixture alongside 9A and add one test per 9B recipe. Extend the existing Python action harness, Go peers and browser checks. Reuse the shared executable E2E fixture. Keep orchestration in tests and application logic in Daptin actions and tasks. No new workflow language, agent runtime or privileged test route is required.
+
+- Run external clients with independent accounts and stable request IDs. Assert typed receipts, committed job states, retries, cancellation, revocation, downstream effects and account-specific settlement.
+- Collect redacted configuration revisions, build identifiers, selected transport, per-track feedback, decoded frames, assertion outcomes and cleanup in the existing evidence directory. Keep raw user media out by default.
+- Include negative controls for missing audio reports with healthy video, unacknowledged answers, unauthorized evidence access and incomplete test evidence.
+
+**Exit test.** Each scenario runs standalone and under the release runner. An absent required scenario, failed assertion, skipped mandatory test or leaked reservation fails the run. Verify failure by exercising the negative controls.
+
+### 9D — Client and network compatibility
+
+Repeat the desktop matrix, physical capture and impaired links on the release candidate. Test the bundled SFU client and a custom viewer sending `answer_applied` after each applied answer. Cover missing, delayed and stale acknowledgements, existing subscriptions during renegotiation, device switching, screen picker cancellation and mixed client/server upgrades. Document the coordinated rollout and rollback procedure.
+
+Test native Safari, physical iOS and Android, backgrounding, network handoff, IPv6 and a restricted network with a reachable TURN/TLS endpoint on TCP 443. Combine real hardware with impairment. Record actual ICE selection, audio continuity, decoded video, failure and fresh admission after disruption.
+
+**Exit test.** Retain evidence by device, build and network for each claimed profile. Mark untested combinations explicitly. A desktop engine run cannot qualify a mobile device.
+
+### 9E — Capacity and distributed failures
+
+Keep the five-minute 16-viewer native TURN gate unchanged. Extend measurement separately to 30 minutes at 16 viewers, then 32 and 64 where headroom allows. Add four publishers with twelve viewers, concurrent rooms, churn and an 8–24 hour endurance run with fresh admissions at session boundaries. Record media format, active subscriptions, relay use and generator saturation. These are test targets, not supported limits.
+
+Run a shared-database cluster on separate hosts under media load. Exercise delayed links, owner suspension and death, partial Olric loss, database interruption, endpoint replacement, drain and rolling upgrades. Preserve existing takeover deadlines, generation fencing and exactly-once settlement checks.
+
+**Exit test.** Publish the largest passing workload per tested deployment, including admission latency, track health, CPU, RSS, bandwidth, relay pool usage and return to idle. Record the first limiting resource and recovery outcome. Do not extrapolate webinar capacity to conferencing.
+
+### 9F — Operations and release decision
+
+Audit existing administrator statistics against observed failures before adding metrics. Fill only actionable gaps for relay exhaustion, missing feedback, owner changes and pending settlement. Exercise certificate renewal, TURN secret rotation, client/server rollback and evidence retention. Document symptoms, checks and recovery steps without exposing credentials or private media.
+
+**Exit test.** Extend [the release runner](../scripts/testing/test-webrtc-qualification.sh) and [evidence checker](../scripts/testing/check-webrtc-release.py) to bind required scenarios to the candidate build, deployment and supported profiles. Reject missing, failed or skipped required evidence. Preserve phase 8 assertions and timeouts. Publish supported limits, excluded profiles and remaining risks.
+
+**Delivery order.** Land the 9A first-call test with the smallest 9C fixture. Deliver 9B recipes one at a time with their 9C assertions. Run 9D and 9E against the resulting candidate, then use 9F to decide which deployment profiles can ship. No Dadadash release is a prerequisite.

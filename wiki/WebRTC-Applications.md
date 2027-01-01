@@ -136,6 +136,75 @@ releases unused reservation. Native P2P relay is metered too, while direct P2P
 payload remains opaque. Operational limits and Olric leases do not replace
 customer quotas.
 
+## Provision a first call
+
+For a repeatable local check run this from the repository root with Go, Python 3
+and FFmpeg installed. The [shared fixture](../scripts/testing/GO_TESTS.md) creates
+and stops a disposable SQLite server. No external accounts or cloud access are
+required.
+
+```bash
+DAPTIN_REAL_E2E=1 go test -v ./cmd/daptin -count=1 \
+  -run '^TestRTCFirstCallAndProvisioningRealE2E$'
+```
+
+The test creates a private TURN credential, applies a loopback node override,
+checks grants through the public API and forces both Go peers through native UDP
+TURN. Look for the `first-call` JSON line and a passing test. Audio and video
+each need increasing packet and receiver report counts. The test also denies
+an unrelated caller and a viewer publication, checks for unwanted side effects,
+and verifies both usage owners and session closure. For HTTPS, real browser
+decoding and firewall acceptance use [browser qualification](WebRTC-Qualification.md).
+
+### Apply the same grants on your installation
+
+Use a direct node URL in `DAPTIN_URL` and an administrator sign-in token in
+`DAPTIN_TOKEN`. Complete the server setup above. Create **two dedicated groups**
+and add the intended accounts using the ordinary
+[usergroup relationships](Permissions.md). Keep the presenter and viewer group
+references in `PRESENTERS` and `VIEWERS`. Every member inherits the grants.
+Existing grants and other memberships remain effective.
+
+```bash
+harness=examples/webrtc/media_harness.py
+python3 "$harness" config --check
+python3 "$harness" provision presenter "$PRESENTERS"
+python3 "$harness" provision viewer "$VIEWERS"
+# Review the group names and proposed permissions before applying.
+python3 "$harness" provision presenter "$PRESENTERS" --apply
+python3 "$harness" provision viewer "$VIEWERS" --apply
+```
+
+`config --check` succeeds only for an enabled, ready runtime with a matching
+applied revision on the selected node. It prints status without saved settings.
+Use [node configuration](WebRTC-Cluster-Forwarding.md) to diagnose a failure.
+
+The presenter can create a room, join, publish and close. The viewer can join,
+subscribe, adjust quality, unsubscribe and close. These are additive examples
+for a one-way presentation. They do not grant group administration, model use
+or general recording rights. Use fresh sign-ins after membership changes.
+
+Have the presenter create an enabled room and publish audio and video. Leave
+the browser's team field blank for this flow. An administrator can grant access
+to the specific room and public stream references using the following commands.
+Use the reference IDs from the room and publication action receipts or the
+corresponding JSON:API records. A room can be shared before publishing by
+omitting both stream options.
+
+```bash
+python3 "$harness" provision viewer "$VIEWERS" --room "$ROOM" \
+  --stream "$AUDIO" --stream "$VIDEO"
+python3 "$harness" provision viewer "$VIEWERS" --room "$ROOM" \
+  --stream "$AUDIO" --stream "$VIDEO" --apply
+```
+
+The viewer can now join and subscribe. Share new publication IDs explicitly
+after republishing. The harness pages through metadata and reads each parent's
+group grants. An empty `changes` object means no additions are needed. An
+existing grant missing required bits needs manual review. Each relationship
+POST commits independently. After an interrupted run, preview again and apply
+only the remaining additions. No grant is removed or replaced.
+
 ## End-user journey
 
 Open `applications.html` to choose a reference client. Every client offers the

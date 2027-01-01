@@ -16,6 +16,7 @@ REQUIRED = {
         'TestRTCConcurrentCloseQualificationRealE2E',
         'TestRTCConfigurationApplicationStatusRealE2E',
         'TestRTCDirectConsentFileHarnessAndMeteringRealE2E',
+        'TestRTCFirstCallAndProvisioningRealE2E',
         'TestRTCGraphQLAndScheduledControlsRealE2E',
         'TestRTCLocalDrainRebindAndHarnessRealE2E',
         'TestRTCNativeTURNBackendConfigurationRealE2E',
