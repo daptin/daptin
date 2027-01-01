@@ -19,6 +19,56 @@ def module(path):
 release = module(ROOT / 'check-webrtc-release.py')
 harness = module(ROOT.parent.parent / 'examples/webrtc/media_harness.py')
 
+class MediaIntelligenceTests(unittest.TestCase):
+    def test_transcript_is_read_only_scoped_and_redacted(self):
+        evidence = {"document_id": "clip", "source_version": 3}
+        result = {"text": "approved phrase", "provider_transcript": {"extra": "other"},
+                  "final": True, "model": "speech", "evidence": evidence}
+        attrs = {"document_id": "clip", "source_version": 3, "operation": "transcribe",
+                 "state": "completed", "result": result}
+        job = {"id": "auto", "attributes": attrs}
+        with patch.object(harness, "request", side_effect=[{"data": []}, {"data": [job]}]) as request, \
+                patch.object(harness.time, "sleep"):
+            report = harness.transcript("clip", 2, "approved")
+            self.assertEqual(report["reference_id"], "auto")
+            self.assertNotIn("approved phrase", json.dumps(report))
+            for call in request.call_args_list:
+                self.assertEqual(call.args[0], "GET")
+                self.assertIn("document_id", call.args[1])
+        for changes in ({"document_id": "different"}, {"state": "failed"}, {"source_version": 4},
+                        {"result": dict(result, text=" ")}, {"result": dict(result, final=False)}):
+            with self.subTest(changes=changes), patch.object(harness, "request", return_value={
+                    "data": [dict(job, attributes={**attrs, **changes})]}), self.assertRaises(ValueError):
+                harness.transcript("clip", 2, None)
+        with patch.object(harness, "request", return_value={"data": [job]}), self.assertRaises(ValueError):
+            harness.transcript("clip", 2, "other")
+        with patch.object(harness, "request", return_value={"data": [job, job]}), self.assertRaises(ValueError):
+            harness.transcript("clip", 2, None)
+
+    def test_caption_gap_is_not_speech_and_short_history_fails(self):
+        gap = dict(sequence=0, revision=1, state="gap", final=True, gap="no audio")
+        row = dict(operation="captions", state="cancelled", result=dict(segments=[gap]))
+        for count, phrase, error in [(1, "audio", "expected-text"), (2, None, "segment count")]:
+            args = SimpleNamespace(command="follow", timeout=1, after_sequence=-1, segments=count, contains=phrase)
+            with patch.object(harness, "request", return_value={"data": {"attributes": row}}), \
+                    patch("builtins.print"), self.assertRaisesRegex(ValueError, error):
+                harness.observe("job", args, True)
+
+    def test_caption_cursor_only_advances_on_committed_revisions(self):
+        gap = dict(sequence=0, revision=1, state="gap", final=True, gap="no audio")
+        final = dict(sequence=1, revision=1, state="final", final=True, text="hello",
+                     evidence={"rtc_stream_id": "s"})
+        pending = dict(sequence=2, revision=0, state="provisional", final=False)
+        row = dict(operation="captions", rtc_stream_id="s", result=dict(segments=[gap, final, pending]))
+        self.assertEqual(harness.caption_updates(row, -1), [gap, final])
+        self.assertEqual(harness.caption_updates(row, 0), [final])
+        self.assertEqual(harness.caption_updates(row, 1), [])
+        for bad in ([final], [gap, gap], [dict(gap, text="fake")], [gap, dict(final, revision=0)],
+                    [gap, dict(final, evidence={"rtc_stream_id": "other"})], [gap, final, pending, pending]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                harness.caption_updates(dict(row, result=dict(segments=bad)), -1)
+
+
 class InspectionTests(unittest.TestCase):
     def test_typed_answers(self):
         for key, limit in (("min_noul", 0.9), ("max_noul", 0)):
@@ -100,6 +150,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
 
     def test_release_requires_bootstrap_first_call_and_recipes(self):
         for test in ('TestRTCPostgresBootstrapRestartRealE2E', 'TestRTCFirstCallAndProvisioningRealE2E',
+                     'TestRTCMediaIntelligenceRealE2E',
                      'TestRTCMeetingAndWebinarRecipesRealE2E',
                      'TestRTCVisualInspectionAndControlRealE2E'):
             with self.subTest(test=test), tempfile.TemporaryDirectory() as name:

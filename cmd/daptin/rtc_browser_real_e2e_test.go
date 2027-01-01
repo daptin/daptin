@@ -267,9 +267,6 @@ func rtcServeBrowserExamples(t *testing.T, f *daptinE2EFixture, admin string) st
 	}
 	content, _ := json.Marshal(map[string]string{"turn_secret": hex.EncodeToString(secret)})
 	credential := accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "credential", map[string]interface{}{"name": "Native TURN", "content": string(content)})
-	used := map[int]bool{}
-	port := freeTransportE2EPort(t, used)
-	tlsPort := freeTransportE2EPort(t, used)
 	cors, _ := json.Marshal(map[string]interface{}{"version": "1", "allowed_origins": []string{app.URL}, "allowed_methods": []string{"GET", "POST", "PATCH", "DELETE"}, "allowed_headers": []string{"Authorization", "Content-Type"}, "exposed_headers": []string{"Location", "ETag", "Link"}, "allow_credentials": false, "max_age": 60})
 	ftpE2ESetConfig(t, f.Client, f.URL, admin, "cors.config", string(cors))
 	cert := accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "certificate", map[string]interface{}{"hostname": "localhost"})
@@ -277,6 +274,8 @@ func rtcServeBrowserExamples(t *testing.T, f *daptinE2EFixture, admin string) st
 	// CORS is owned by the HTTP runtime; RTC settings below apply locally.
 	transportE2EPostJSON(t, f.Client, f.URL+"/action/world/restart_daptin", admin, map[string]interface{}{"attributes": map[string]interface{}{}})
 	waitForAdminRestart(t, f.Client, f.URL)
-	rtcApplyConfig(t, f, admin, map[string]interface{}{"udp_address": "127.0.0.1:0", "session_seconds": 600, "setup_seconds": 30, "max_bytes": 1 << 30, "origins": []string{app.URL}, "turn": map[string]interface{}{"public_ip": "127.0.0.1", "hostname": "localhost", "listen": "127.0.0.1:" + jsonNumber(port), "tls_listen": "127.0.0.1:" + jsonNumber(tlsPort), "min_port": 49160, "max_port": 49287, "credential_id": credential, "peers": []string{"127.0.0.0/8"}}})
+	// Choose after restart. The second port is probed for both TCP and UDP.
+	port := freeTransportE2EPortPair(t, map[int]bool{}) + 1
+	rtcApplyConfig(t, f, admin, map[string]interface{}{"udp_address": "127.0.0.1:0", "session_seconds": 600, "setup_seconds": 30, "max_bytes": 1 << 30, "origins": []string{app.URL}, "turn": map[string]interface{}{"public_ip": "127.0.0.1", "hostname": "localhost", "listen": "127.0.0.1:" + jsonNumber(port), "tls_listen": "127.0.0.1:0", "min_port": 49160, "max_port": 49287, "credential_id": credential, "peers": []string{"127.0.0.0/8"}}})
 	return app.URL
 }

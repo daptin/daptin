@@ -19,6 +19,7 @@ REQUIRED = {
         'TestRTCFirstCallAndProvisioningRealE2E',
         'TestRTCGraphQLAndScheduledControlsRealE2E',
         'TestRTCLocalDrainRebindAndHarnessRealE2E',
+        'TestRTCMediaIntelligenceRealE2E',
         'TestRTCMeetingAndWebinarRecipesRealE2E',
         'TestRTCVisualInspectionAndControlRealE2E',
         'TestRTCNativeTURNBackendConfigurationRealE2E',

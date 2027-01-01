@@ -42,6 +42,7 @@ describes the supported HTTP negotiation profile.
 | Quotas | Ordinary accounts on SQLite and PostgreSQL receive HTTP 402 for hard limits on `rtc_seconds`, `rtc_bytes`, `rtc_signaling_seconds` and `rtc_signal_bytes`. REST and the Python action harness agree; SFU limits also deny WHIP. Denied attempts leave no sessions, publications, room owners or usage reservations. |
 | Coordination | Resource tests fail renewal when Olric fails or SQL disappears, even if the other authority is available. The three-node PostgreSQL/Olric scenario pauses/resumes an owner, performs takeover, drains a node and kills another node. Old generations stop forwarding and settle once under the admitted account. |
 | [Visual inspection](WebRTC-Applications.md#run-the-automated-inspection) | A live screen publication produces a private JPEG and typed decision. Check browser review, command denial and approval, a newer frame, model revocation and account settlement in `TestRTCVisualInspectionAndControlRealE2E`. |
+| [Media intelligence](WebRTC-Applications.md#verify-media-intelligence-locally) | `TestRTCMediaIntelligenceRealE2E` checks private automatic transcripts, forced audio interruption, cursor recovery, cancellation, replay, plan enforcement and usage ownership. |
 | Composition | Existing REST, GraphQL, scheduled actions, `SWITCH_USER`, SFU/captions, files, recording, WHIP/WHEP, P2P file harnesses, RTP sources, snapshots, decisions and transcription run in the same qualification selection. |
 
 The tests create state through schema synchronization, JSON:API resources,

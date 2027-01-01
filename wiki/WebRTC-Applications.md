@@ -459,6 +459,107 @@ replay, stale evidence, denied control, private job access, decision model
 revocation and plain snapshot access. The inspector settles one session,
 three media jobs, two vision requests and two decisions.
 
+## Automatic video transcription and live captions
+
+Use the same speech model to review a short uploaded video and caption a live
+Opus publication. Each produces a separate private `media_job`. A meeting
+invitation does not share either job.
+
+### Set up a dedicated application
+
+1. Start with a new installation or an isolated test environment. Install FFmpeg
+   on the server. Create a private [cloud store](Cloud-Storage.md) called
+   `media-uploads`. Synchronize the [example document schema](../examples/webrtc/schema_media_upload.yaml)
+   at startup. It binds `document_content` to the store's `media` directory
+   and gives the document owner CRUD and Execute rights. On an existing
+   installation review the current document binding and default permissions
+   before changing them. This setting affects new documents across the table.
+2. Configure an `audio_transcription` deployment with its backend credential
+   in the [LLM gateway](LLM-Providers.md). Merge
+   `{"transcription_model":"speech"}` into backend `media.config`, replacing
+   `speech` with the public model name. Keep unrelated settings intact.
+3. Create a dedicated account and group. For live media, follow the
+   [presenter setup](#apply-the-same-grants-on-your-installation). File-only
+   applications can leave RTC disabled. Use these additional [grants](Permissions.md).
+
+| Resource | Application group access |
+|---|---|
+| `document` and `media_job` tables | Peek, Read, Create, Execute |
+| `document.transcribe`, `rtc_stream.captions`, `media_job.cancel` action rows | Execute on the operations in use |
+| Selected `llm_model` | Execute. Remove unintended guest grants. |
+| Document or audio publication | Owner with Peek, Read, Refer, Execute |
+
+4. Install the [automatic upload exchange](Media-Workflows.md#automatic-upload-transcription)
+   and restart to activate the exchange and media settings. For this recipe use
+   the same non-admin account for upload, `as_user_id` and review. The exchange
+   account owns the job and pays for inference. In a multi-user application
+   a separate processing account needs its own source grants and a deliberate
+   result-sharing workflow. The example exchange matches every document create.
+   Scope it before mixing unrelated documents into this application.
+
+### Upload and verify
+
+Sign in at [Media evidence](../examples/webrtc/evidence.html). Choose an
+approved WebM or MP4 with one audio track, at most 16 MiB and 60 seconds.
+Choose **Upload and follow** once. Save the document and job references.
+The browser uploads through JSON:API and waits for the exchange. A successful
+job displays the transcript. **Find transcript** resumes by document
+reference. If several jobs exist, use **Follow existing job** with the
+specific job reference. Check the exchange, model and source grants if no
+job appears. Uploading again creates a different document.
+
+For a read-only harness check, set `DAPTIN_URL` to your server and
+`DAPTIN_TOKEN` to the reviewing account's token. Use a known phrase from
+the approved test clip.
+
+```bash
+python3 examples/webrtc/media_harness.py transcript "$DOCUMENT_ID" --contains 'weekly briefing'
+```
+
+The command verifies the final text and source version and prints a summary
+without transcript text. It never submits a transcription. For a live-provider
+evaluation, first configure a dedicated [metered plan](API-Metering.md)
+and active membership, limit `media_jobs` to one for the test window and
+set a provider-side spending cap. Use a short consented clip and check the
+account's `api_usage` after the run. A job limit alone cannot bound provider
+charges, particularly when delivery retries are possible.
+
+### Caption a live meeting
+
+Sign in to the [meeting client](../examples/webrtc/index.html) as the presenter,
+create an enabled room and join with camera and microphone. After obtaining
+consent, choose **Refresh permitted streams**, then **Start captions** on the
+audio row. Copy the job reference from the log. A separate harness can read
+the same job while the meeting continues.
+
+```bash
+python3 examples/webrtc/media_harness.py follow "$JOB_ID" --segments 1
+# Set CURSOR to result.cursor from the last successful report.
+python3 examples/webrtc/media_harness.py follow "$JOB_ID" --after-sequence "$CURSOR" --segments 1
+```
+
+Five-second intervals can have gaps. A committed gap advances the cursor
+without inventing speech. Use **Stop captions** and **Leave**. Review history
+by job reference, remove temporary grants and apply the application's retention
+policy to both jobs and source documents. See [caption limits and recovery](Media-Workflows.md#live-captions-and-reconnects).
+
+### Verify media intelligence locally
+
+Use Go, FFmpeg, Python 3, Node.js and Playwright with Chromium installed.
+
+```bash
+DAPTIN_REAL_E2E=1 \
+DAPTIN_E2E_PLAYWRIGHT_MODULE=/absolute/path/to/node_modules/playwright \
+go test -v ./cmd/daptin -count=1 -run '^TestRTCMediaIntelligenceRealE2E$'
+```
+
+The disposable server receives a generated video and real browser RTP with
+synthetic audio. A deterministic provider checks extracted WAV payloads.
+The test pauses audio, observes a gap, resumes at the next sequence, cancels
+and reads retained history. The `media intelligence` report uses references
+and sequence numbers. Real speech recognition accuracy requires a separate
+approved clip and provider evaluation.
+
 ## Application scenarios
 
 | Outcome | Native pieces and user workflow | Additional setup or boundary |

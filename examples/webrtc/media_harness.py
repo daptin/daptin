@@ -175,6 +175,61 @@ def require_later(before, after):
         raise ValueError("expected a later frame from the same publication")
 
 
+def transcript(document, timeout, expected):
+    """Find the exchange's committed result without submitting another action."""
+    query = [{"column": "document_id", "operator": "eq", "value": document}]
+    path = "/api/media_job?" + urllib.parse.urlencode({"query": json.dumps(query), "page[size]": 2})
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rows = request("GET", path)["data"]
+        if len(rows) > 1:
+            raise ValueError("multiple jobs for document; review individual job references")
+        if rows:
+            row = rows[0]["attributes"]
+            if row.get("document_id") != document or row.get("operation") != "transcribe":
+                raise ValueError("unexpected transcript source")
+            if row["state"] != "pending":
+                result = row.get("result") or {}
+                evidence = result.get("evidence") or {}
+                text = result.get("text")
+                if (row["state"] != "completed" or result.get("final") is not True
+                        or evidence.get("document_id") != document or row.get("source_version") is None
+                        or evidence.get("source_version") != row["source_version"]
+                        or not isinstance(text, str) or not text.strip()):
+                    raise ValueError("expected a completed transcript with document evidence and readable text")
+                if expected and expected not in text:
+                    raise ValueError("transcript text assertion failed")
+                return {"reference_id": rows[0]["id"], "state": row["state"], "evidence": evidence,
+                        "model": result["model"], "characters": len(text)}
+        time.sleep(0.5)
+    raise TimeoutError("no completed transcript visible; check the exchange and access grants")
+
+
+def caption_updates(row, cursor):
+    if row["operation"] != "captions":
+        raise ValueError("follow requires a live caption job")
+    timeline = (row.get("result") or {}).get("segments", [])
+    updates = []
+    for index, item in enumerate(timeline):
+        if item["sequence"] != index:
+            raise ValueError("unexpected caption sequence")
+        if item["state"] == "provisional":
+            if item["final"] is not False or item["revision"] != 0 or index != len(timeline)-1:
+                raise ValueError("unexpected provisional caption")
+            break
+        if item["final"] is not True or item["revision"] != 1:
+            raise ValueError("unexpected caption revision")
+        if item["state"] == "gap":
+            if not item.get("gap") or item.get("text"):
+                raise ValueError("invalid caption gap")
+        elif (item["state"] != "final" or not isinstance(item.get("text"), str)
+              or item["evidence"]["rtc_stream_id"] != row["rtc_stream_id"]):
+            raise ValueError("invalid caption or source")
+        if index > cursor:
+            updates.append(item)
+    return updates
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -201,6 +256,10 @@ def main():
     expected.add_argument("--max-noul", type=float)
     inspect.add_argument("--after", type=uuid.UUID, help="require a newer frame than this observation job")
     inspect.add_argument("--timeout", type=float, default=90)
+    saved = commands.add_parser("transcript", help="verify an automatic transcript without submitting work")
+    saved.add_argument("document", type=uuid.UUID)
+    saved.add_argument("--timeout", type=float, default=90)
+    saved.add_argument("--contains")
     run = commands.add_parser("run")
     run.add_argument("table", choices=["rtc_session", "rtc_stream", "document"])
     run.add_argument("operation", choices=["snapshot", "observe", "transcribe", "captions", "record"])
@@ -280,6 +339,9 @@ def main():
         values[args.table + "_id"] = args.source
         print(json.dumps({"responses": request("POST", "/action/" + args.table + "/" + args.action, {"attributes": values})}))
         return
+    if args.command == "transcript":
+        print(json.dumps(transcript(str(args.document), args.timeout, args.contains)))
+        return
     if args.command == "inspect":
         if not args.question.strip() or (args.choice is not None and not args.choice.strip()):
             parser.error("question and choice must be nonempty")
@@ -289,6 +351,8 @@ def main():
         if args.after:
             previous = request("GET", "/api/media_job/" + str(args.after))["data"]["attributes"]
             args.before = inspection(previous, args.source)["evidence"]
+    elif not -1 <= args.after_sequence < 128:
+        parser.error("after-sequence must be between -1 and 127")
     elif not 1 <= args.segments <= 128:
         parser.error("segments must be between 1 and 128")
     if args.command == "follow":
@@ -315,10 +379,7 @@ def observe(job, args, captions):
         result = row.get("result")
         enough = False
         if captions:
-            if row["operation"] != "captions":
-                raise ValueError("follow requires a live caption job")
-            segments = [item for item in (result or {}).get("segments", [])
-                        if item.get("final") and item["sequence"] > args.after_sequence]
+            segments = caption_updates(row, args.after_sequence)
             enough = len(segments) >= args.segments
             result = {**(result or {}), "segments": segments,
                       "cursor": max((item["sequence"] for item in segments), default=args.after_sequence)}
@@ -337,8 +398,17 @@ def observe(job, args, captions):
             print(json.dumps(report))
             if row["state"] == "failed" or (not captions and row["state"] != "completed"):
                 raise ValueError("media job did not complete successfully")
-            if args.contains and args.contains not in json.dumps(result):
-                raise ValueError("committed media result failed the expected-text assertion")
+            if captions and not enough:
+                raise ValueError("caption job ended before the requested segment count")
+            if args.contains:
+                if captions:
+                    matched = any(args.contains in item["text"] for item in segments if item["state"] == "final")
+                elif row["operation"] == "transcribe":
+                    matched = args.contains in result["text"]
+                else:
+                    matched = args.contains in json.dumps(result)
+                if not matched:
+                    raise ValueError("committed media result failed the expected-text assertion")
             return
         time.sleep(0.25)
     raise TimeoutError("job " + job + " is still pending; poll again or cancel it")

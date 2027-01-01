@@ -251,11 +251,68 @@ async function inspection(browser) {
   await page.waitForFunction(() => !session);
   return {session:sessions.host[0],snapshot:still.reference_id,before,after};
 }
+async function mediaIntelligence(browser) {
+  const review = await open(browser,'speaker',appURL+'/evidence.html');
+  const token = await review.inputValue('#token');
+  function harness(...args) {
+    return JSON.parse(execFileSync('python3',['examples/webrtc/media_harness.py',...args],
+      {env:{...process.env,DAPTIN_URL:baseURL,DAPTIN_TOKEN:token},timeout:95000}));
+  }
+  await review.setInputFiles('#clip',{name:'briefing.webm',mimeType:'video/webm',buffer:Buffer.from(input.clip,'base64')});
+  await review.click('#upload');
+  try {
+    await review.locator('#transcript').filter({hasText:'uploaded briefing'}).waitFor();
+  } catch (error) {
+    console.error('upload:',await review.textContent('#state'));
+    throw error;
+  }
+  const document = await review.inputValue('#document');
+  const transcript = await review.inputValue('#job');
+  await review.fill('#job','');
+  await review.click('#lookup');
+  await review.locator('#transcript').filter({hasText:'uploaded briefing'}).waitFor();
+  assert.equal(await review.inputValue('#job'),transcript);
+  await review.close();
+  const saved = harness('transcript',document,'--contains','uploaded briefing');
+  assert.equal(saved.reference_id,transcript);
+  const page = await open(browser,'speaker',appURL+'/');
+  await create(page);
+  await page.check('#camera');
+  await join(page,'host');
+  await publications(page,2);
+  // Keep the publication and connection open but withhold audio for a full interval.
+  const stream = await page.evaluate(async () => {
+    const [id,track] = [...localPublications].find(([,t])=>t.kind==='audio');
+    window.pausedSender = pc.getSenders().find(s=>s.track===track);
+    await window.pausedSender.replaceTrack(null);
+    return id;
+  });
+  await page.click('#refresh');
+  await page.getByText('Start captions',{exact:true}).click();
+  await page.waitForFunction(id=>captionJobs.has(id),stream);
+  const caption = await page.evaluate(id=>captionJobs.get(id),stream);
+  const gap = harness('follow',caption,'--segments','1').result;
+  assert.equal(gap.cursor,0);
+  assert.match(gap.segments[0].gap,/no audio/);
+  await page.evaluate(id=>window.pausedSender.replaceTrack(localPublications.get(id)),stream);
+  const next = harness('follow',caption,'--after-sequence','0','--segments','1','--contains','live briefing').result;
+  assert.equal(next.cursor,1);
+  assert.equal(next.segments[0].evidence.rtc_session_id,sessions.host[0]);
+  await page.locator('#captions').filter({hasText:'live briefing'}).waitFor();
+  await page.getByText('Stop captions',{exact:true}).click();
+  await page.waitForFunction(()=>!captionJobs.size);
+  const history = harness('follow',caption,'--segments','2');
+  assert.equal(history.state,'cancelled');
+  assert.deepEqual(history.result.segments.slice(0,2),[gap.segments[0],next.segments[0]]);
+  await page.click('#stop');
+  await page.waitForFunction(()=>!session);
+  return {document,transcript,caption,session:sessions.host[0],stream,gap:gap.cursor,resumed:next.cursor};
+}
 (async () => {
   const browser = await require(input.playwrightModule).chromium.launch(capturePolicy({}).launch);
   try {
-    if (input.panel) {
-      const report = await inspection(browser);
+    if (input.panel || input.clip) {
+      const report = input.panel ? await inspection(browser) : await mediaIntelligence(browser);
       assert.deepEqual(errors, []);
       console.log(JSON.stringify(report));
       return;

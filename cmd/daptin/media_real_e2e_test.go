@@ -302,18 +302,8 @@ func TestMediaSnapshotsDecisionsAndAutomaticTranscriptionRealE2E(t *testing.T) {
 		}
 	}))
 	defer func() { close(release); upstream.Close() }()
-	f := startDaptinE2E(t, transportE2EDaptinOptions{schema: `
-EnableGraphQL: true
-Tables:
-  - TableName: document
-    Columns:
-      - Name: document_content
-        IsForeignKey: true
-        ForeignKeyData: {DataSource: cloud_store, Namespace: media-e2e-files, KeyName: media}
-`})
-	admin := f.SignupAdmin(t)
+	f, admin, store := mediaUploadFixture(t, "EnableGraphQL: true\n")
 	member := accessGroupsE2ESignupSigninUser(t, f.Client, f.URL, admin, "media-member")
-	store := accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "cloud_store", map[string]interface{}{"name": "media-e2e-files", "store_type": "local", "store_provider": "local", "root_path": t.TempDir(), "store_parameters": "{}"})
 	storeRow := accessGroupsE2ERequestJSON(t, f.Client, http.MethodGet, f.URL+"/api/cloud_store/"+store, admin, nil, http.StatusOK)
 	adminID, _ := transportE2EFindString(storeRow, "user_account_id")
 	for _, spec := range []llmE2ECatalog{
@@ -328,7 +318,7 @@ Tables:
 	ftpE2ESetConfig(t, f.Client, f.URL, admin, "rtc.config", `{"udp_address":"127.0.0.1:0","session_seconds":180,"setup_seconds":30}`)
 	ftpE2ESetConfig(t, f.Client, f.URL, admin, "graphql.enable", "true")
 	// An ordinary after exchange is the application's auto-transcription policy.
-	accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "data_exchange", map[string]interface{}{"name": "auto-media-transcription", "source_type": "self", "source_attributes": "{}", "target_type": "action", "target_attributes": `{"type":"document","action":"transcribe","attributes":{"request_id":"auto-upload"}}`, "attributes": `{"name":"document","hook":"after","methods":["post"]}`, "options": "{}", "as_user_id": adminID})
+	mediaUploadExchange(t, f, admin, adminID)
 	transportE2EPostJSON(t, f.Client, f.URL+"/action/world/restart_daptin", admin, map[string]interface{}{"attributes": map[string]interface{}{}})
 	waitForAdminRestart(t, f.Client, f.URL)
 	document := accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "document", map[string]interface{}{"document_name": "meeting.webm", "document_path": "", "document_extension": "webm", "mime_type": "video/webm", "document_content": []interface{}{map[string]interface{}{"name": "meeting.webm", "type": "video/webm", "file": "data:video/webm;base64," + base64.StdEncoding.EncodeToString(videoBytes)}}})
@@ -510,4 +500,21 @@ Tables:
 		t.Fatal("schedule and harness diverged")
 	}
 
+}
+
+func mediaUploadFixture(t *testing.T, extraSchema string) (*daptinE2EFixture, string, string) {
+	t.Helper()
+	schema, err := os.ReadFile("examples/webrtc/schema_media_upload.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := startDaptinE2E(t, transportE2EDaptinOptions{schema: extraSchema + string(schema)})
+	admin := f.SignupAdmin(t)
+	store := accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "cloud_store", map[string]interface{}{"name": "media-uploads", "store_type": "local", "store_provider": "local", "root_path": t.TempDir(), "store_parameters": "{}"})
+	return f, admin, store
+}
+
+func mediaUploadExchange(t *testing.T, f *daptinE2EFixture, admin, account string) {
+	t.Helper()
+	accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "data_exchange", map[string]interface{}{"name": "auto-media-transcription", "source_type": "self", "source_attributes": "{}", "target_type": "action", "target_attributes": `{"type":"document","action":"transcribe","attributes":{"request_id":"auto-upload"}}`, "attributes": `{"name":"document","hook":"after","methods":["post"]}`, "options": "{}", "as_user_id": account})
 }

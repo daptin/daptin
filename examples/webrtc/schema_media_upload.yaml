@@ -1,0 +1,7 @@
+Tables:
+  - TableName: document
+    DefaultPermission: 16256
+    Columns:
+      - Name: document_content
+        IsForeignKey: true
+        ForeignKeyData: {DataSource: cloud_store, Namespace: media-uploads, KeyName: media}

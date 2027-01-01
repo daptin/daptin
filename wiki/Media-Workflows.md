@@ -130,6 +130,12 @@ that also upload non-media files. A committed `media_job` update can in turn
 trigger an ordinary conditioned after-event workflow for summaries, review
 tasks, notifications or further decisions. See [Data Exchange](Data-Exchange.md).
 
+The [upload and caption recipe](WebRTC-Applications.md#automatic-video-transcription-and-live-captions)
+includes a file binding, browser client and account grants. The harness command
+`transcript DOCUMENT_ID --contains PHRASE` polls for a single visible job
+for that document. It rejects ambiguity, blank text, source mismatch or a failed
+job. The phrase must occur in the final transcript itself.
+
 ## Harnesses and ordered workflows
 
 No agent is required. The standard-library
@@ -198,7 +204,10 @@ python3 examples/webrtc/media_harness.py follow "$JOB_ID" --after-sequence 1 --s
 python3 examples/webrtc/media_harness.py cancel "$JOB_ID"
 ```
 
-The harness reports committed segments and a `cursor`. Follow accepts a running
+The harness reports committed segments and a `cursor`. Both final speech
+and explicit gaps count towards `--segments`. Only committed speech text can
+satisfy `--contains`. A terminal job with fewer than the requested number of
+new segments fails the assertion. Caption reports include private text. Follow accepts a running
 job or reads retained history after cancellation. Authorization and gateway usage
 are charged to the account that admitted the caption job. Caption jobs and
 results are private to that account and Daptin administrators by default;
