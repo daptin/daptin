@@ -8,9 +8,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -99,6 +101,8 @@ type transportE2EDaptinProcess struct {
 	stopOnce       sync.Once
 	stopErr        error
 	logs           *lockedTransportE2EBuffer
+	exited         chan struct{}
+	exitErr        error
 }
 
 func (process *transportE2EDaptinProcess) stopProcess() {
@@ -184,44 +188,62 @@ func startTransportE2EDaptin(t testing.TB, port int, httpsPort int, baseURL stri
 		cancel()
 		t.Fatalf("start daptin: %v", err)
 	}
-	done := make(chan error, 1)
+	process := &transportE2EDaptinProcess{processGroupID: cmd.Process.Pid, httpsURL: fmt.Sprintf("https://127.0.0.1:%d", httpsPort), logs: logs, exited: make(chan struct{})}
 	go func() {
-		done <- cmd.Wait()
+		process.exitErr = cmd.Wait()
+		close(process.exited)
+		if process.exitErr != nil && os.Getenv("DAPTIN_E2E_DIAGNOSTICS") != "" {
+			process.captureExitSockets(t.Name(), baseURL)
+		}
 	}()
 
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
+	process.stop = func(signal syscall.Signal) error {
+		defer cancel()
 		select {
-		case err := <-done:
-			cancel()
-			t.Fatalf("daptin exited before readiness: %v\n%s", err, logs.String())
+		case <-process.exited:
+			return process.exitErr
 		default:
 		}
-		resp, err := http.Get(baseURL + "/api/world")
+		_ = syscall.Kill(-cmd.Process.Pid, signal)
+		select {
+		case <-process.exited:
+			return process.exitErr
+		case <-time.After(10 * time.Second):
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-process.exited
+			return fmt.Errorf("Daptin did not exit within 10 seconds of %s", signal)
+		}
+	}
+	t.Cleanup(process.stopProcess)
+	t.Cleanup(func() {
+		if t.Failed() {
+			process.captureFailure(t, baseURL)
+		}
+	})
+	deadline := time.Now().Add(2 * time.Minute)
+	startupCtx, stopStartup := context.WithDeadline(ctx, deadline)
+	defer stopStartup()
+	startupClient := &http.Client{Timeout: 5 * time.Second}
+	for time.Now().Before(deadline) {
+		select {
+		case <-process.exited:
+			cancel()
+			t.Fatalf("daptin exited before readiness: %v\n%s", process.exitErr, redactTransportE2EDiagnostics(logs.String()))
+		default:
+		}
+		request, _ := http.NewRequestWithContext(startupCtx, http.MethodGet, baseURL+"/api/world", nil)
+		resp, err := startupClient.Do(request)
 		if err == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode < 500 {
-				process := &transportE2EDaptinProcess{processGroupID: cmd.Process.Pid, httpsURL: fmt.Sprintf("https://127.0.0.1:%d", httpsPort), logs: logs, stop: func(signal syscall.Signal) error {
-					defer cancel()
-					_ = syscall.Kill(-cmd.Process.Pid, signal)
-					select {
-					case err := <-done:
-						return err
-					case <-time.After(10 * time.Second):
-						_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-						<-done
-						return fmt.Errorf("Daptin did not exit within 10 seconds of %s", signal)
-					}
-				}}
-				t.Cleanup(process.stopProcess)
+
 				return process
 			}
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	cancel()
-	t.Fatalf("daptin did not become ready\n%s", logs.String())
+	t.Fatalf("daptin did not become ready\n%s", redactTransportE2EDiagnostics(logs.String()))
 	return nil
 }
 
@@ -271,24 +293,160 @@ func transportE2ESignupSigninAdmin(t testing.TB, client *http.Client, baseURL st
 // readiness transitions so subsequent tests cannot accidentally use bootstrap state.
 func waitForAdminRestart(t testing.TB, client *http.Client, baseURL string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := observeAdminRestart(ctx, client, baseURL, 100*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Keep the transition assertion while retaining bounded probe history. A failed
+// connection is not evidence that the process itself exited or re-executed.
+func observeAdminRestart(ctx context.Context, client *http.Client, baseURL string, interval time.Duration) error {
 	sawDraining := false
-	for time.Now().Before(deadline) {
-		response, err := client.Get(baseURL + "/ready")
+	attempts := 0
+	history := []string{}
+	previous := ""
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		probeCtx, cancel := context.WithCancel(ctx)
+		request, _ := http.NewRequestWithContext(probeCtx, http.MethodGet, baseURL+"/ready", nil)
+		start := time.Now()
+		var addressesMu sync.Mutex
+		local, remote := "", ""
+		trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			addressesMu.Lock()
+			local = info.Conn.LocalAddr().String()
+			remote = info.Conn.RemoteAddr().String()
+			addressesMu.Unlock()
+		}}
+		request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
+		response, err := client.Do(request)
+		attempts++
+		observation := ""
 		if err != nil {
 			sawDraining = true
+			observation = fmt.Sprintf("request error: %v", err)
 		} else {
-			_, _ = io.Copy(io.Discard, response.Body)
-			response.Body.Close()
+			body, readErr := io.ReadAll(io.LimitReader(response.Body, 512))
+			_ = response.Body.Close()
+			observation = fmt.Sprintf("HTTP %d body=%q read_error=%v", response.StatusCode, body, readErr)
 			if response.StatusCode != http.StatusOK {
 				sawDraining = true
 			} else if sawDraining {
-				return
+				cancel()
+				return nil
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		cancel()
+		addressesMu.Lock()
+		socket := fmt.Sprintf(" local=%s remote=%s", local, remote)
+		selfConnected := local != "" && local == remote
+		addressesMu.Unlock()
+		if selfConnected {
+			history = append(history, "self-connected readiness socket:"+socket)
+		}
+		if observation != previous {
+			history = append(history, fmt.Sprintf("%s duration=%s %s", start.UTC().Format(time.RFC3339Nano), time.Since(start), observation+socket))
+			previous = observation
+		}
+		if len(history) > 16 {
+			history = history[len(history)-16:]
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("Daptin did not drain and become ready after administrator claim (observed drain: %v; probes: %d): %w\n%s", sawDraining, attempts, ctx.Err(), strings.Join(history, "\n"))
+		case <-ticker.C:
+		}
 	}
-	t.Fatalf("Daptin did not drain and become ready after administrator claim (observed drain: %v)", sawDraining)
+}
+
+func (p *transportE2EDaptinProcess) exitDescription() string {
+	if p.exited == nil {
+		return "untracked"
+	}
+	select {
+	case <-p.exited:
+		return fmt.Sprintf("exited: %v", p.exitErr)
+	default:
+		return "running"
+	}
+}
+
+// Capture kernel socket state immediately after an unexpected exit; TIME_WAIT
+// evidence may be gone by the two-minute readiness deadline.
+func (p *transportE2EDaptinProcess) captureExitSockets(name, baseURL string) {
+	directory := os.Getenv("DAPTIN_E2E_DIAGNOSTICS")
+	_ = os.MkdirAll(directory, 0700)
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(baseURL, "http://"))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	output, _ := exec.CommandContext(ctx, "netstat", "-an").CombinedOutput()
+	text := fmt.Sprintf("process_group=%d %s\n", p.processGroupID, p.exitDescription())
+	for _, line := range strings.Split(string(output), "\n") {
+		if strings.Contains(line, "."+port+" ") || strings.Contains(line, ":"+port+" ") {
+			text += line + "\n"
+		}
+	}
+	path := filepath.Join(directory, fmt.Sprintf("%s-%d.exit-sockets.log", strings.ReplaceAll(name, "/", "_"), p.processGroupID))
+	_ = os.WriteFile(path, []byte(text), 0600)
+}
+
+func (p *transportE2EDaptinProcess) captureFailure(t testing.TB, baseURL string) {
+	t.Helper()
+	beforeDump := p.exitDescription()
+	dumped := false
+	t.Logf("Daptin process group %d: %s", p.processGroupID, beforeDump)
+	directory := os.Getenv("DAPTIN_E2E_DIAGNOSTICS")
+	if directory == "" {
+		t.Logf("Daptin failure log:\n%s", redactTransportE2EDiagnostics(p.logs.String()))
+		return
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Logf("create diagnostics: %v", err)
+		return
+	}
+	listener := ""
+	if tool, err := exec.LookPath("lsof"); err == nil {
+		_, port, _ := net.SplitHostPort(strings.TrimPrefix(baseURL, "http://"))
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		output, _ := exec.CommandContext(ctx, tool, "-nP", "-iTCP:"+port).CombinedOutput()
+		cancel()
+		listener = string(output)
+	}
+
+	if tool, err := exec.LookPath("netstat"); err == nil {
+		_, port, _ := net.SplitHostPort(strings.TrimPrefix(baseURL, "http://"))
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		output, _ := exec.CommandContext(ctx, tool, "-an").CombinedOutput()
+		cancel()
+		for _, line := range strings.Split(string(output), "\n") {
+			if strings.Contains(line, "."+port+" ") || strings.Contains(line, ":"+port+" ") {
+				listener += line + "\n"
+			}
+		}
+	}
+	if p.exitDescription() == "running" {
+		dumped = true
+		_ = syscall.Kill(-p.processGroupID, syscall.SIGQUIT)
+		select {
+		case <-p.exited:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	text := redactTransportE2EDiagnostics(p.logs.String())
+	path := filepath.Join(directory, fmt.Sprintf("%s-%d.log", strings.ReplaceAll(t.Name(), "/", "_"), p.processGroupID))
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("process_group=%d status_before_dump=%s status_after_dump=%s diagnostic_SIGQUIT=%t\n", p.processGroupID, beforeDump, p.exitDescription(), dumped)+listener+"\n"+text), 0600); err != nil {
+		t.Logf("write diagnostics: %v", err)
+	} else {
+		t.Logf("Daptin failure diagnostics: %s", path)
+	}
+}
+
+func redactTransportE2EDiagnostics(text string) string {
+	text = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`).ReplaceAllString(text, "[private key redacted]")
+	return regexp.MustCompile(`(?:Bearer |[?&]token=)eyJ[A-Za-z0-9._-]+`).ReplaceAllString(text, "[token redacted]")
 }
 
 func transportE2EPostJSON(t testing.TB, client *http.Client, url string, token string, payload interface{}) interface{} {
@@ -377,8 +535,19 @@ func transportE2EFindString(value interface{}, key string) (string, bool) {
 	return "", false
 }
 
+// Keep allocations disjoint across fixtures until their cleanup has stopped
+// every child. A cluster member may bind long after allocation, and an exec
+// restart temporarily releases listeners. Per-fixture maps cannot protect
+// those windows from other scenarios in the same test process.
+var transportE2EPorts = struct {
+	sync.Mutex
+	used map[int]bool
+}{used: map[int]bool{}}
+
 func freeTransportE2EPort(t testing.TB, used map[int]bool) int {
 	t.Helper()
+	transportE2EPorts.Lock()
+	defer transportE2EPorts.Unlock()
 	for attempt := 0; attempt < 100; attempt++ {
 		listener, err := net.Listen("tcp", "0.0.0.0:0")
 		if err != nil {
@@ -386,8 +555,14 @@ func freeTransportE2EPort(t testing.TB, used map[int]bool) int {
 		}
 		port := listener.Addr().(*net.TCPAddr).Port
 		_ = listener.Close()
-		if !used[port] {
+		if !used[port] && !transportE2EPorts.used[port] {
 			used[port] = true
+			transportE2EPorts.used[port] = true
+			t.Cleanup(func() {
+				transportE2EPorts.Lock()
+				defer transportE2EPorts.Unlock()
+				delete(transportE2EPorts.used, port)
+			})
 			return port
 		}
 	}
@@ -397,28 +572,54 @@ func freeTransportE2EPort(t testing.TB, used map[int]bool) int {
 
 func freeTransportE2EPortPair(t testing.TB, used map[int]bool) int {
 	t.Helper()
+	transportE2EPorts.Lock()
+	defer transportE2EPorts.Unlock()
 	for attempt := 0; attempt < 100; attempt++ {
-		first, err := net.Listen("tcp", "0.0.0.0:0")
+		first, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		port := first.Addr().(*net.TCPAddr).Port
-		if port == 65535 || used[port] || used[port+1] {
+		if port == 65535 || used[port] || used[port+1] || transportE2EPorts.used[port] || transportE2EPorts.used[port+1] {
 			_ = first.Close()
 			continue
 		}
-		second, err := net.Listen("tcp", net.JoinHostPort("0.0.0.0", fmt.Sprint(port+1)))
+		available := transportE2EMembershipPortAvailable(port + 1)
 		_ = first.Close()
-		if err != nil {
+		if !available {
 			continue
 		}
-		_ = second.Close()
 		used[port] = true
 		used[port+1] = true
+		transportE2EPorts.used[port] = true
+		transportE2EPorts.used[port+1] = true
+		t.Cleanup(func() {
+			transportE2EPorts.Lock()
+			defer transportE2EPorts.Unlock()
+			delete(transportE2EPorts.used, port)
+			delete(transportE2EPorts.used, port+1)
+		})
 		return port
 	}
 	t.Fatal("allocate adjacent Daptin E2E ports")
 	return 0
+}
+
+func transportE2EMembershipPortAvailable(port int) bool {
+	address := net.JoinHostPort("127.0.0.1", fmt.Sprint(port))
+	tcp, err := net.Listen("tcp4", address)
+	if err != nil {
+		return false
+	}
+	defer tcp.Close()
+	// Memberlist binds both transports on the membership port. Probe the
+	// same loopback address as the child while both TCP listeners are held.
+	udp, err := net.ListenPacket("udp4", address)
+	if err != nil {
+		return false
+	}
+	defer udp.Close()
+	return true
 }
 
 type lockedTransportE2EBuffer struct {

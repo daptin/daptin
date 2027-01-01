@@ -12,6 +12,19 @@ Daptin supports clustering for:
 - Cross-node WebSocket PubSub
 - Outbox deduplication via Olric NX claims
 
+The Olric coordinator broadcasts partition ownership on membership changes
+and every five seconds. A coordinator that resumes after a long pause may
+have missed its own eviction. A periodic update lets the other members
+reconcile their local partition owners even when the coordinator sees no
+new membership event. This adds regular cluster traffic. Network partitions
+can still delay convergence.
+
+The embedded Olric client uses one-second dial, read and write timeouts
+and allows one retry for retryable errors. This limits how long a silent
+previous owner can block cache updates and partition redistribution. These
+settings apply to all embedded peers. On high-latency links or during
+large transfers, monitor cache errors and verify failover under load.
+
 ## Architecture
 
 ```

@@ -1,0 +1,85 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Daptin application DataChannels</title>
+<style>body{font:16px system-ui;max-width:850px;margin:3em auto;padding:1em}label{display:block;margin:1em 0}input,textarea{width:100%;box-sizing:border-box;padding:.6em}button{padding:.6em;margin:.4em}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eee;padding:1em}a{display:block;margin:1em}</style>
+<h1>Application DataChannels</h1>
+<p>Connect to a backend-configured channel for room messages, a named action, or verified files. Serve this page on localhost or HTTPS.</p>
+<label>Server URL <input id="url" value="http://localhost:6336"></label>
+<label>Access token <input id="token" type="password" autocomplete="off"></label>
+<label>Room reference ID <input id="room"></label>
+<label>Channel reference ID <input id="channel"></label>
+<button id="connect">Connect</button><button id="disconnect" disabled>Disconnect</button>
+<p id="status">Disconnected</p>
+<label>Message data or declared action inputs <textarea id="attributes">{"text":"Hello"}</textarea></label>
+<button id="send" disabled>Send message / action</button>
+<label>File, at most 4 MiB <input id="file" type="file"></label>
+<button id="transfer" disabled>Send file</button><button id="cancel" disabled>Cancel transfer</button>
+<div id="downloads"></div><pre id="log"></pre>
+<script>
+'use strict';
+const el=id=>document.getElementById(id), log=value=>{el('log').textContent=(JSON.stringify(value)+'\n'+el('log').textContent).slice(0,20000)};
+let pc,ws,dc,session,binding,sending,revision=1,serial=Promise.resolve(),candidates=[];
+const waiting=new Map(),receiving=new Map(),urls=new Set();
+const base=()=>el('url').value.replace(/\/$/,'');
+async function api(path,body){const response=await fetch(base()+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+el('token').value,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});if(!response.ok)throw Error('HTTP '+response.status);return response.json()}
+function receipt(value){if(value&&typeof value==='object'){if(typeof value.reference_id==='string')return value;for(const child of Object.values(value)){const r=receipt(child);if(r)return r}}}
+async function action(table,name,subject,attributes={}){return receipt(await api('/action/'+table+'/'+name,{attributes:{...attributes,[table+'_id']:subject}}))}
+function send(value){if(dc?.readyState!=='open')throw Error('Channel unavailable');const text=JSON.stringify(value);if(new TextEncoder().encode(text).length>20*1024)throw Error('Message exceeds 20 KiB');dc.send(text)}
+function waitFor(transfer,type){const key=transfer+':'+type;if(waiting.has(key))throw Error('Already waiting');return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{waiting.delete(key);reject(Error('Transfer response timed out'))},10000);waiting.set(key,{resolve:value=>{clearTimeout(timer);waiting.delete(key);resolve(value)},reject:error=>{clearTimeout(timer);waiting.delete(key);reject(error)}})})}
+function dropIncoming(id){const file=receiving.get(id);if(file)clearTimeout(file.timer);receiving.delete(id)}
+function reset(){for(const value of waiting.values())value.reject(Error('Disconnected'));waiting.clear();for(const id of receiving.keys())dropIncoming(id);sending=null;el('cancel').disabled=true;el('transfer').disabled=true;el('send').disabled=true;el('disconnect').disabled=false;el('status').textContent='Disconnected'}
+async function disconnect(){ws?.close();pc?.close();if(session){const old=session;session=null;try{await action('rtc_session','close',old)}catch(e){log(e.message)}}reset();el('connect').disabled=false;el('disconnect').disabled=true}
+const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),n=>n.toString(16).padStart(2,'0')).join('');
+const uuidBytes=id=>Uint8Array.from(id.replaceAll('-','').match(/../g),n=>parseInt(n,16));
+const bytesUuid=bytes=>{const s=Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');return [s.slice(0,8),s.slice(8,12),s.slice(12,16),s.slice(16,20),s.slice(20)].join('-')};
+async function incoming(event){
+ if(typeof event.data==='string'){
+  const value=JSON.parse(event.data);log(value);
+  if(value.type==='ready'){el('status').textContent='Connected: '+value.kind;el('disconnect').disabled=false;el('send').disabled=value.kind==='file';el('transfer').disabled=value.kind!=='file';return}
+  const key=value.transfer_id+':'+value.type;if(waiting.has(key))waiting.get(key).resolve(value);
+  if(value.type==='file.cancelled'){dropIncoming(value.transfer_id);for(const [key,pending] of waiting){if(key.startsWith(value.transfer_id+':'))pending.reject(Error('Transfer cancelled'))}return}
+  if(value.type==='file.start'){
+   if(!Number.isInteger(value.size)||value.size<0||value.size>4*1024*1024||receiving.size>=8||receiving.has(value.transfer_id))throw Error('Invalid file admission');
+   const expires=Date.parse(value.deadline_at)-Date.now();if(!Number.isFinite(expires)||expires<=0||expires>35000)throw Error('Invalid file deadline');
+   receiving.set(value.transfer_id,{...value,chunks:[],next:0,received:0,timer:setTimeout(()=>{dropIncoming(value.transfer_id);log('Incomplete file expired')},Math.min(expires,30000))});
+  }
+  if(value.type==='file.complete'&&receiving.has(value.transfer_id)){
+   const file=receiving.get(value.transfer_id);dropIncoming(value.transfer_id);
+   const data=new Uint8Array(file.received);let offset=0;for(const chunk of file.chunks){data.set(chunk,offset);offset+=chunk.length}
+   if(data.length!==file.size||await digest(data)!==file.sha256)throw Error('File checksum mismatch');
+   if(urls.size>=8){for(const url of urls)URL.revokeObjectURL(url);urls.clear();el('downloads').replaceChildren()}
+   const url=URL.createObjectURL(new Blob([data],{type:file.mime_type}));urls.add(url);const link=document.createElement('a');link.textContent='Download verified '+file.name;link.download=file.name;link.href=url;el('downloads').append(link);
+  }
+  return;
+ }
+ const data=new Uint8Array(event.data);if(data.length<=21||data.length>21+16*1024||data[0]!==1)throw Error('Invalid chunk');
+ const id=bytesUuid(data.slice(1,17)),file=receiving.get(id),seq=new DataView(data.buffer,data.byteOffset).getUint32(17);
+ if(!file||seq!==file.next||file.received+data.length-21>file.size)throw Error('Unexpected file sequence');
+ file.chunks.push(data.slice(21));file.received+=data.length-21;file.next++;
+}
+el('connect').onclick=async()=>{el('connect').disabled=true;serial=Promise.resolve();candidates=[];try{
+ session=(await action('rtc_room','join',el('room').value,{request_id:crypto.randomUUID()})).reference_id;
+ await action('rtc_session','bind',session,{channel_id:el('channel').value});binding=(await api('/api/rtc_chan/'+el('channel').value)).data.attributes;
+ const signal=new URL(base()+'/rtc/sessions/'+session+'/signal');signal.protocol=signal.protocol==='https:'?'wss:':'ws:';signal.searchParams.set('token',el('token').value);ws=new WebSocket(signal);ws.onclose=()=>{pc?.close();reset();el('connect').disabled=false};
+ ws.onmessage=async event=>{try{const message=JSON.parse(event.data);if(message.type==='ready'){
+ pc=new RTCPeerConnection({iceServers:message.ice_servers||[]});pc.onicecandidate=event=>{if(event.candidate)ws.send(JSON.stringify({version:1,type:'ice',revision,candidate:event.candidate.toJSON()}))};
+ const options={ordered:binding.ordered===true||binding.ordered===1};if(binding.max_retransmits!=null)options.maxRetransmits=Number(binding.max_retransmits);if(binding.max_lifetime_ms!=null)options.maxPacketLifeTime=Number(binding.max_lifetime_ms);
+ dc=pc.createDataChannel('rtc/'+el('channel').value,options);dc.binaryType='arraybuffer';dc.bufferedAmountLowThreshold=64*1024;dc.onopen=()=>{el('status').textContent='Waiting for application readiness';el('disconnect').disabled=false};dc.onclose=reset;dc.onmessage=e=>{serial=serial.then(()=>incoming(e)).catch(error=>{log(error.message);dc.close()})};
+ await pc.setLocalDescription(await pc.createOffer());ws.send(JSON.stringify({version:1,type:'offer',revision,sdp:pc.localDescription.sdp}));
+ }else if(message.type==='answer'){await pc.setRemoteDescription({type:'answer',sdp:message.sdp});for(const candidate of candidates)await pc.addIceCandidate(candidate);candidates=[]}else if(message.type==='ice'){if(pc.remoteDescription)await pc.addIceCandidate(message.candidate);else candidates.push(message.candidate)}else if(message.type==='error')throw Error(message.error)}catch(e){log(e.message);await disconnect()}};
+ }catch(e){log(e.message);await disconnect()}};
+el('disconnect').onclick=disconnect;
+el('send').onclick=()=>{try{const attributes=JSON.parse(el('attributes').value);if(!attributes||typeof attributes!=='object'||Array.isArray(attributes))throw Error('JSON object required');send({id:crypto.randomUUID(),type:binding.kind==='action'?'action':'message',...(binding.kind==='action'?{attributes}:{data:attributes})})}catch(e){log(e.message)}};
+async function bufferReady(){if(dc.bufferedAmount<=256*1024)return;await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{dc.removeEventListener('bufferedamountlow',ready);reject(Error('Send buffer stalled'))},10000);function ready(){clearTimeout(timer);resolve()}dc.addEventListener('bufferedamountlow',ready,{once:true})})}
+el('transfer').onclick=async()=>{el('transfer').disabled=true;try{
+ const file=el('file').files[0];if(!file||file.size>4*1024*1024)throw Error('Choose a file up to 4 MiB');const data=await file.arrayBuffer(),sha256=await digest(data);
+ const admitted=await action('rtc_session','send_file',session,{channel_id:el('channel').value,request_id:crypto.randomUUID(),name:file.name,mime_type:file.type||'application/octet-stream',size:data.byteLength,sha256});sending=admitted.reference_id;el('cancel').disabled=false;const transfer=sending,id=uuidBytes(transfer);
+ let pending=waitFor(transfer,'file.ack');send({id:crypto.randomUUID(),type:'file.start',transfer_id:transfer});await pending;
+ for(let offset=0,seq=0;offset<data.byteLength;seq++){if(sending!==transfer)throw Error('Cancelled');const chunk=new Uint8Array(data.slice(offset,offset+16*1024)),packet=new Uint8Array(21+chunk.length);packet[0]=1;packet.set(id,1);new DataView(packet.buffer).setUint32(17,seq);packet.set(chunk,21);await bufferReady();pending=waitFor(transfer,'file.ack');dc.send(packet);const ack=await pending;if(ack.next!==seq+1)throw Error('Unexpected acknowledgement');offset+=chunk.length}
+ pending=waitFor(transfer,'file.complete');send({id:crypto.randomUUID(),type:'file.finish',transfer_id:transfer});await pending;
+ }catch(e){log(e.message);if(sending){try{await action('rtc_file','cancel',sending)}catch(e){log(e.message)}}}finally{sending=null;el('cancel').disabled=true;el('transfer').disabled=dc?.readyState!=='open'}};
+el('cancel').onclick=async()=>{const file=sending;sending=null;if(file){try{await action('rtc_file','cancel',file)}catch(e){log(e.message)}}};
+window.addEventListener('pagehide',()=>{ws?.close();pc?.close();for(const url of urls)URL.revokeObjectURL(url)});
+</script>
+
+<script src="auth.js"></script>

@@ -834,8 +834,32 @@ For multi-node setup and verification, see [[Clustering]].
 
 ---
 
+## WebRTC
+
+Native RTC is disabled by default. Configure `rtc.enabled` and `rtc.config` through the backend settings API; changes apply automatically through each node's RTC lifecycle. Signaling shares HTTP(S); media requires the configured UDP port. See [Native WebRTC](WebRTC.md) for room permissions, TURN credentials, actions, limits, and the browser example.
+
+WebRTC nodes advertise their own backend-configured endpoint through expiring
+Olric entries. Set `endpoint` and optional `turn.public_ip`/`turn.hostname` in
+`/_config/backend/rtc.node.<OLRIC_MEMBER>`; these settings apply live on that
+node through the RTC refresh lifecycle. Endpoint and TURN advertised-address changes preserve calls; listener and policy edits drain and rebind only the local RTC component.
+Invalid updates keep the working settings. Shared `rtc.config` changes
+also apply automatically on affected nodes; see the canonical [RTC configuration lifecycle](WebRTC-Cluster-Forwarding.md#configure-the-nodes).
+Peers discover endpoints automatically; no `rtc.config.nodes` or node-key map
+is accepted. [Cluster setup](WebRTC-Cluster-Forwarding.md) covers the lifecycle
+and harness. Common limits and TURN bind/credential settings remain in
+`rtc.config`. WebRTC environment variables are not read.
+
+Native `rtc.config.turn` adds UDP/TCP/TLS relay listeners using the existing
+credential and certificate resources. See the
+[complete deployment and application guide](WebRTC-Applications.md).
+
+Backend `rtc.config.p2p_rooms` selects direct rooms; `rtc.config.rtp_sources`
+binds native camera/microphone ingress. See [Direct Peers and RTP Sources](WebRTC-Peers-Sources.md).
+
 ## Not Yet Tested
 
 - **FTP/CalDAV servers:** Runtime configuration values (documented in respective feature docs)
 
 **Note:** SMTP and IMAP are documented separately in [[SMTP-Server|SMTP-Server.md]] and [[IMAP-Support|IMAP-Support.md]].
+
+Backend `media.config` binds media actions to existing gateway models and the server FFmpeg executable. It takes effect on runtime restart; file transcription works with RTC disabled. See [Media Workflows](Media-Workflows.md).

@@ -236,6 +236,8 @@ func BuildMiddlewareSet(cmsConfig *resource.CmsConfig,
 	dataValidationMiddleware := resource.NewDataValidationMiddleware(cmsConfig, cruds)
 	schemaEventMiddleware := resource.NewSchemaEventMiddleware()
 	meteringMiddleware := resource.NewMeteringMiddleware(cruds)
+	rtcLifecycle := &resource.RTCLifecycleMiddleware{}
+	mediaLifecycle := &resource.MediaJobMiddleware{}
 
 	createEventHandler := resource.NewCreateEventHandler(cruds, dtopicMap)
 	updateEventHandler := resource.NewUpdateEventHandler(cruds, dtopicMap)
@@ -255,6 +257,8 @@ func BuildMiddlewareSet(cmsConfig *resource.CmsConfig,
 	}
 
 	ms.BeforeCreate = []resource.DatabaseRequestInterceptor{
+		mediaLifecycle,
+		rtcLifecycle,
 		tablePermissionChecker,
 		objectPermissionChecker,
 		meteringMiddleware,
@@ -264,6 +268,8 @@ func BuildMiddlewareSet(cmsConfig *resource.CmsConfig,
 		exchangeMiddleware,
 	}
 	ms.AfterCreate = []resource.DatabaseRequestInterceptor{
+		mediaLifecycle,
+		rtcLifecycle,
 		tablePermissionChecker,
 		objectPermissionChecker,
 		createEventHandler,
@@ -272,6 +278,8 @@ func BuildMiddlewareSet(cmsConfig *resource.CmsConfig,
 	}
 
 	ms.BeforeDelete = []resource.DatabaseRequestInterceptor{
+		mediaLifecycle,
+		rtcLifecycle,
 		tablePermissionChecker,
 		objectPermissionChecker,
 		meteringMiddleware,
@@ -288,6 +296,8 @@ func BuildMiddlewareSet(cmsConfig *resource.CmsConfig,
 	}
 
 	ms.BeforeUpdate = []resource.DatabaseRequestInterceptor{
+		mediaLifecycle,
+		rtcLifecycle,
 		tablePermissionChecker,
 		objectPermissionChecker,
 		meteringMiddleware,
@@ -298,6 +308,8 @@ func BuildMiddlewareSet(cmsConfig *resource.CmsConfig,
 	}
 
 	ms.AfterUpdate = []resource.DatabaseRequestInterceptor{
+		mediaLifecycle,
+		rtcLifecycle,
 		tablePermissionChecker,
 		objectPermissionChecker,
 		updateEventHandler,

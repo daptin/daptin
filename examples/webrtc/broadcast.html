@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8"><title>Daptin recording and broadcast</title>
+<style>body{font:16px system-ui;max-width:850px;margin:2em auto;padding:1em}label{display:block;margin:1em 0}input{width:100%;padding:.5em;box-sizing:border-box}button{padding:.7em;margin:.3em}video{width:100%;max-height:360px;background:#111}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<h1>Recording and broadcast</h1>
+<p>Publish camera audio/video with WHIP, or play one authorized video publication with WHEP. Recording requires backend opt-in and configured artifact storage.</p>
+<label>Server URL <input id="url" value="http://localhost:6336"></label>
+<label>Access token <input id="token" type="password" autocomplete="off"></label>
+<label>Room ID for publishing <input id="room"></label>
+<label>Stream ID for playback <input id="stream"></label>
+<button id="publish">Publish camera</button><button id="watch">Watch video</button><button id="close" disabled>Close session</button>
+<button id="record" disabled>Start recording</button><button id="stop" disabled>Finalize recording</button><button id="cancel" disabled>Cancel recording</button>
+<video id="video" autoplay playsinline controls muted></video><pre id="log"></pre>
+<script>
+'use strict';
+const el=id=>document.getElementById(id),log=value=>{el('log').textContent=(JSON.stringify(value)+'\n'+el('log').textContent).slice(0,16000)};
+let pc,local,locationURL,session,job,poller;
+const base=()=>el('url').value.replace(/\/$/,'');
+async function request(url,method='GET',body,type){const response=await fetch(url,{method,headers:{Authorization:'Bearer '+el('token').value,...(type?{'Content-Type':type}:{})},body});if(!response.ok)throw Error('HTTP '+response.status);return response}
+function receipt(value){if(value&&typeof value==='object'){if(typeof value.reference_id==='string')return value;for(const child of Object.values(value)){const found=receipt(child);if(found)return found}}}
+async function action(table,name,id,attributes={}){const r=await request(base()+'/action/'+table+'/'+name,'POST',JSON.stringify({attributes:{...attributes,[table+'_id']:id}}),'application/json');return receipt(await r.json())}
+async function poll(){if(!job)return;const response=await request(base()+'/api/media_job/'+job),row=(await response.json()).data.attributes;log({reference_id:job,state:row.state,record_seconds:row.record_seconds,record_bytes:row.record_bytes,result:row.result,error:row.error,artifact:row.artifact});if(row.state!=='pending'){clearInterval(poller);poller=null;el('stop').disabled=true;el('cancel').disabled=true;el('record').disabled=!local;job=null}}
+async function close(){clearInterval(poller);if(job){try{await action('media_job','cancel',job)}catch(e){log(e.message)}}if(locationURL){try{await request(locationURL,'DELETE')}catch(e){log(e.message)}}pc?.close();local?.getTracks().forEach(track=>track.stop());pc=null;local=null;locationURL=null;session=null;job=null;el('video').srcObject=null;el('publish').disabled=false;el('watch').disabled=false;el('close').disabled=true;el('record').disabled=true;el('stop').disabled=true;el('cancel').disabled=true}
+async function connect(publish){el('publish').disabled=true;el('watch').disabled=true;try{
+ pc=new RTCPeerConnection({bundlePolicy:'max-bundle'});pc.ontrack=event=>{el('video').srcObject=event.streams[0]||new MediaStream([event.track])};
+ if(publish){local=await navigator.mediaDevices.getUserMedia({audio:true,video:true});for(const track of local.getTracks())pc.addTrack(track,local);el('video').srcObject=local}else pc.addTransceiver('video',{direction:'recvonly'});
+ await pc.setLocalDescription(await pc.createOffer());if(pc.iceGatheringState!=='complete')await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('ICE gathering timed out')),6000);function gathered(){if(pc?.iceGatheringState==='complete'){clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',gathered);resolve()}}pc.addEventListener('icegatheringstatechange',gathered)});
+ const path=publish?'/rtc/rooms/'+el('room').value+'/whip':'/rtc/streams/'+el('stream').value+'/whep';const response=await request(base()+path,'POST',pc.localDescription.sdp,'application/sdp');
+ const target=new URL(response.headers.get('Location'),base());if(target.origin!==new URL(base()).origin)throw Error('Session Location changed origin');locationURL=target.href;session=target.pathname.split('/').pop();
+ await pc.setRemoteDescription({type:'answer',sdp:await response.text()});el('close').disabled=false;el('record').disabled=!publish;log({session,protocol:publish?'whip':'whep',location:target.pathname});
+ }catch(e){log(e.message);await close()}}
+el('publish').onclick=()=>connect(true);el('watch').onclick=()=>connect(false);el('close').onclick=close;
+el('record').onclick=async()=>{try{el('record').disabled=true;job=(await action('rtc_session','record',session,{request_id:crypto.randomUUID()})).reference_id;el('stop').disabled=false;el('cancel').disabled=false;poller=setInterval(()=>poll().catch(e=>log(e.message)),1000);log({recording:job})}catch(e){log(e.message);el('record').disabled=false}};
+el('stop').onclick=async()=>{try{await action('media_job','stop',job);await poll()}catch(e){log(e.message)}};
+el('cancel').onclick=async()=>{try{await action('media_job','cancel',job);await poll()}catch(e){log(e.message)}};
+window.addEventListener('pagehide',()=>{pc?.close();local?.getTracks().forEach(track=>track.stop())});
+</script>
+
+<script src="auth.js"></script>

@@ -13,6 +13,7 @@ import (
 	"github.com/daptin/daptin/server/auth"
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/daptin/server/resource"
+	"github.com/daptin/daptin/server/rtc"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -33,7 +34,10 @@ func TestStatisticsRejectsGuestsBeforeCollectingMetrics(t *testing.T) {
 				c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), "user", user))
 			}
 			// A nil database would panic if collection or authorization queries ran.
-			CreateStatisticsHandler(nil, nil, "", nil)(c)
+			CreateStatisticsHandler(nil, nil, "", nil, func(context.Context) rtc.ConfigurationStatus {
+				t.Fatal("denied request collected RTC status")
+				return rtc.ConfigurationStatus{}
+			})(c)
 			if response.Code != http.StatusForbidden || response.Body.Len() != 0 || !c.IsAborted() {
 				t.Fatalf("guest statistics: status=%d body=%s", response.Code, response.Body)
 			}
@@ -55,7 +59,7 @@ func TestStatisticsDatabaseFailureDoesNotExposeMetrics(t *testing.T) {
 	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), "user", &auth.SessionUser{
 		UserReferenceId: daptinid.DaptinReferenceId(uuid.New()),
 	}))
-	CreateStatisticsHandler(db, nil, "", nil)(c)
+	CreateStatisticsHandler(db, nil, "", nil, nil)(c)
 	if response.Code != http.StatusInternalServerError || response.Body.Len() != 0 || !c.IsAborted() {
 		t.Fatalf("unavailable authorization: status=%d body=%s", response.Code, response.Body)
 	}
@@ -76,7 +80,7 @@ func TestStatisticsUnavailableMembershipDoesNotExposeMetrics(t *testing.T) {
 	// No membership schema is available; its lookup must fail closed.
 	CreateStatisticsHandler(db, nil, "", &resource.DbResource{
 		AdministratorGroupId: daptinid.DaptinReferenceId(uuid.New()),
-	})(c)
+	}, nil)(c)
 	if response.Code != http.StatusForbidden || response.Body.Len() != 0 || !c.IsAborted() {
 		t.Fatalf("unavailable membership: status=%d body=%s", response.Code, response.Body)
 	}

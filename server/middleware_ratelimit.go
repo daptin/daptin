@@ -134,6 +134,10 @@ func createRateLimiterMiddleware(rateConfig RateConfig, distributedCounter olric
 }
 
 func incrementDistributedRateCounter(ctx context.Context, counter olric.DMap, clientKey string, window int64) (int, error) {
+	// This operational safeguard already has a process-local fallback. Bound
+	// coordination before entering authentication, actions and durable quotas.
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
 	if counter == nil {
 		return 0, errors.New("Olric rate-limit map is unavailable")
 	}

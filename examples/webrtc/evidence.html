@@ -1,0 +1,23 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Daptin media evidence</title>
+<style>body{font:16px system-ui;max-width:950px;margin:2rem auto;padding:1rem;background:#f5f8f6;color:#18302c}label{display:block;margin:1rem 0}input,select,button{font:inherit;padding:.5rem}input{width:min(90%,600px)}button{margin:.3rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:1rem;max-height:26rem;overflow:auto}img{max-width:100%}fieldset{border:1px solid #b4ccc3}a{color:#135e47}</style>
+<p><a href="applications.html">Application scenarios</a> · <a href="index.html">Meeting and screen sharing</a></p><h1>Capture evidence and process media</h1>
+<p>Request a frame, evaluate an observation, transcribe a clip or follow live captions. Results stay on permissioned Daptin jobs. Your administrator selects models and enables recording.</p>
+<label>API URL <input id="base" value="http://localhost:6336"></label><label>Daptin JWT <input id="token" type="password" autocomplete="off"></label>
+<label>Source <select id="table"><option>rtc_session</option><option>rtc_stream</option><option>document</option></select></label><label>Source reference <input id="source"></label>
+<label>Operation <select id="operation"><option>snapshot</option><option>observe</option><option>transcribe</option><option>captions</option><option>record</option></select></label>
+<label>Request ID for this attempt <input id="request"></label><button id="run">Run</button>
+<label>Job reference <input id="job"></label><button id="follow">Follow existing job</button><button id="stop">Stop recording</button><button id="cancel">Cancel job</button>
+<p id="state" role="status">No job selected</p><div id="preview"></div><pre id="result"></pre>
+<script>
+const el=id=>document.getElementById(id);let timer;
+el('request').value=crypto.randomUUID();
+async function api(method,path,body){const response=await fetch(el('base').value.replace(/\/$/,'')+path,{method,headers:{Authorization:'Bearer '+el('token').value,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});if(!response.ok)throw Error('HTTP '+response.status);return response.json()}
+async function action(table,name,id,values={}){const rows=await api('POST','/action/'+table+'/'+name,{attributes:{[table+'_id']:id,...values}});const receipt=rows.find(row=>row.ResponseType==='media.job')?.Attributes;if(!receipt?.reference_id)throw Error('Action returned no job receipt');return receipt}
+function preview(files){el('preview').replaceChildren();for(const file of files||[]){if(file.type==='image/jpeg'&&file.file?.startsWith('data:image/jpeg;base64,')&&file.file.length<6*1024*1024){const img=document.createElement('img');img.src=file.file;img.alt='Authorized captured frame';el('preview').append(img)}}}
+async function poll(){const row=(await api('GET','/api/media_job/'+el('job').value)).data.attributes;el('state').textContent=row.operation+': '+row.state;const result=row.result||{};preview(result.file);el('result').textContent=JSON.stringify({...row,result:{...result,file:result.file?.map(({name,type,size})=>({name,type,size}))}},null,2);if(row.state!=='pending')clearInterval(timer)}
+async function follow(){clearInterval(timer);await poll();timer=setInterval(()=>poll().catch(error=>{clearInterval(timer);el('state').textContent=error.message}),1000)}
+el('run').onclick=async()=>{try{const table=el('table').value,operation=el('operation').value;if((table==='document'&&operation!=='transcribe')||(operation==='captions'&&table!=='rtc_stream')||(operation==='record'&&table!=='rtc_session'))throw Error('Select a source supported by this operation');el('job').value=(await action(table,operation,el('source').value,{request_id:el('request').value})).reference_id;await follow()}catch(error){el('state').textContent=error.message}};
+el('follow').onclick=()=>follow().catch(error=>el('state').textContent=error.message);
+for(const name of ['stop','cancel'])el(name).onclick=async()=>{try{await action('media_job',name,el('job').value);await poll()}catch(error){el('state').textContent=error.message}};
+window.addEventListener('pagehide',()=>clearInterval(timer));
+</script><script src="auth.js"></script></html>

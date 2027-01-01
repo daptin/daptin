@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"net/http"
+	"os"
+	"runtime"
 	"sort"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/daptin/server/permission"
 	"github.com/daptin/daptin/server/resource"
+	"github.com/daptin/daptin/server/rtc"
 	"github.com/gin-gonic/gin"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -420,7 +423,7 @@ func statisticsAdministratorMiddleware(db database.DatabaseConnection, userResou
 	}
 }
 
-func CreateStatisticsHandler(db database.DatabaseConnection, olricDb *olric.EmbeddedClient, localOlricAddr string, userResource *resource.DbResource) func(*gin.Context) {
+func CreateStatisticsHandler(db database.DatabaseConnection, olricDb *olric.EmbeddedClient, localOlricAddr string, userResource *resource.DbResource, rtcStatus func(context.Context) rtc.ConfigurationStatus) func(*gin.Context) {
 	authorize := statisticsAdministratorMiddleware(db, userResource)
 	return func(c *gin.Context) {
 		authorize(c)
@@ -428,6 +431,22 @@ func CreateStatisticsHandler(db database.DatabaseConnection, olricDb *olric.Embe
 			return
 		}
 		stats := make(map[string]interface{})
+		if rtcStatus != nil {
+			stats["rtc"] = rtcStatus(c.Request.Context())
+		}
+		// Cheap current-process samples are independent of the cached host scan.
+		var memory runtime.MemStats
+		runtime.ReadMemStats(&memory)
+		self := map[string]interface{}{"pid": os.Getpid(), "go": runtime.Version(), "logical_cpus": runtime.NumCPU(), "goroutines": runtime.NumGoroutine(), "heap_alloc_bytes": memory.HeapAlloc, "heap_objects": memory.HeapObjects, "num_gc": memory.NumGC, "stack_inuse_bytes": memory.StackInuse}
+		if p, e := process.NewProcess(int32(os.Getpid())); e == nil {
+			if usage, e := p.Times(); e == nil {
+				self["cpu_seconds"] = usage.User + usage.System
+			}
+			if usage, e := p.MemoryInfo(); e == nil {
+				self["rss_bytes"] = usage.RSS
+			}
+		}
+		stats["runtime"] = self
 
 		// Web stats
 		stats["web"] = Stats.Data()

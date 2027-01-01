@@ -431,9 +431,11 @@ func (a AdminMapType) UnmarshalBinary(data []byte) error {
 }
 
 func GetAdminReferenceIdWithTransaction(transaction *sqlx.Tx) map[uuid.UUID]bool {
+	cacheCtx, cancelCache := context.WithTimeout(context.Background(), permissionCacheTimeout)
+	defer cancelCache()
 	adminMap := make(AdminMapType)
 	if OlricCache != nil {
-		cacheValueGet, err := OlricCache.Get(context.Background(), "administrator_reference_id")
+		cacheValueGet, err := OlricCache.Get(cacheCtx, "administrator_reference_id")
 
 		if err == nil {
 			cacheValueGet.Scan(&adminMap)
@@ -447,13 +449,15 @@ func GetAdminReferenceIdWithTransaction(transaction *sqlx.Tx) map[uuid.UUID]bool
 	}
 
 	if OlricCache != nil && userRefId != nil {
-		err := OlricCache.Put(context.Background(), "administrator_reference_id", adminMap, olric.EX(5*time.Minute), olric.NX())
+		err := OlricCache.Put(cacheCtx, "administrator_reference_id", adminMap, olric.EX(5*time.Minute), olric.NX())
 		CheckErr(err, "[257] Failed to cache admin reference ids")
 	}
 	return adminMap
 }
 
 func IsAdminWithTransaction(userReferenceId *auth.SessionUser, transaction *sqlx.Tx) bool {
+	cacheCtx, cancelCache := context.WithTimeout(context.Background(), permissionCacheTimeout)
+	defer cancelCache()
 	if userReferenceId == nil {
 		return false
 	}
@@ -469,7 +473,7 @@ func IsAdminWithTransaction(userReferenceId *auth.SessionUser, transaction *sqlx
 	// Only cache denials. A cached administrator grant can outlive a
 	// committed membership removal, including on a different server.
 	if OlricCache != nil {
-		if value, err := OlricCache.Get(context.Background(), key); err == nil && value != nil {
+		if value, err := OlricCache.Get(cacheCtx, key); err == nil && value != nil {
 			if allowed, err := value.Bool(); err == nil && !allowed {
 				return false
 			}
@@ -482,7 +486,7 @@ func IsAdminWithTransaction(userReferenceId *auth.SessionUser, transaction *sqlx
 		return true
 	}
 	if OlricCache != nil {
-		OlricCache.Put(context.Background(), key, false, olric.EX(2*time.Minute), olric.NX())
+		OlricCache.Put(cacheCtx, key, false, olric.EX(2*time.Minute), olric.NX())
 	}
 	//CheckErr(err, "[327] Failed to set admin id value in olric cache")
 	return false

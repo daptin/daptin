@@ -1,12 +1,43 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/go-redis/redis/v8"
 )
+
+func TestOlricPeerReadReturnsBeforeRoutingRefresh(t *testing.T) {
+	// Like a SIGSTOPed member, the listener completes the TCP handshake but
+	// never answers. Exercise the effective retry policy after Olric sanitizes
+	// its config and go-redis applies its own defaults.
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg := newOlricConfig("local")
+	if err := cfg.Sanitize(); err != nil {
+		t.Fatal(err)
+	}
+	opts := cfg.Client.RedisOptions()
+	opts.Addr = listener.Addr().String()
+	peer := redis.NewClient(opts)
+	defer peer.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.RoutingTablePushInterval)
+	defer cancel()
+	start := time.Now()
+	err = peer.Ping(ctx).Err()
+	var timeout net.Error
+	if time.Since(start) >= cfg.RoutingTablePushInterval || !errors.As(err, &timeout) || !timeout.Timeout() {
+		t.Fatalf("silent peer must time out before the routing refresh, got %v (context %v)", err, ctx.Err())
+	}
+}
 
 func TestOlricListenerAddress(t *testing.T) {
 	for _, test := range []struct {

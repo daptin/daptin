@@ -39,7 +39,10 @@ when needed, and size Daptin's route limits for the aggregate proxy traffic.
 The default is 500 requests in each one-second UTC window. When Olric is
 available, nodes share counters through the `http-rate-limit` DMap and entries
 have a two-second TTL. If Olric initialization or increment fails, the request
-uses a process-local counter for that node.
+uses a process-local counter for that node. Coordination has a 100 ms deadline,
+so an unresponsive member cannot hold an HTTP request through repeated socket
+timeouts. This operational fallback does not bypass database-backed metering
+quotas.
 During Olric membership changes, nodes can briefly use different routing tables;
 this limiter is operational protection, not a durable customer quota. Use
 metering for account-level limits.

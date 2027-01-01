@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/doug-martin/goqu/v9"
+	"github.com/doug-martin/goqu/v9/exp"
 
 	"github.com/artpar/api2go/v2"
 	"github.com/buraksezer/olric"
@@ -178,14 +179,20 @@ func (dbResource *DbResource) GetObjectPermissionByReferenceId(objectType string
 // The caller supplies an active transaction, including when Olric is enabled.
 // Use GetRowPermissionWithTransaction when the row may be a usergroup.
 func GetObjectPermissionByReferenceIdWithTransaction(objectType string, referenceId daptinid.DaptinReferenceId, transaction *sqlx.Tx) permission.PermissionInstance {
+	return loadObjectPermission(objectType, referenceId, transaction, OlricCache)
+}
+
+func loadObjectPermission(objectType string, referenceId daptinid.DaptinReferenceId, transaction *sqlx.Tx, cache olric.DMap) permission.PermissionInstance {
+	cacheCtx, cancelCache := context.WithTimeout(context.Background(), permissionCacheTimeout)
+	defer cancelCache()
 
 	cacheKey := fmt.Sprintf("object-permission-%v-%v", objectType, referenceId)
 	// Use the same durable authority as the action definition for its grants.
-	useCache := OlricCache != nil && objectType != "action"
+	useCache := cache != nil && objectType != "action"
 
 	if useCache {
 
-		cachedValue, err := OlricCache.Get(context.Background(), cacheKey)
+		cachedValue, err := cache.Get(cacheCtx, cacheKey)
 		if err == nil && cachedValue != nil {
 			var pi permission.PermissionInstance
 			if err := cachedValue.Scan(&pi); err == nil {
@@ -251,7 +258,7 @@ func GetObjectPermissionByReferenceIdWithTransaction(objectType string, referenc
 	}
 	if objectResource == nil || !objectResource.tableInfo.IsJoinTable ||
 		CRUD_MAP[fmt.Sprintf("%s_%s_id_has_usergroup_usergroup_id", objectType, objectType)] != nil {
-		perm.UserGroupId = GetObjectGroupsByObjectIdWithTransaction(objectType, i, transaction)
+		perm.UserGroupId = loadObjectGroups(objectType, i, transaction, cache)
 	}
 
 	perm.Permission = auth.AuthPermission(resultObject["permission"].(int64))
@@ -264,7 +271,7 @@ func GetObjectPermissionByReferenceIdWithTransaction(objectType string, referenc
 	}
 
 	if useCache {
-		cachePutErr := OlricCache.Put(context.Background(), cacheKey, perm, olric.EX(5*time.Minute), olric.NX())
+		cachePutErr := cache.Put(cacheCtx, cacheKey, perm, olric.EX(5*time.Minute), olric.NX())
 		CheckErr(cachePutErr, "[374] failed to store object permission in cache")
 	}
 
@@ -399,16 +406,22 @@ func (dbResource *DbResource) GetObjectPermissionByIdWithTransaction(objectType 
 	return perm
 }
 
+// Permission caches are optional accelerators. A failed partition must not hold
+// SQL transactions through repeated socket timeouts; reads retain SQL authority.
+const permissionCacheTimeout = 100 * time.Millisecond
+
 var OlricCache olric.DMap
 
 // InvalidateObjectPermissionCache removes the cached PermissionInstance for a specific object,
 // forcing the next access to re-fetch from the database.
 func InvalidateObjectPermissionCache(objectType string, referenceId daptinid.DaptinReferenceId) {
+	cacheCtx, cancelCache := context.WithTimeout(context.Background(), permissionCacheTimeout)
+	defer cancelCache()
 	if OlricCache == nil {
 		return
 	}
 	cacheKey := fmt.Sprintf("object-permission-%v-%v", objectType, referenceId)
-	_, err := OlricCache.Delete(context.Background(), cacheKey)
+	_, err := OlricCache.Delete(cacheCtx, cacheKey)
 	if err != nil {
 		log.Warnf("failed to invalidate object permission cache for %s: %v", cacheKey, err)
 	}
@@ -416,11 +429,13 @@ func InvalidateObjectPermissionCache(objectType string, referenceId daptinid.Dap
 
 // InvalidateObjectGroupsCache removes the cached group permissions for a specific object.
 func InvalidateObjectGroupsCache(objectType string, objectId int64) {
+	cacheCtx, cancelCache := context.WithTimeout(context.Background(), permissionCacheTimeout)
+	defer cancelCache()
 	if OlricCache == nil {
 		return
 	}
 	cacheKey := fmt.Sprintf("object-groups-%v-%v", objectType, objectId)
-	_, err := OlricCache.Delete(context.Background(), cacheKey)
+	_, err := OlricCache.Delete(cacheCtx, cacheKey)
 	if err != nil {
 		log.Warnf("failed to invalidate object groups cache for %s: %v", cacheKey, err)
 	}
@@ -441,15 +456,17 @@ func InvalidateObjectUsergroupRelationPermissionCaches(objectType string, object
 // InvalidateAdminCacheForUser removes both the bulk administrator reference ID cache
 // and the per-user admin status cache, forcing re-evaluation from the database.
 func InvalidateAdminCacheForUser(userReferenceId daptinid.DaptinReferenceId) {
+	cacheCtx, cancelCache := context.WithTimeout(context.Background(), permissionCacheTimeout)
+	defer cancelCache()
 	if OlricCache == nil {
 		return
 	}
-	_, err := OlricCache.Delete(context.Background(), "administrator_reference_id")
+	_, err := OlricCache.Delete(cacheCtx, "administrator_reference_id")
 	if err != nil {
 		log.Warnf("failed to invalidate administrator_reference_id cache: %v", err)
 	}
 	key := "admin." + string(userReferenceId[:])
-	_, err = OlricCache.Delete(context.Background(), key)
+	_, err = OlricCache.Delete(cacheCtx, key)
 	if err != nil {
 		log.Warnf("failed to invalidate admin cache for user: %v", err)
 	}
@@ -699,13 +716,19 @@ func (dbResource *DbResource) GetObjectGroupsByObjectId(objType string, objectId
 }
 
 func GetObjectGroupsByObjectIdWithTransaction(objectType string, objectId int64, transaction *sqlx.Tx) auth.GroupPermissionList {
+	return loadObjectGroups(objectType, objectId, transaction, OlricCache)
+}
+
+func loadObjectGroups(objectType string, objectId int64, transaction *sqlx.Tx, cache olric.DMap) auth.GroupPermissionList {
+	cacheCtx, cancelCache := context.WithTimeout(context.Background(), permissionCacheTimeout)
+	defer cancelCache()
 
 	cacheKey := fmt.Sprintf("object-groups-%v-%v", objectType, objectId)
-	useCache := OlricCache != nil && objectType != "action"
+	useCache := cache != nil && objectType != "action"
 
 	if useCache {
 
-		cachedValue, err := OlricCache.Get(context.Background(), cacheKey)
+		cachedValue, err := cache.Get(cacheCtx, cacheKey)
 		if err == nil {
 			var res auth.GroupPermissionList
 			err = cachedValue.Scan(&res)
@@ -779,7 +802,7 @@ func GetObjectGroupsByObjectIdWithTransaction(objectType string, objectId int64,
 	}
 
 	if useCache {
-		cachePutErr := OlricCache.Put(context.Background(), cacheKey, groupPermissionList, olric.EX(30*time.Second), olric.NX())
+		cachePutErr := cache.Put(cacheCtx, cacheKey, groupPermissionList, olric.EX(30*time.Second), olric.NX())
 		CheckErr(cachePutErr, "[996] failed to store config value in cache [%v]", cacheKey)
 	}
 
@@ -2449,6 +2472,20 @@ func readCalendarReceipt(key string, locked bool, tx *sqlx.Tx) (requestHash, rec
 // lockRowByWhereWithTransaction keeps a resource row stable until its mutation
 // completes. SQLite needs a write to acquire its transaction-wide writer lock.
 func (dbResource *DbResource) lockRowByWhereWithTransaction(transaction *sqlx.Tx, where goqu.Ex) error {
+	return dbResource.lockRowWithWait(transaction, where, goqu.Wait)
+}
+
+// Bound the lifetime of a PostgreSQL row lock if its client is suspended.
+// pg_settings reports this setting in milliseconds. Preserve stricter server
+// limits and scope the change to the current transaction.
+func limitPostgresTransactionIdle(tx *sqlx.Tx, limit time.Duration) error {
+	var applied string
+	return tx.QueryRowx(`SELECT set_config(name,
+		LEAST(NULLIF(setting::bigint, 0), $1::bigint)::text, true)
+		FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'`, limit.Milliseconds()).Scan(&applied)
+}
+
+func (dbResource *DbResource) lockRowWithWait(transaction *sqlx.Tx, where goqu.Ex, wait exp.WaitOption) error {
 	table := dbResource.model.GetTableName()
 	if isSQLiteDriver(transaction.DriverName()) {
 		query, args, err := statementbuilder.Squirrel.Update(table).Prepared(true).
@@ -2460,7 +2497,7 @@ func (dbResource *DbResource) lockRowByWhereWithTransaction(transaction *sqlx.Tx
 		return err
 	}
 	query, args, err := statementbuilder.Squirrel.Select("reference_id").Prepared(true).
-		From(table).Where(where).ForUpdate(goqu.Wait).ToSQL()
+		From(table).Where(where).ForUpdate(wait).ToSQL()
 	if err != nil {
 		return err
 	}
@@ -2545,6 +2582,33 @@ func GetLimitedReferenceIdByWhereClauseWithTransaction(typeName string, transact
 		return nil, errors.New("reference ID lookup limit must be positive")
 	}
 	return getReferenceIdByWhereClauseWithTransaction(typeName, transaction, limit, queries...)
+}
+
+// getLockedReferenceIdsWithTransaction performs a bounded current read after a
+// parent resource lock. Locking reads also avoid an older MySQL action snapshot
+// when checking admission capacity or an idempotency key.
+func getLockedReferenceIdsWithTransaction(table string, tx *sqlx.Tx, limit uint, where goqu.Ex) ([]daptinid.DaptinReferenceId, error) {
+	if limit == 0 {
+		return nil, errors.New("locked reference lookup requires a limit")
+	}
+	query, args, err := statementbuilder.Squirrel.Select("reference_id").Prepared(true).From(table).Where(where).Limit(limit).ForUpdate(goqu.Wait).ToSQL()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Queryx(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	refs := []daptinid.DaptinReferenceId{}
+	for rows.Next() {
+		var ref daptinid.DaptinReferenceId
+		if err := rows.Scan(&ref); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
 }
 
 // GetLimitedOrderedRowsWithTransaction reads a bounded, ordered set of resource
@@ -3507,4 +3571,52 @@ func (dbResource *DbResource) GetFileFromLocalCloudStore(tableName string, colum
 		resp = append(resp, newFileItem)
 	}
 	return resp, nil
+}
+
+// getRTCLockedRow returns a current raw row after the resource parent lock,
+// including MySQL transactions that established an earlier action snapshot.
+func getRTCLockedRow(table string, ref daptinid.DaptinReferenceId, tx *sqlx.Tx) (map[string]interface{}, error) {
+	query, args, err := statementbuilder.Squirrel.Select("*").Prepared(true).From(table).Where(goqu.Ex{"reference_id": ref[:]}).ForUpdate(goqu.Wait).ToSQL()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Queryx(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	values, err := RowsToMap(rows, table)
+	if err != nil {
+		return nil, err
+	}
+	if len(values) != 1 {
+		return nil, sql.ErrNoRows
+	}
+	return values[0], nil
+}
+
+// getRTCFencedSessionReferences bounds reconciliation across the persisted
+// owner relation, including rooms that nobody rejoins after an owner crash.
+func getRTCFencedSessionReferences(tx *sqlx.Tx, now time.Time) ([]string, error) {
+	query, args, err := statementbuilder.Squirrel.Select(goqu.I("rtc_session.reference_id")).Prepared(true).From("rtc_session").
+		InnerJoin(goqu.T("rtc_owner"), goqu.On(goqu.I("rtc_session.rtc_owner_id").Eq(goqu.I("rtc_owner.id")))).
+		Where(goqu.I("rtc_session.state").Neq("closed"), goqu.Or(goqu.I("rtc_session.generation").Neq(goqu.I("rtc_owner.generation")), goqu.I("rtc_owner.lease_until").Lte(now))).
+		Order(goqu.I("rtc_owner.lease_until").Asc(), goqu.I("rtc_session.id").Asc()).Limit(128).ToSQL()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Queryx(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	refs := []string{}
+	for rows.Next() {
+		var value interface{}
+		if err = rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		refs = append(refs, daptinid.InterfaceToDIR(value).String())
+	}
+	return refs, rows.Err()
 }

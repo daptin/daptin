@@ -27,6 +27,10 @@ build tags or environment flags.
 
 ## Writing an HTTP E2E test
 
+For the WebRTC transport, quota, lifecycle, cluster and application gates, use
+[WebRTC production qualification](../../wiki/WebRTC-Qualification.md). Its runner
+reuses the fixtures below and retains JSON test results, race and fuzz evidence.
+
 Use the shared setup in `cmd/daptin/e2e_harness_test.go`:
 
 ```go
@@ -44,8 +48,29 @@ The fixture chooses distinct HTTP, HTTPS, and Olric ports, creates an isolated
 SQLite database and storage directory, waits for readiness, and stops the
 process through `t.Cleanup`. It also skips unless `DAPTIN_REAL_E2E=1`. Use
 the lower-level `startTransportE2EDaptin` only for restarts, multi-node tests,
-or a database shared across processes. Keep setup through Daptin resources and
-relationships; do not insert fixture data with SQL.
+or a database shared across processes. The Olric pair allocator probes the
+child's IPv4 loopback sockets: cache TCP and membership TCP/UDP. It releases
+all probes before returning and records both ports in the fixture's used set.
+A shared allocator also excludes ports held by other fixtures in the same test
+process until cleanup stops their children. This covers delayed cluster starts
+and the listener gap during exec replacement. These checks do not reserve
+kernel sockets against unrelated processes or separate `go test` invocations.
+Startup bind failures remain test failures. Keep setup through Daptin resources
+and relationships; do not insert fixture data with SQL.
+
+For intermittent startup or restart failures, set
+`DAPTIN_E2E_DIAGNOSTICS=/absolute/private/directory`. The shared fixture retains
+the child log, exit state and available `lsof`/`netstat` socket evidence even
+when startup fails. Failed restart probes include a bounded history of HTTP
+status, response body, connection endpoints and elapsed time. The two-minute
+restart deadline and drain-then-ready assertion remain in force.
+On failure only, diagnostic mode sends SIGQUIT to a still-running disposable
+child process group to obtain Go stacks before normal cleanup. The artifact
+records whether this diagnostic signal caused the exit; exit status 2 after
+the dump is not evidence of an earlier crash. Files use mode 0600 and redact
+private keys and bearer/query tokens; keep the directory private because logs
+and stacks may contain application data. Without this option, failures still
+print the child log and process exit state, but do not request stacks.
 
 The older `server_test.go`, WebSocket, and Yjs tests share an in-process server
 on port 6337. They remain in the ordinary suite; use the isolated fixture for
@@ -485,3 +510,8 @@ Membership failures are recorded as test failures while observation continues.
 A process that exits or fails to replace exactly once stops the experiment;
 successful HTTP readiness alone does not qualify cluster convergence. Use
 `-run '^TestAgentClusterReliabilityRealE2E$' -timeout=30m` for this case.
+
+Browser/native TURN qualification and the bounded capacity harness are opt-in;
+see [browser, network and soak commands](../../wiki/WebRTC-Qualification.md#browser-native-turn-and-five-minute-soak).
+For the end-user walkthrough, deployment and application recipes, start with
+[WebRTC applications](../../wiki/WebRTC-Applications.md).

@@ -7,6 +7,7 @@ import (
 	"github.com/daptin/daptin/server/agent"
 	"github.com/daptin/daptin/server/hostswitch"
 	"github.com/daptin/daptin/server/llm"
+	"github.com/daptin/daptin/server/media"
 	"github.com/daptin/daptin/server/resource"
 	log "github.com/sirupsen/logrus"
 )
@@ -22,6 +23,8 @@ type actionPerformerDependencies struct {
 	llmGateway                   *llm.Gateway
 	mailStatusSnapshot           func() interface{}
 	agentService                 *agent.Service
+	rtcService                   func() *resource.RTCService
+	mediaService                 *media.Service
 	restart                      *resource.RuntimeRestart
 }
 
@@ -37,6 +40,12 @@ func getActionPerformers(deps actionPerformerDependencies) []actionresponse.Acti
 
 	performers := make([]actionresponse.ActionPerformerInterface, 0)
 	performers = append(performers, actions.NewDocumentActionPerformers()...)
+	for _, control := range []struct{ table, name string }{{"rtc_room", "join"}, {"rtc_room", "close"}, {"rtc_session", "close"}, {"rtc_session", "publish"}, {"rtc_session", "subscribe"}, {"rtc_stream", "mute"}, {"rtc_stream", "unmute"}, {"rtc_stream", "unpublish"}, {"rtc_sub", "unsubscribe"}, {"rtc_room", "kick"}, {"rtc_room", "unpublish"}, {"rtc_session", "bind"}, {"rtc_link", "unbind"}, {"rtc_session", "send_file"}, {"rtc_file", "cancel"}, {"rtc_sub", "quality"}, {"rtc_session", "connect"}, {"rtc_session", "disconnect"}, {"rtc_session", "share"}, {"rtc_src", "start"}, {"rtc_src", "stop"}} {
+		performers = append(performers, resource.NewRTCAction(deps.rtcService, control.table, control.name))
+	}
+	for _, control := range []struct{ table, name string }{{"rtc_session", "snapshot"}, {"rtc_session", "observe"}, {"rtc_session", "transcribe"}, {"document", "transcribe"}, {"rtc_stream", "snapshot"}, {"rtc_stream", "observe"}, {"rtc_stream", "transcribe"}, {"rtc_stream", "captions"}, {"media_job", "process"}, {"media_job", "cancel"}, {"media_job", "stop"}, {"rtc_session", "record"}} {
+		performers = append(performers, media.NewAction(deps.mediaService, control.table, control.name))
+	}
 	performers = append(performers, resource.NewSchemaUploadAction(schemaInstaller(cruds, configStore), cruds["world"]), schemaValidationAction{})
 	performers = append(performers, resource.NewRequireCurrentMembershipAction())
 	performers = append(performers, resource.NewCalendarShareAction(cruds))

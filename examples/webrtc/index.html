@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daptin conference and screen sharing</title>
+<style>
+body{font:16px system-ui;max-width:1040px;margin:2rem auto;padding:0 1rem;color:#18302c;background:#f5f8f6}label{display:block;margin:.8rem 0}input{padding:.5rem}input[type=text],input[type=password]{width:min(90%,620px)}button{padding:.6rem;margin:.3rem}video{width:300px;background:#142c28}#videos{display:flex;flex-wrap:wrap;gap:1rem}pre{white-space:pre-wrap;background:white;padding:1rem;max-height:14rem;overflow:auto}
+</style>
+<p><a href="applications.html">Start here: application scenarios and setup</a> · <a href="evidence.html">Snapshots, decisions and transcription</a></p>
+<p><a href="data.html">Application DataChannels and file transfer</a></p>
+<p><a href="broadcast.html">Recording and WHIP/WHEP broadcast</a></p>
+<p><a href="peer.html">Direct peer file exchange</a></p>
+<h1>Daptin conference and screen sharing</h1>
+<p>Publish camera or screen tracks, then selectively subscribe to permitted streams. A viewer can join without capture. Every operation uses ordinary Daptin actions and resource permissions.</p>
+<label>API URL <input id="base" type="text" value="http://localhost:6336"></label>
+<label>Daptin JWT <input id="token" type="password" autocomplete="off"></label>
+<label>Room reference <input id="room" type="text"></label><button id="create">Create enabled room</button><button id="invite">Copy room invitation</button>
+<details id="sharing"><summary>Team sharing setup</summary><label>Team group reference, for sharing this room and your publications <input id="group" type="text"></label><p>Your administrator supplies this reference. Invitations do not grant membership.</p></details>
+<label><input id="camera" type="checkbox"> Camera and microphone</label><label><input id="screen" type="checkbox"> Share screen</label>
+<label><input id="simulcast" type="checkbox"> Publish two VP8 quality layers (150 kbps / 1.5 Mbps)</label>
+<label>Connection <select id="network"><option value="auto">Automatic</option><option value="relay-udp">TURN only — UDP</option><option value="relay-tcp">TURN only — TCP</option><option value="relay-tls">TURN only — TLS</option></select></label>
+<button id="start">Join</button><button id="addcamera" disabled>Publish camera</button><button id="addscreen" disabled>Publish screen</button><button id="stop" disabled>Leave</button><button id="refresh" disabled>Refresh permitted streams</button>
+<p>Play remote audio using the audio controls. Local preview stays muted.</p><div id="videos"><video id="local" autoplay playsinline muted></video></div>
+<p id="status" role="status">Not connected</p><details><summary>Connection details</summary><pre id="networkstats" aria-label="Connection diagnostics"></pre></details><div id="streams"></div><pre id="captions" aria-live="polite"></pre><pre id="log" aria-live="polite"></pre>
+<script>
+const el=id=>document.getElementById(id), base=()=>el('base').value.replace(/\/$/,'');
+let pc,ws,local,session,revision=0,negotiating=false,wantOffer=false,candidates=[],poller,statsPoller,cleanupPromise;
+const subscriptions=new Map(),captionJobs=new Map(),localPublications=new Map(),remoteVideos=new Map();
+const log=text=>{el('log').textContent+=`${new Date().toLocaleTimeString()} ${text}\n`;el('log').scrollTop=el('log').scrollHeight};
+async function api(method,path,body){const r=await fetch(base()+path,{method,headers:{Authorization:`Bearer ${el('token').value}`,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});if(!r.ok)throw Error(`${r.status} ${await r.text()}`);return r.status===204?null:r.json()}
+async function action(table,name,id,attrs={}){const values=await api('POST',`/action/${table}/${name}`,{attributes:{[table+'_id']:id,...attrs}});const value=values.find(v=>v.ResponseType?.startsWith('rtc.')||v.ResponseType==='media.job')?.Attributes;if(!value?.reference_id)throw Error('Action returned no receipt');return value}
+async function share(table,id){if(el('group').value){const permission=16384+32768+1048576+(table==='rtc_room'?524288:0);await api('POST',`/api/${table}/${id}/relationships/usergroup_id`,{data:[{type:'usergroup',id:el('group').value,attributes:{permission}}]})}}
+function signal(value){ws.send(JSON.stringify({version:1,revision,...value}))}
+async function offer(){if(!pc||pc.signalingState!=='stable'||negotiating){wantOffer=true;return}negotiating=true;wantOffer=false;revision++;const value=await pc.createOffer();await pc.setLocalDescription(value);signal({type:'offer',id:crypto.randomUUID(),sdp:value.sdp})}
+function cleanup(){if(cleanupPromise)return cleanupPromise;cleanupPromise=finishCleanup().finally(()=>{cleanupPromise=null});return cleanupPromise}
+async function finishCleanup(){clearInterval(poller);clearInterval(statsPoller);for(const id of captionJobs.values()){try{await action('media_job','cancel',id)}catch(e){log(e.message)}}captionJobs.clear();if(ws?.readyState===WebSocket.OPEN)signal({type:'close'});ws?.close();pc?.close();local?.getTracks().forEach(t=>t.stop());if(session){try{await action('rtc_session','close',session)}catch(e){log(e.message)}}session=null;el('addcamera').disabled=true;el('addscreen').disabled=true;subscriptions.clear();localPublications.clear();for(const video of remoteVideos.values())video.remove();remoteVideos.clear();el('streams').replaceChildren();el('start').disabled=false;el('stop').disabled=true;el('refresh').disabled=true;el('status').textContent='Not connected'}
+function connectionOptions(servers){
+ const profile=el('network').value;
+ if(profile==='auto')return {iceServers:servers,bundlePolicy:'max-bundle'};
+ const selected=servers.map(server=>({...server,urls:(Array.isArray(server.urls)?server.urls:[server.urls]).filter(url=>profile==='relay-tls'?url.startsWith('turns:'):url.startsWith('turn:')&&url.includes('transport='+profile.slice(6)))})).filter(server=>server.urls.length);
+ if(!selected.length)throw Error('The backend has no TURN server for this connection profile');
+ return {iceServers:selected,iceTransportPolicy:'relay',bundlePolicy:'max-bundle'};
+}
+async function networkStats(){
+ const current=pc;if(!current)return;
+ const report=await current.getStats();if(pc!==current)return;let pair;
+ for(const stat of report.values())if(stat.type==='transport'&&stat.selectedCandidatePairId)pair=report.get(stat.selectedCandidatePairId);
+ if(!pair)for(const stat of report.values())if(stat.type==='candidate-pair'&&stat.state==='succeeded'&&stat.nominated)pair=stat;
+ const incoming=[...report.values()].filter(stat=>stat.type==='inbound-rtp').map(stat=>({kind:stat.kind,bytes:stat.bytesReceived,packets:stat.packetsReceived,lost:stat.packetsLost,jitter_seconds:stat.jitter,frames_decoded:stat.framesDecoded}));
+ const local=pair&&report.get(pair.localCandidateId),remote=pair&&report.get(pair.remoteCandidateId);
+ const diagnostics={state:current.connectionState,local_candidate:local?.candidateType,remote_candidate:remote?.candidateType,protocol:local?.protocol,relay_protocol:local?.relayProtocol,rtt_seconds:pair?.currentRoundTripTime,incoming};
+ el('networkstats').textContent=JSON.stringify(diagnostics,null,2);
+}
+
+
+async function publishTracks(media){
+  if(!local)local=new MediaStream();
+  for(const track of media.getTracks()){
+    const encodings=track.kind==='video'&&el('simulcast').checked?[{rid:'l',maxBitrate:150000,scaleResolutionDownBy:2},{rid:'h',maxBitrate:1500000,scaleResolutionDownBy:1}]:null;
+    const values={track_id:track.id,kind:track.kind};
+    if(encodings)values.encodings=JSON.stringify(encodings.map(e=>({rid:e.rid,max_bitrate:e.maxBitrate})));
+    const publication=await action('rtc_session','publish',session,values);
+    local.addTrack(track);localPublications.set(publication.reference_id,track);
+    await share('rtc_stream',publication.reference_id);
+    const sender=encodings?pc.addTransceiver(track,{direction:'sendrecv',streams:[local],sendEncodings:encodings}).sender:pc.addTrack(track,local);
+    if(track.kind==='video')pc.getTransceivers().find(t=>t.sender===sender).setCodecPreferences(RTCRtpSender.getCapabilities('video').codecs.filter(c=>c.mimeType.toLowerCase()==='video/vp8'));
+    track.onended=()=>unpublish(publication.reference_id).catch(e=>log(e.message));
+  }
+  el('local').srcObject=local;
+}
+async function unpublish(id){
+  await action('rtc_stream','unpublish',id);
+  const track=localPublications.get(id),sender=pc.getSenders().find(s=>s.track===track);
+  if(sender)pc.removeTrack(sender);if(track){track.stop();local.removeTrack(track)}
+  localPublications.delete(id);await offer();await refresh();
+}
+async function refresh(){if(!session)return;const query=encodeURIComponent(JSON.stringify([{column:'rtc_room_id',operator:'eq',value:el('room').value}]));const response=await api('GET',`/api/rtc_stream?query=${query}&page[size]=100`);el('streams').replaceChildren();for(const row of response.data){const a=row.attributes;if(a.state==='closed')continue;const line=document.createElement('p');line.append(document.createTextNode(`${a.kind}: ${row.id} (${a.state}) `));const subscribe=document.createElement('button');subscribe.textContent=subscriptions.has(row.id)?'Unsubscribe':'Subscribe';subscribe.onclick=async()=>{try{if(subscriptions.has(row.id)){await action('rtc_sub','unsubscribe',subscriptions.get(row.id));subscriptions.delete(row.id)}else{subscriptions.set(row.id,(await action('rtc_session','subscribe',session,{stream_id:row.id})).reference_id)}await refresh()}catch(e){log(e.message)}};line.append(subscribe);if(a.kind==='video'&&subscriptions.has(row.id)){const quality=document.createElement('select');quality.setAttribute('aria-label','Maximum subscription bitrate');for(const [value,label] of [[150000,'Low bandwidth (150 kbps)'],[2000000,'Up to 2 Mbps']]){const choice=document.createElement('option');choice.value=value;choice.textContent=label;quality.append(choice)}quality.value=2000000;quality.onchange=async()=>{try{await action('rtc_sub','quality',subscriptions.get(row.id),{max_bitrate:Number(quality.value),max_rid:''});log('Subscription quality ceiling updated')}catch(e){log(e.message)}};line.append(quality)}if(localPublications.has(row.id)){const mute=document.createElement('button');mute.textContent=a.state==='muted'?'Unmute':'Mute';mute.onclick=async()=>{try{await action('rtc_stream',a.state==='muted'?'unmute':'mute',row.id);await refresh()}catch(e){log(e.message)}};line.append(mute);const stop=document.createElement('button');stop.textContent='Unpublish';stop.onclick=async()=>{try{await unpublish(row.id)}catch(e){log(e.message)}};line.append(stop)}if(a.kind==='audio'){const caption=document.createElement('button');caption.textContent=captionJobs.has(row.id)?'Stop captions':'Start captions';caption.onclick=async()=>{try{if(captionJobs.has(row.id)){await action('media_job','cancel',captionJobs.get(row.id));captionJobs.delete(row.id)}else{const job=await action('rtc_stream','captions',row.id,{request_id:crypto.randomUUID()});captionJobs.set(row.id,job.reference_id);log(`Caption job ${job.reference_id}`)}await refresh()}catch(e){log(e.message)}};line.append(caption)}el('streams').append(line)}}
+async function captions(){const lines=[];for(const [stream,id] of captionJobs){const row=(await api('GET',`/api/media_job/${id}`)).data.attributes;for(const segment of row.result?.segments||[]){lines.push(`${stream} #${segment.sequence} r${segment.revision}: ${segment.state==='gap'?'[gap] '+segment.gap:(segment.text||'[capturing / transcribing]')}`)}if(row.state!=='pending')lines.push(`Caption job ${id}: ${row.state}`)}el('captions').textContent=lines.join('\n')}
+el('invite').onclick=async()=>{try{const url=new URL(location.href);url.search='';url.searchParams.set('room',el('room').value);await navigator.clipboard.writeText(url.href);log('Invitation copied. Recipients still need their room permissions.')}catch(e){log(e.message)}};
+const invited=new URL(location.href).searchParams.get('room');if(invited&&/^[0-9a-f-]{36}$/i.test(invited))el('room').value=invited;
+el('create').onclick=async()=>{try{const room=await api('POST','/api/rtc_room',{data:{type:'rtc_room',attributes:{name:'Conference',enable:true}}});el('room').value=room.data.id;await share('rtc_room',room.data.id);log(`Room ${room.data.id}`)}catch(e){log(e.message)}};
+el('start').onclick=async()=>{el('start').disabled=true;revision=0;negotiating=false;wantOffer=false;candidates=[];try{const admission=await action('rtc_room','join',el('room').value,{request_id:crypto.randomUUID()});session=admission.reference_id;if(admission.topology==='p2p')throw Error('Use peer.html for this direct room');const url=new URL(base()+admission.signal);url.protocol=url.protocol==='https:'?'wss:':'ws:';url.searchParams.set('token',el('token').value);ws=new WebSocket(url);ws.onclose=()=>{log('Session ended. Join again to reconnect.');cleanup().catch(e=>log(e.message))};ws.onmessage=async event=>{try{const message=JSON.parse(event.data);if(message.type==='ready'){pc=new RTCPeerConnection(connectionOptions(message.ice_servers||[]));pc.onconnectionstatechange=()=>{el('status').textContent=pc?.connectionState||'closed'};pc.onicecandidateerror=e=>log(`ICE server ${e.url||''}: ${e.errorCode} ${e.errorText||''}`);pc.onicecandidate=e=>{if(e.candidate)signal({type:'ice',candidate:e.candidate.toJSON()})};const activePC=pc;pc.ontrack=e=>{if(pc!==activePC||activePC.connectionState==='closed')return;const key=e.track.kind+':'+(e.streams[0]?.id||e.track.id);let video=remoteVideos.get(key);if(!video){video=document.createElement(e.track.kind==='video'?'video':'audio');video.autoplay=e.track.kind==='video';video.playsInline=true;video.controls=true;video.muted=e.track.kind==='video';if(e.track.kind==='video'){video.hidden=true;video.onloadedmetadata=()=>{video.hidden=false}}e.track.onended=()=>{video.remove();remoteVideos.delete(key)};remoteVideos.set(key,video);el('videos').append(video)}video.srcObject=e.streams[0]||new MediaStream([e.track])};pc.createDataChannel('echo');if(el('screen').checked)local=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});else if(el('camera').checked)local=await navigator.mediaDevices.getUserMedia({audio:true,video:true});else local=null;el('local').hidden=!local;if(local)await publishTracks(local);for(let i=0;i<8;i++){pc.addTransceiver('audio',{direction:'recvonly'});pc.addTransceiver('video',{direction:'recvonly'})}await offer();el('stop').disabled=false;el('refresh').disabled=false;el('addcamera').disabled=false;el('addscreen').disabled=false;await refresh();poller=setInterval(()=>captions().catch(e=>log(e.message)),1500);statsPoller=setInterval(()=>networkStats().catch(e=>log(e.message)),1000);log(`Session ${session}`)}else if(message.type==='answer'){await pc.setRemoteDescription({type:'answer',sdp:message.sdp});for(const candidate of candidates)await pc.addIceCandidate(candidate);candidates=[];negotiating=false;if(wantOffer)await offer()}else if(message.type==='negotiate'){await offer()}else if(message.type==='ice'){if(!pc.remoteDescription)candidates.push(message.candidate);else await pc.addIceCandidate(message.candidate)}else if(message.type==='state')log(`Transport ${message.state}`)}catch(e){log(e.message);await cleanup()}}}catch(e){log(e.message);await cleanup()}};
+el('addcamera').onclick=async()=>{try{await publishTracks(await navigator.mediaDevices.getUserMedia({audio:true,video:true}));await offer();await refresh()}catch(e){log(e.message)}};
+el('addscreen').onclick=async()=>{try{await publishTracks(await navigator.mediaDevices.getDisplayMedia({video:true,audio:false}));await offer();await refresh()}catch(e){log(e.message)}};
+el('refresh').onclick=()=>refresh().catch(e=>log(e.message));el('stop').onclick=cleanup;window.addEventListener('pagehide',()=>{ws?.close();pc?.close();local?.getTracks().forEach(t=>t.stop())});
+</script><script src="auth.js"></script></html>

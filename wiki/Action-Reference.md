@@ -1093,6 +1093,10 @@ rolls back the action transaction. `ContinueOnError` is not supported. See
 [Transactional ForEach CRUD outcomes](Custom-Actions.md#transactional-foreach-crud-outcomes)
 for configuration, permission semantics, and examples.
 
+## WebRTC Actions
+
+`rtc_room.join`, `rtc_room.close`, and `rtc_session.close` provide resource-backed RTC admission and lifecycle controls through the normal REST, GraphQL, and scheduled action paths. See [Native WebRTC](WebRTC.md) for inputs, permission requirements, metering, and signaling.
+
 ## Action Performers (Internal)
 
 These are the internal action executors:
@@ -1170,3 +1174,20 @@ Actions can return various response types:
 | `client.redirect` | Redirect browser |
 | `client.file.download` | Trigger file download |
 | `jwt.token` | Return JWT authentication token |
+
+Snapshot, observation, transcription and cancellation actions use durable media jobs. See [Media Workflows](Media-Workflows.md) for the action contracts and harness examples.
+
+Application DataChannels use `rtc_session.bind`, `rtc_link.unbind`,
+`rtc_session.send_file` and `rtc_file.cancel`. See [Application DataChannels](WebRTC-DataChannels.md)
+for their permissions, wire contracts and deterministic harnesses.
+
+Opt-in recording uses `rtc_session.record` and `media_job.stop`/`cancel`.
+[Recording and Broadcast](WebRTC-Recording-Broadcast.md) describes storage, permissions,
+usage and the WHIP/WHEP adapters over the same RTC actions.
+
+`rtc_sub.quality` sets a subscription bitrate and optional declared-layer ceiling
+through the existing RTC permissions. See [adaptive forwarding](WebRTC-Cluster-Forwarding.md).
+
+Direct peer consent uses `rtc_session.share`, `connect` and `disconnect`.
+Configured RTP ingress uses `rtc_src.start` / `stop`, composed from the existing
+join/publish/close actions. See [Direct Peers and RTP Sources](WebRTC-Peers-Sources.md).

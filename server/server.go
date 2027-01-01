@@ -29,7 +29,9 @@ import (
 	"github.com/aviddiviner/gin-limit"
 	"github.com/daptin/daptin/server/auth"
 	"github.com/daptin/daptin/server/database"
+	"github.com/daptin/daptin/server/media"
 	"github.com/daptin/daptin/server/resource"
+	"github.com/daptin/daptin/server/rtc"
 	"github.com/daptin/daptin/server/websockets"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
@@ -155,7 +157,8 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 
 	initConfig.Hostname = hostname
 
-	defaultRouter := gin.Default()
+	defaultRouter := gin.New()
+	defaultRouter.Use(gin.LoggerWithFormatter(httpLogFormatter), gin.Recovery())
 	defaultRouter.Use(requestBodyControllerMiddleware())
 	if hasSynchronousSchemaEvent {
 		defaultRouter.Use(func(c *gin.Context) {
@@ -260,6 +263,16 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 			}
 		}
 	}()
+	if rateLimitClient != nil {
+		// Embedded local-owner lookups may wait on replicas without honoring
+		// caller deadlines. Use the owned cluster client for the same cache so
+		// permission SQL transactions retain their bounded cache I/O budget.
+		permissionCache, cacheErr := rateLimitClient.NewDMap("default-cache")
+		if cacheErr != nil {
+			return nil, fmt.Errorf("initialize permission cache: %w", cacheErr)
+		}
+		resource.OlricCache = permissionCache
+	}
 	rateLimiter := CreateRateLimiterMiddleware(rateConfig, rateCounter)
 
 	defaultRouter.Use(NewCorsMiddleware(corsConfig).CorsMiddlewareFunc)
@@ -420,7 +433,6 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	if err := resource.LoadWorldReferences(db, cruds); err != nil {
 		return nil, fmt.Errorf("load world references: %w", err)
 	}
-	defaultRouter.GET("/statistics", CreateStatisticsHandler(db, olricDb, localOlricAddr, cruds[resource.USER_ACCOUNT_TABLE_NAME]))
 	log.Tracef("Added ResourcesToApi2Go")
 	tablesPubSub, err := cruds["world"].OlricDb.NewPubSub(olric.ToAddress(localOlricAddr))
 	if err != nil {
@@ -632,6 +644,69 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	if err != nil {
 		return nil, fmt.Errorf("initialize agent service: %w", err)
 	}
+	// RTC runs inside this Olric member. Use its current routing and membership
+	// instead of a second client routing snapshot during owner failover.
+	rtcService, err := rtc.NewRuntime(configStore, cruds, certificateManager, olricDb, localOlricAddr)
+	if err != nil {
+		return nil, fmt.Errorf("initialize RTC runtime: %w", err)
+	}
+	rtcTransferred := false
+	defer func() {
+		if !rtcTransferred {
+			drainContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := rtcService.Drain(drainContext); err != nil {
+				log.WithError(err).Error("drain RTC after startup failure")
+			}
+		}
+	}()
+	rtcService.SetWorkerTokenIssuer(func(ctx context.Context, active *auth.SessionUser) (string, error) {
+		tx, err := cruds["user_account"].BeginTransaction(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer tx.Rollback()
+		user, err := cruds["user_account"].MediaSessionUser(active, tx)
+		if err != nil {
+			return "", err
+		}
+		row, _, err := cruds["user_account"].GetSingleRowByReferenceIdWithTransaction("user_account", user.UserReferenceId, nil, tx)
+		if err != nil {
+			return "", err
+		}
+		secret, err := configStore.GetConfigValueFor("jwt.secret", "backend", tx)
+		if err != nil {
+			return "", err
+		}
+		issuer, err := configStore.GetConfigValueFor("jwt.token.issuer", "backend", tx)
+		if err != nil {
+			return "", err
+		}
+		return actions.NewWorkerSessionToken([]byte(secret), issuer, row, time.Now())
+	})
+	defaultRouter.GET("/statistics", CreateStatisticsHandler(db, olricDb, localOlricAddr, cruds[resource.USER_ACCOUNT_TABLE_NAME], rtcService.ConfigurationStatus))
+	RegisterRTCEndpoints(defaultRouter, rtcService.Current, authMiddleware)
+	transaction, err = db.Beginx()
+	if err != nil {
+		return nil, err
+	}
+	mediaConfig, err := media.LoadConfig(configStore, transaction)
+	_ = transaction.Rollback()
+	if err != nil {
+		return nil, fmt.Errorf("load media configuration: %w", err)
+	}
+	mediaService, err := media.New(cruds, rtcService.Current, llmGateway, rateLimitClient, mediaConfig)
+	if err != nil {
+		return nil, fmt.Errorf("initialize media service: %w", err)
+	}
+	mediaTransferred := false
+	defer func() {
+		if !mediaTransferred {
+			drain, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = mediaService.Drain(drain)
+		}
+	}()
 	actionPerformers := getActionPerformers(actionPerformerDependencies{
 		initConfig:                   &initConfig,
 		configStore:                  configStore,
@@ -643,6 +718,8 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 		llmGateway:                   llmGateway,
 		mailStatusSnapshot:           func() interface{} { return mailStatus.snapshot() },
 		agentService:                 agentService,
+		rtcService:                   rtcService.Resources,
+		mediaService:                 mediaService,
 		restart:                      restartState,
 	})
 	initConfig.ActionPerformers = actionPerformers
@@ -796,6 +873,7 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	restartCancel, restartDone := actions.MonitorRuntimeRestart(ctx, restartState, tablesPubSub, restartRequests)
 	workCtx, cancelWork := context.WithCancel(context.WithoutCancel(ctx))
 	agentService.Start(workCtx)
+	rtcService.Start(workCtx)
 	llmGateway.StartBatchProcessing(workCtx)
 	taskScheduler.Start()
 	go websocketServer.Listen()
@@ -814,6 +892,8 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 	log.Printf("Our admin is [%v]", adminEmail)
 
 	llmGatewayTransferred = true
+	rtcTransferred = true
+	mediaTransferred = true
 	rateLimitClientTransferred = true
 	return &Runtime{
 		Handler:                 &hostSwitch,
@@ -834,6 +914,8 @@ func NewRuntime(ctx context.Context, boxRoot http.FileSystem, db database.Databa
 		yjs:                     yjsRuntime,
 		llmGateway:              llmGateway,
 		agentService:            agentService,
+		rtc:                     rtcService,
+		media:                   mediaService,
 		rateLimitClient:         rateLimitClient,
 		tableSubscription:       tableTopicSubscription,
 		integrationSubscription: integrationSubscription,

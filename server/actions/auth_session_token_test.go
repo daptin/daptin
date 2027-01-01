@@ -666,3 +666,17 @@ func testDbResource(t *testing.T, db *sqlx.DB, client *olric.EmbeddedClient, tab
 	}
 	return crud
 }
+
+func TestWorkerSessionTokenUsesAccountVersionAndShortExpiry(t *testing.T) {
+	secret := []byte("worker-session-test")
+	now := time.Now().UTC()
+	ref := uuid.New()
+	raw, err := NewWorkerSessionToken(secret, "issuer", map[string]interface{}{"reference_id": ref, "auth_version": int64(9), "email": "worker@example.test", "groups": []string{"administrators"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := parseTestSessionToken(t, raw, secret)
+	if claims["sub"] != ref.String() || claims[auth.AuthVersionClaim] != float64(9) || claims["exp"] != float64(now.Add(40*time.Second).Unix()) || claims["groups"] != nil {
+		t.Fatalf("incorrect worker claims: %v", claims)
+	}
+}

@@ -316,13 +316,26 @@ func startRateLimitTestNode(t *testing.T, peer string) (string, string, *olric.E
 		t.Fatal(err)
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
-	membershipListener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	// Keep the command port reserved while checking both memberlist sockets.
+	var membershipPort int
+	for attempt := 0; attempt < 100; attempt++ {
+		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			_ = listener.Close()
+			t.Fatal(err)
+		}
+		udp, err := net.ListenPacket("udp4", tcp.Addr().String())
+		_ = tcp.Close()
+		if err == nil {
+			membershipPort = udp.LocalAddr().(*net.UDPAddr).Port
+			_ = udp.Close()
+			break
+		}
 	}
-	membershipPort := membershipListener.Addr().(*net.TCPAddr).Port
-	_ = membershipListener.Close()
+	_ = listener.Close()
+	if membershipPort == 0 {
+		t.Fatal("no TCP/UDP membership port available")
+	}
 
 	started := make(chan struct{})
 	config := olricConfig.New("local")
@@ -355,4 +368,35 @@ func startRateLimitTestNode(t *testing.T, peer string) (string, string, *olric.E
 		_ = embedded.Shutdown(ctx)
 	})
 	return config.MemberlistConfig.Name, net.JoinHostPort(config.BindAddr, strconv.Itoa(membershipPort)), embedded.NewEmbeddedClient()
+}
+
+// A paused member still accepts TCP; it must not hold every HTTP request
+// through the cache client's socket retries before the local limiter can run.
+type stalledRateCounter struct{ olric.DMap }
+
+func (stalledRateCounter) Put(ctx context.Context, _ string, _ interface{}, _ ...olric.PutOption) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(2 * time.Second):
+		return context.DeadlineExceeded
+	}
+}
+func TestRateLimiterStalledMemberUsesBoundedLocalAllowance(t *testing.T) {
+	router := gin.New()
+	router.Use(newTestRateLimiter(RateConfig{Version: "1", Limits: map[string]int{"/rate-test-stall": 1}}, stalledRateCounter{}, false))
+	calls := 0
+	router.GET("/rate-test-stall", func(c *gin.Context) { calls++; c.Status(http.StatusNoContent) })
+	started := time.Now()
+	for _, want := range []int{http.StatusNoContent, http.StatusTooManyRequests} {
+		if got := performRateLimitRequest(router, "example.test", "/rate-test-stall").Code; got != want {
+			t.Fatalf("status=%d want=%d", got, want)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("downstream calls=%d", calls)
+	}
+	if time.Since(started) > time.Second {
+		t.Fatal("cache stall delayed HTTP admission")
+	}
 }

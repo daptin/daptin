@@ -1,0 +1,213 @@
+# Build and operate WebRTC applications
+
+Daptin supplies HTTPS signaling, a Pion SFU, native TURN, resource permissions,
+actions, metering and media workflows in one runtime. Your application defines
+who may join, publish, watch, capture, infer or invoke a command. The browser
+examples are working reference clients; application recipes below compose the
+existing protocols and actions rather than install a second backend.
+
+## Deploy a complete server
+
+Use the normal Daptin database, storage, identity and administrator setup. For a
+single public node, give it a stable public IP and a DNS hostname. On GCP a VM
+behind 1:1 NAT needs both its public and private address in `advertised_ips`.
+Keep the database and Olric cluster ports private. Multiple nodes retain the
+[room ownership and fencing contract](WebRTC-Cluster-Forwarding.md).
+
+1. Enable HTTPS using [Daptin certificates](TLS-Certificates.md). The existing
+   `certificate.generate_acme_certificate` action can issue a trusted certificate
+   when DNS and public HTTP port 80 reach Daptin's challenge handler. Configure
+   `hostname` and `enable_https`, and select your HTTP/HTTPS listener ports at
+   startup. A trusted HTTPS origin is required for browser camera/screen capture
+   outside localhost. TURNS also needs a trusted certificate for its hostname.
+2. Create an encrypted `credential` through the normal resource API, with
+   `content` containing `{"turn_secret":"RANDOM_SECRET_AT_LEAST_32_BYTES"}`.
+   The application never reads this secret. Store the credential's reference.
+3. As administrator, POST the following JSON to `/_config/backend/rtc.config`,
+   POST `true` to `/_config/backend/rtc.enabled`. Settings apply automatically.
+   Replace all example addresses and references:
+
+   ```json
+   {
+     "udp_address":"0.0.0.0:7882",
+     "advertised_ips":["203.0.113.10","10.0.0.2"],
+     "session_seconds":600,
+     "setup_seconds":30,
+     "max_sessions":64,
+     "max_bytes":268435456,
+     "egress_bps":100000000,
+     "origins":["https://rtc.example.com"],
+     "turn":{
+       "public_ip":"203.0.113.10",
+       "hostname":"rtc.example.com",
+       "listen":"0.0.0.0:3478",
+       "tls_listen":"0.0.0.0:5349",
+       "min_port":49160,
+       "max_port":49415,
+       "credential_id":"CREDENTIAL_REFERENCE",
+       "peers":["203.0.113.10/32","10.0.0.2/32"]
+     }
+   }
+   ```
+
+   `public_ip` and `hostname` are persisted backend settings. `hostname` is
+   required when `tls_listen` is enabled; its certificate comes from Daptin's
+   existing certificate manager. Provision the certificate through its normal
+   actions before enabling TLS. Saving settings applies changes through the local
+   RTC lifecycle; listener and policy changes drain this node's admitted calls. No TURN environment variables or SSH access are
+   required. A Config API administrator can read back the same JSON with
+   `GET /_config/backend/rtc.config`.
+
+   For shared-database clusters, each node saves its own `endpoint` and optional
+   TURN address in `/_config/backend/rtc.node.<OLRIC_MEMBER>`. Daptin advertises
+   that node through Olric; peers maintain no endpoint or node-key map. All RTC
+   settings support node overrides and automatic application. New TURN allocations
+   and handshakes use the new addresses/certificate; existing connections remain. The
+   [cluster setup guide](WebRTC-Cluster-Forwarding.md) defines the per-node JSON,
+   advertisement lifecycle and harness commands. All settings use the Config API.
+
+   `turn` is optional. Its secret, bind addresses and allowed peer CIDRs are
+   backend configuration. Unknown settings and invalid bounds retain the last working runtime during refresh and reject startup.
+   `listen` enables TURN client access over UDP and TCP; `tls_listen` adds TLS.
+   All three transports allocate UDP relay sockets. This profile does not offer
+   RFC 6062 TCP peer allocations. A node bounds each admitted session to four
+   relay sockets and bounds accepted control connections by `max_sessions × 4`.
+4. Permit the selected HTTPS port, UDP 7882, UDP/TCP 3478, TCP 5349 and the
+   configured **UDP relay port range** through both cloud and host firewalls.
+   Relay ports must be reachable at the advertised public IP. Size the pool for
+   concurrent allocations; reaching its bound prevents new relay candidates. Allow the server's
+   own public/private addresses as peers for SFU traffic. P2P relay needs explicit
+   CIDRs covering its permitted remote endpoints; the SFU-only example does not
+   authorize arbitrary Internet or private-network destinations. TLS on 5349 is
+   not proof that a network allowing only TCP 443 can connect: choose a reachable
+   port/address allocation for that deployment.
+5. Serve `examples/webrtc` through Daptin itself. An isolated demo server can use
+   the existing `-dashboard /absolute/path/to/examples/webrtc` option. A product
+   normally deploys its client through a permissioned [static subsite](Subsites.md)
+   and [cloud store](Cloud-Storage.md). For a different client origin, configure
+   both normal HTTP CORS and RTC `origins`; they protect different transports.
+
+No coturn or separate signaling server is required for this native profile.
+Daptin opens and drains its TURN listeners with the RTC runtime; configuration
+does not install an operating-system service. Optional external STUN/TURN entries
+remain available under [native WebRTC](WebRTC.md).
+
+Native TURN credentials are issued only with an admitted session and expire with
+it. Allocation and traffic use that session's account, current permission lease,
+room generation and combined byte ceiling. Closing/revoking the session or losing
+coordination stops its relays. TURN is not an anonymous general relay endpoint.
+The TURN adapter forwards encrypted datagrams. SFU media encryption terminates
+at Daptin so authorized server processing can use it; direct P2P endpoints hold
+their own transport keys.
+
+## Configure the application team
+
+Use normal `user_account` ↔ `usergroup` relationships for membership and ordinary
+resource/group grants for access. Grant the required `world` table permissions
+and named action Execute permissions separately. Start with
+[room/publication permissions](WebRTC.md#resources-permissions-and-actions);
+source capture, job operations, model inference, channel invocation and file
+storage each retain their own checks. A room invitation is not an access grant.
+
+For a meeting, the creator needs room Create, room join Execute and session
+Create. A publisher also needs publication Create/Execute and the appropriate
+session/room Refer rights. A viewer needs subscription Create, session Refer,
+stream Peek/Read/Refer and room access. Grant the room's team group
+Peek/Read/Refer/Execute and publications Peek/Read/Refer. Grant stream Execute
+separately to people allowed to capture or process it. Avoid broad guest grants.
+The reference client's team field adds relationship grants only when its signed-in
+account already has permission to share that resource; it cannot add membership
+or grant table/action rights.
+
+Configure `api_plan`, `api_member` and hard `api_quota` limits through the generic
+[metering workflow](API-Metering.md). Native relay adds `rtc_relay_bytes` to the
+same session reservation and terminal usage record. Session `relay_bytes` is a
+backend checkpoint. `max_bytes` bounds accepted media/DataChannel payload plus
+relayed datagram payload, shared across both directions; Outer TURN/STUN control framing and
+IP/TCP headers are excluded. Relayed datagrams retain their inner encrypted
+media and connectivity payloads. A relayed SFU packet contributes once to the relay
+measure and once to the applicable media measure when processed by the SFU.
+These are distinct work measures, not two wire-bandwidth estimates.
+
+Admission reserves the configured maximum for each applicable measure; a hard
+relay quota can therefore deny a join even if the client might later choose a
+direct route. Completion settles observed usage under the admitted account and
+releases unused reservation. Native P2P relay is metered too, while direct P2P
+payload remains opaque. Operational limits and Olric leases do not replace
+customer quotas.
+
+## End-user journey
+
+Open `applications.html` to choose a reference client. Every client offers the
+ordinary Daptin sign-in action and keeps its token in memory. When served by
+Daptin it defaults to the same API origin; change the API URL only for a
+separately configured deployment.
+
+For a first meeting, sign in, open Team sharing setup and enter the authorized
+usergroup reference, create an enabled room, choose camera/microphone or screen,
+and join. The browser prompts for capture consent. Copy the room invitation to a
+teammate. They sign in, join without capture if desired, refresh permitted streams
+and subscribe to audio/video. Audio controls require a user playback gesture on
+browsers that block autoplay. Mute/unmute and subscription bitrate controls invoke
+normal actions. Leave closes the session and stops capture tracks. Reconnect uses
+a fresh admission; a disconnected session is not silently resumed.
+
+The meeting reference client uses `bundlePolicy: "max-bundle"` so its reserved
+receive slots share one ICE/DTLS transport and a bounded relay allocation set.
+Use the same bundled transport profile in derived SFU clients.
+
+Connection details show selected ICE candidate type, relay protocol where exposed,
+RTT, inbound packets/loss/jitter and decoded frames. To diagnose a firewall,
+explicitly try TURN-only UDP, TCP and TLS. That selector filters only server-issued
+ICE URLs; it changes neither backend routing policy nor permission.
+
+## Application scenarios
+
+| Outcome | Native pieces and user workflow | Additional setup or boundary |
+|---|---|---|
+| Calls, consultation, remote teaching | Room + camera/mic/screen publications + selective subscriptions; `index.html` | Opus/VP8 SFU profile; no server audio mixing or arbitrary codec transcoding |
+| Webinar/live presentation | One publisher, many authorized subscriptions; WHIP ingest and WHEP single-stream viewing in `broadcast.html` | Use measured fan-out limits; WHEP is not a mixed conference feed |
+| Inspection with decision evidence | `rtc_stream.snapshot` or `observe`; follow private `media_job` from `evidence.html` | Vision/decision models and source Execute are independent entitlements; decision results do not authorize a later device action |
+| Live captions | Audio publication → `rtc_stream.captions`; follow committed sequences and gaps | Configure transcription model and FFmpeg; bounded segments, no invented speaker identity |
+| Uploaded video transcription | Upload to configured `document.document_content`, invoke `document.transcribe`, poll job | No RTC listener required; configured cloud-store file column and model access; an ordinary [upload exchange](Media-Workflows.md#automatic-upload-transcription) can invoke it automatically |
+| Short review recording | Explicit consent → `rtc_session.record` → stop/finalize → permissioned artifact | Backend opt-in, one Opus + VP8 pair, WebM, at most 20 seconds; no continuous archive/mixing |
+| Chat, telemetry, shared controls | Configured `rtc_chan` room/action channel + `rtc_session.bind`; `data.html` | Backend fixes reliability/action/subject; downstream command permissions still apply |
+| Server file delivery | File channel + ordinary documents/file columns + verified transfer receipts | Configured destination, file limits, resource permissions and quota |
+| Direct peer file exchange | P2P room, mutual consent, `peer.html` or Go peer/file harness | Endpoint verification/backpressure; server revocation cannot terminate a direct endpoint connection |
+| Cameras and microphones | Backend-bound `rtc_src` RTP input → normal publications → watch/capture/process | Trusted private UDP input; no caller-selected remote fetch URL |
+| Support desk | Ticket resource + room + chat/file channel + optional evidence job | Ticket/room relationships and escalation are product schema/actions |
+| Scheduling and follow-up | CalDAV booking + mail invitation action + room reference; approved transcript to a document | Existing CalDAV/mail credentials, permissions and action definitions |
+| Collaborative notes | Yjs document + WebRTC meeting + WebSocket resource events | Use each protocol's established document/resource permissions |
+| IoT review and audit | Camera evidence → typed decision → review record → explicitly authorized command action; feeds/outbox expose permitted results | Keep human approval where product policy requires it; publish durable outcomes through resources |
+| Remote application preview/testing | Screen publication + snapshots/observations + backend-bound action channel + assertion harness | Application supplies explicit permitted controls; no generic remote shell or device-input injection |
+| Games and digital twins | Lossy room DataChannel for transient state + video/RTP publication + durable resource outcomes | Application owns state validation and simulation; transport access never grants a control action |
+| Harness or agent | CLI submits the same action with stable request ID, waits for committed evidence, checks assertion, invokes next action | No agent required; no private worker entry point or special principal |
+
+[Media Workflows](Media-Workflows.md), [DataChannels](WebRTC-DataChannels.md),
+[recording/broadcast](WebRTC-Recording-Broadcast.md) and
+[peers/sources](WebRTC-Peers-Sources.md) contain the canonical operation contracts.
+
+A deterministic harness can run, for example:
+
+```bash
+export DAPTIN_URL=https://rtc.example.com
+# Set DAPTIN_TOKEN from your normal sign-in result, without putting it in URLs.
+python3 examples/webrtc/media_harness.py run rtc_stream observe "$STREAM_ID" inspection-42 --contains review
+python3 examples/webrtc/media_harness.py run document transcribe "$DOCUMENT_ID" video-42 --contains expected
+```
+
+The harness prints committed results and exits unsuccessfully on failed jobs or
+failed assertions. Tasks, GraphQL mutations and ordered action outcomes use the
+same performers; provider configuration stays in the LLM gateway.
+
+## Qualify your deployment
+
+Run the browser matrix, a five-minute soak and the capacity harness described in
+[WebRTC qualification](WebRTC-Qualification.md). Retain the raw evidence with the
+server version, VM shape, database, workload, concurrency and selected network
+path. Current-process CPU, RSS, heap, GC and goroutines are available through the
+existing administrator-only `/statistics` endpoint; host metrics retain their
+normal cache interval. Compare idle, ramp, steady state and post-close samples.
+A passing workload is a measured deployment envelope, not a promised maximum
+participant count. Physical camera/microphone, mobile Safari, IPv6, real network
+impairment and screen-picker behavior need their own device/network acceptance.

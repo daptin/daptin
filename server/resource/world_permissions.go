@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"github.com/buraksezer/olric"
 	daptinid "github.com/daptin/daptin/server/id"
 	"github.com/daptin/daptin/server/permission"
 	"github.com/daptin/daptin/server/statementbuilder"
@@ -35,9 +36,13 @@ func LoadWorldReferences(db sqlx.Queryer, cruds map[string]*DbResource) error {
 
 // GetTablePermission loads the permission of the table's startup-bound world row.
 func (dbResource *DbResource) GetTablePermission(tableName string, tx *sqlx.Tx) permission.PermissionInstance {
+	return dbResource.tablePermission(tableName, tx, OlricCache)
+}
+
+func (dbResource *DbResource) tablePermission(tableName string, tx *sqlx.Tx, cache olric.DMap) permission.PermissionInstance {
 	table := dbResource.Cruds[tableName]
 	if table == nil || table.worldReferenceID == daptinid.NullReferenceId {
 		return permission.PermissionInstance{}
 	}
-	return GetObjectPermissionByReferenceIdWithTransaction("world", table.worldReferenceID, tx)
+	return loadObjectPermission("world", table.worldReferenceID, tx, cache)
 }

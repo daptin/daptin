@@ -14,7 +14,9 @@ import (
 	"github.com/buraksezer/olric"
 	"github.com/daptin/daptin/server/agent"
 	"github.com/daptin/daptin/server/llm"
+	"github.com/daptin/daptin/server/media"
 	"github.com/daptin/daptin/server/resource"
+	"github.com/daptin/daptin/server/rtc"
 	"github.com/daptin/daptin/server/subsite"
 	"github.com/daptin/daptin/server/websockets"
 	"github.com/go-redis/redis/v8"
@@ -40,6 +42,8 @@ type Runtime struct {
 	yjs                     *YjsRuntime
 	llmGateway              *llm.Gateway
 	agentService            *agent.Service
+	rtc                     *rtc.Runtime
+	media                   *media.Service
 	rateLimitClient         *olric.ClusterClient
 	tableSubscription       *redis.PubSub
 	integrationSubscription *redis.PubSub
@@ -74,6 +78,12 @@ func (r *Runtime) Quiesce(workCtx context.Context) error {
 		}
 		if r.agentService != nil {
 			r.agentService.Quiesce()
+		}
+		if r.rtc != nil {
+			r.rtc.Quiesce()
+		}
+		if r.media != nil {
+			r.media.Quiesce()
 		}
 		if r.scheduler != nil {
 			r.scheduler.Quiesce()
@@ -118,6 +128,9 @@ func (r *Runtime) Drain(ctx context.Context) error {
 			errs = append(errs, ctx.Err())
 		}
 	}
+	if r.media != nil {
+		errs = append(errs, r.media.Drain(ctx))
+	}
 	if r.scheduler != nil {
 		errs = append(errs, r.scheduler.Stop(ctx))
 	}
@@ -129,6 +142,9 @@ func (r *Runtime) Drain(ctx context.Context) error {
 	}
 	if r.agentService != nil {
 		errs = append(errs, r.agentService.Drain(ctx))
+	}
+	if r.rtc != nil {
+		errs = append(errs, r.rtc.Drain(ctx))
 	}
 	if r.llmGateway != nil {
 		errs = append(errs, r.llmGateway.Drain(ctx))
@@ -156,6 +172,11 @@ func (r *Runtime) Drain(ctx context.Context) error {
 func (r *Runtime) CheckReady(ctx context.Context) error {
 	if err := r.restartState.Check(ctx); err != nil {
 		return err
+	}
+	if r.rtc != nil {
+		if err := r.rtc.CheckReady(); err != nil {
+			return err
+		}
 	}
 	_, err := r.rateLimitClient.RoutingTable(ctx)
 	return err

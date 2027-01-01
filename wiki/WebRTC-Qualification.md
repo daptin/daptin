@@ -1,0 +1,634 @@
+# WebRTC production qualification
+
+Phase 8 qualifies a bounded contract: every transport uses the same admitted
+account, current resource grants, room generation, generic quota reservation and
+terminal usage record. Losing authorization, coordination or an operational
+budget must stop work; reconnecting requires a fresh admission. These checks
+extend [native WebRTC](WebRTC.md), rather than introducing another permission,
+metering or coordination service.
+
+## Transport limits
+
+Native signaling, direct P2P signaling, WHIP offers and HTTP trickle fragments
+limit SDP to 64 KiB before parsing it, then bound the parsed ICE attributes before
+negotiation or relay. Candidate
+attributes are limited to 2,048 bytes including `candidate:`. Each signaling
+dialog admits at most 256 candidate/end-of-candidates events, including embedded
+SDP, later trickle messages and renegotiation. Duplicate events count toward the
+bound. Direct P2P applies this budget to each sending session. WHIP/WHEP count the
+initial offer together with later PATCH events.
+
+Malformed or over-budget native/P2P negotiation closes its admitted signaling
+session. An HTTP PATCH over its remaining candidate budget receives HTTP 429
+without adding candidates. Existing HTTP media sessions retain their current
+transport; PATCH does not create a new ICE generation. Origin checks, session
+authentication, SDP revisions, bounded queues and the existing setup/session
+deadlines continue to apply. A full native signaling queue cancels its peer
+instead of blocking forwarding or allocating more queue space.
+
+Use a fresh `rtc_room.join` request ID after a failed or exhausted attempt. Reuse
+the original ID only to recover that attempt's receipt; idempotency does not
+resurrect a terminal connection. The [broadcast guide](WebRTC-Recording-Broadcast.md)
+describes the supported HTTP negotiation profile.
+
+## Qualified failure behavior
+
+| Boundary | Executable evidence |
+|---|---|
+| Input isolation | Binary/oversized messages, identity/state injection, unexpected answers, stale revisions and excessive embedded candidates close native signaling without a negotiated result. Parser fuzzing covers native messages, SDP and HTTP fragments. |
+| ICE budget | Embedded candidates have the same count/size bounds as trickle. A real native offer that spends its budget cannot add another trickled event. UDP and TURN-only loopback DataChannels, candidate reordering and ICE restart retain their existing transport tests. |
+| Setup and teardown | Idle negotiation and never-attached admissions expire and cancel unused reservations. Sixteen concurrent HTTP close actions on a live PostgreSQL-backed peer succeed while its runtime checkpoints/finalizes. Concurrent resource finalization produces one settled usage record; late checkpoints and claims cannot reopen it. Startup rollback and repeated drain release the UDP listener. |
+| Payload ceiling | A 40 KiB ingress message under a 64 KiB session ceiling cannot also produce a 40 KiB echo. Egress stops before sending; only admitted ingress bytes settle. Another session remains usable. |
+| Quotas | Ordinary accounts on SQLite and PostgreSQL receive HTTP 402 for hard limits on `rtc_seconds`, `rtc_bytes`, `rtc_signaling_seconds` and `rtc_signal_bytes`. REST and the Python action harness agree; SFU limits also deny WHIP. Denied attempts leave no sessions, publications, room owners or usage reservations. |
+| Coordination | Resource tests fail renewal when Olric fails or SQL disappears, even if the other authority is available. The three-node PostgreSQL/Olric scenario pauses/resumes an owner, performs takeover, drains a node and kills another node. Old generations stop forwarding and settle once under the admitted account. |
+| Composition | Existing REST, GraphQL, scheduled actions, `SWITCH_USER`, SFU/captions, files, recording, WHIP/WHEP, P2P file harnesses, RTP sources, snapshots, decisions and transcription run in the same qualification selection. |
+
+The tests create state through schema synchronization, JSON:API resources,
+relationship resources and named actions. Source/model/action permissions remain
+independent. Actual RTP/SRTP and DataChannels run locally; inference uses
+deterministic providers. The Go peer/file harnesses and Python media/action
+harness are exercised as external processes, without requiring an agent loop.
+
+Session close takes the existing resource row lock and reads its current locked
+version before writing. This serializes it with checkpoints and finalization,
+including when an enclosing action already established a database snapshot.
+It prevents an idempotent close from failing with a stale resource version; it
+does not change the action, table or row permission requirements.
+
+The runtime can defer settlement when the database is unavailable. Reconciliation
+uses the existing durable session and reservation; it does not invent usage for
+an interval that was never checkpointed. See [cluster ownership](WebRTC-Cluster-Forwarding.md)
+for fencing, recovery and billing boundaries, including the distinction between
+the SQL fence and the Olric operational lease.
+
+## Run and retain the evidence
+
+Use existing Go, Python 3, FFmpeg and PostgreSQL executables. The qualification
+runner starts only isolated test processes and the shared disposable PostgreSQL
+fixture; it does not install or register background services.
+
+The release gate requires an explicitly disposable public stage and installed
+Playwright Chromium, Firefox and WebKit executables. Browser/API/load targets must
+use public HTTPS origins; the release gate rejects HTTP SSH-control URLs. Set its
+client-only values:
+
+```bash
+export DAPTIN_REAL_E2E=1
+export DAPTIN_E2E_MAIL_POSTGRES_BIN=/absolute/path/to/postgresql/bin
+export DAPTIN_E2E_PLAYWRIGHT_MODULE=/absolute/path/to/node_modules/playwright
+export DAPTIN_RTC_BROWSER_URL=https://rtc.example.com:6338
+export DAPTIN_RTC_BROWSER_APP_URL=https://rtc.example.com:6338
+export DAPTIN_RTC_LOAD_URL=https://rtc.example.com:6338
+# Obtain both tokens through ordinary sign-in; do not put them in URLs.
+# Set DAPTIN_RTC_BROWSER_TOKEN and DAPTIN_RTC_LOAD_TOKEN for this disposable stage.
+bash scripts/testing/test-webrtc-qualification.sh
+```
+
+The gate runs package tests, vet, race and bounded parser fuzzing, then builds
+one test executable. Core RTC/media E2E runs include PostgreSQL/Olric cluster
+failover and configuration application status. Public browser qualification runs
+separately with all three engines and automatic/native TURN UDP/TCP/TLS profiles,
+including a 300-second final playback soak. The sequential capacity gate requires
+16 viewers for 300 seconds, with the publisher and every viewer forced through
+Daptin’s native UDP TURN listener. The script fixes those selections so focused developer
+environment overrides cannot silently reduce release coverage.
+
+`check-webrtc-release.py` rejects skipped or failed E2E events, missing required
+tests and incomplete package results. Missing prerequisites stop the script before
+qualification. Browser/load tests retain their opt-ins when run individually; a
+passing core-only developer run is not a passing release gate.
+
+Evidence includes `core.jsonl`, `browser.jsonl`, `load.jsonl`, raw browser and
+capacity reports, `release.json`, toolchain and client binary hash in
+`manifest.json`. Keep the deployed server's binary hash and configuration with
+these artifacts too. Failed commands preserve the evidence directory and return
+unsuccessfully. The runner does not provision a stage or install OS services.
+
+For focused development using a previously built executable:
+
+```bash
+go build -o /tmp/daptin-rtc-candidate ./cmd/daptin
+DAPTIN_REAL_E2E=1 DAPTIN_E2E_BINARY=/tmp/daptin-rtc-candidate \
+DAPTIN_E2E_MAIL_POSTGRES_BIN=/absolute/path/to/postgresql/bin \
+go test ./cmd/daptin -count=1 -v -timeout=5m \
+  -run '^TestRTC(Transport|ByteCeiling|Quota|ConcurrentClose)QualificationRealE2E$'
+make quicktest
+git diff --check
+```
+
+Use the [shared Go test workflow](../scripts/testing/GO_TESTS.md) for process
+fixture conventions. Existing media and peer guides remain the canonical
+application setup instructions.
+
+## Backend configuration qualification
+
+`TestRTCBackendNodeConfigurationAndHarnessRealE2E` discovers the local Olric
+member through administrator statistics, applies complete backend `rtc.config`
+and this member's own endpoint with the Python harness, verifying stable node identity across
+automatic local policy reloads. The cluster E2E additionally changes an owning
+node's endpoint live through the harness, verifies new proxied connections use
+it, checks independently owned calls on other nodes remain connected, and
+asserts the shared restart marker and runtime/room generations are unchanged.
+Invalid updates retain the working route. The native TURN E2E checks a live
+per-node address/certificate update without rebinding listeners. These tests
+retain denied ordinary-user configuration writes and persisted
+session ownership. The cluster ownership and phase-7 routing suites use the
+same per-member backend settings, matching configuration receipts and expiring Olric advertisements, including
+stale-environment rejection, publication, pause/crash expiry, drain withdrawal,
+failover, file exchange and remote source/harness workflows. See
+[cluster configuration and harness commands](WebRTC-Cluster-Forwarding.md).
+
+```bash
+DAPTIN_REAL_E2E=1 DAPTIN_E2E_BINARY=/path/to/candidate \
+DAPTIN_E2E_MAIL_POSTGRES_BIN=/path/to/postgresql/bin \
+go test ./cmd/daptin -count=1 -v -timeout=8m \
+  -run '^TestRTC(BackendNodeConfigurationAndHarness|NativeTURNBackendConfiguration|ClusterOwnershipFailoverAndHarness|Phase7OwnerRoutingAndHarness)RealE2E$'
+```
+
+
+### Qualifying a delayed cluster link
+
+Use the same PostgreSQL-backed `TestRTCClusterOwnershipFailoverAndHarnessRealE2E`
+selection above on a disposable Linux host. Apply delay inside a private network
+namespace. The harness runs all three processes on loopback, so delaying the
+entire interface would also delay each node's local cache, HTTP requests and
+media. For the 100 ms RTT profile, label each child with a distinct group ID,
+mark TCP and UDP connections to another node’s Olric command and membership
+ports, and restore the connection mark in both directions. Route only marked
+traffic through `tc netem delay 50ms`. Keep PostgreSQL on its private Unix
+socket. Retain the filter and queue counters with the test log and check that
+the delayed queue actually carried packets.
+
+To isolate PostgreSQL row contention, set `DAPTIN_TEST_RTC_POSTGRES_DSN`
+to an **empty disposable** PostgreSQL database and run
+`go test ./server/resource -count=1 -run '^TestRTCPostgresAdmissionContentionPreservesOnlyExistingLease$'`.
+This creates the canonical resource schema. It holds admission open across
+renewal, blocks a renewal while a survivor joins, then tests expiry.
+
+Measure admission while the owner is suspended, replacement after the 11-second
+pause and readmission after drain. Require the complete test to pass, including
+partition agreement, fencing, media delivery and usage settlement. Keep the
+original deadlines. A run with simulated network delay cannot establish
+cross-region database performance or tolerance of sustained packet loss.
+
+## Deployment acceptance boundaries
+
+The core gate establishes the tested local transport and failure contracts.
+The separate browser/public-network and load runs below establish only their
+reported workload envelopes, rather than whole-server maximum capacity or
+physical-device compatibility. Before releasing a deployment, run its actual
+browser capture/playback clients, configured origins and reverse proxy, and a
+TURN-only call across its firewall. IPv6, mobile reconnect behavior and hardware
+capture require the deployment's own enabled network and devices. Packet-dispatch
+benchmarks are not participant-capacity measurements.
+
+P2P payloads remain opaque and endpoint-controlled; server revocation stops
+signaling, not an already established endpoint connection. Camera RTP sources
+remain backend-bound private UDP inputs. Provider-native duplex voice, arbitrary
+codec bridges and transparent peer migration are outside the qualified profile.
+The [peer/source guide](WebRTC-Peers-Sources.md) documents those boundaries.
+
+## Browser, native TURN and five-minute soak
+
+The opt-in browser test opens the actual `examples/webrtc/index.html`, signs in
+as two ordinary team accounts, creates/shares a room and publishes synthetic
+camera/microphone media through the browser capture API. Each viewer subscribes
+through the UI and must decode video. The matrix covers Chromium, Firefox and
+Playwright WebKit with automatic ICE, forced native TURN/UDP and TURN/TCP. It
+checks mute/unmute, signaling-loss cleanup, fresh admission on reconnect, capture
+track teardown, settled sessions and generic `rtc_relay_bytes` usage. Relay
+profiles require relay-only ICE and the configured TURN transport. A selected
+peer-reflexive candidate qualifies only when its TURN URL, allocation port,
+ICE username fragment and UDP peer transport match a gathered relay candidate;
+optional `relayProtocol` metadata is compared when present. Raw candidate types
+and allocation references remain in the report. Each relay session must have
+positive durable relay bytes, and session totals/counts must reconcile with the
+same accounts' terminal generic usage records. The local
+Firefox fixture explicitly enables loopback ICE; public tests use default routing.
+
+Use an existing Playwright installation with its browser executables. The suite
+does not install browsers or operate personal browser tabs:
+
+```bash
+DAPTIN_REAL_E2E=1 DAPTIN_E2E_BINARY=/tmp/daptin-rtc-candidate \
+DAPTIN_E2E_PLAYWRIGHT_MODULE=/absolute/path/to/node_modules/playwright \
+DAPTIN_RTC_BROWSER_RESULTS=/tmp/daptin-browser-evidence \
+DAPTIN_RTC_BROWSER_SOAK_SECONDS=300 \
+go test ./cmd/daptin -count=1 -v -timeout=13m \
+  -run '^TestRTCBrowserNetworkAndNativeTURNRealE2E$'
+```
+
+The final viewer remains connected for the requested interval. Every five
+seconds both inbound packet growth and a newly presented video frame must be
+observed. Evidence includes browser versions, selected ICE path, packet/loss/RTT
+statistics, sample timestamps, screenshots, silent browser videos and current
+server process metrics. Synthetic capture proves the media transport/rendering
+path; it does not qualify a physical device or native Safari distribution.
+
+For an **explicitly disposable public stage**, set
+`DAPTIN_RTC_BROWSER_URL`, `DAPTIN_RTC_BROWSER_APP_URL` and
+`DAPTIN_RTC_BROWSER_TOKEN` (administrator token in the environment). The same
+resource/action setup creates ordinary users and group relationships on that
+stage. It changes grants and creates test records, so never target production.
+The public matrix adds TURN/TLS, uses the stage's trusted HTTPS/TURNS certificates
+without certificate exceptions, and leaves Firefox's loopback setting untouched.
+Optional `DAPTIN_RTC_BROWSER_ENGINES` and `DAPTIN_RTC_BROWSER_PROFILES` are comma
+lists for focused reruns; retain those selections with any report.
+
+`scripts/testing/webrtc-stage.py` can bootstrap/configure such a disposable stage
+through normal APIs. `init` requires an email and a private `--state` file;
+`configure` requires `--hostname`, `--public-ip`, `--private-ip`; `certificate`
+uses Daptin's existing certificate action. The script writes TURN `public_ip`
+and `hostname` through `/_config/backend/rtc.config`. Its restart applies
+the separate HTTP hostname/HTTPS settings; RTC-only edits apply automatically. The script does not provision cloud resources, install an OS
+service, or expose the credential state file as a web asset. Delete the disposable
+VM, firewall rules and network after preserving evidence.
+
+### Physical camera and microphone
+
+Use the same public browser test with an installed Google Chrome and a
+dedicated test environment. Get permission to use the devices and transmit
+live audio and video to the selected stage. Check the host's default camera
+and microphone and grant OS access to Chrome. Set the public URL, app URL,
+admin token and Playwright module as above. Supply the exact HTTPS origin
+for this invocation only. The example app and API must share that origin.
+
+```bash
+DAPTIN_REAL_E2E=1 DAPTIN_RTC_BROWSER_DEVICE_ORIGIN=https://rtc.example.com:6338 \
+DAPTIN_RTC_BROWSER_RESULTS="$(mktemp -d)" DAPTIN_RTC_BROWSER_SOAK_SECONDS=300 \
+go test ./cmd/daptin -count=1 -v -timeout=13m \
+  -run '^TestRTCBrowserNetworkAndNativeTURNRealE2E$'
+```
+
+Chrome publishes over native TURN/TLS. Only the isolated publisher context
+gets camera and microphone permissions. The test checks for enabled live
+tracks, rejects fake or virtual labels, records capture dimensions and sample
+rate, and verifies the publisher's TURN selection and metered bytes. Confirm
+the physical device separately since labels alone cannot prove hardware
+identity. The final viewer must also receive advancing audio packets. This
+does not measure intelligibility or speaker output. Device mode disables
+screenshots and browser video recording for all participants. Keep the JSON
+statistics and settlement reports private.
+
+### Impaired native TURN path
+
+Run a separate public test with synthetic media and the full browser matrix.
+Use a disposable Linux stage with iproute2, the default queue configuration,
+UDP/TCP port 3478 and TLS port 5349. Copy
+[`webrtc-netem.sh`](../scripts/testing/webrtc-netem.sh) to the stage.
+The script temporarily changes the interface's root queue. Never run it
+on a shared host or a production server. On the stage, substitute the real
+egress interface and the public IPv4 address of the browser client.
+
+```bash
+dev=ens4
+client=203.0.113.20
+sudo bash webrtc-netem.sh start "$dev" "$client"
+trap 'sudo bash webrtc-netem.sh stop "$dev" "$client"' EXIT
+```
+
+Keep that shell open. From the client rerun the public browser test above
+without `DAPTIN_RTC_BROWSER_DEVICE_ORIGIN`, using a fresh results directory.
+After the run, collect counters on the stage and remove the temporary queues.
+
+```bash
+sudo bash webrtc-netem.sh check "$dev" "$client" 2>turn-queues.log
+sudo bash webrtc-netem.sh stop "$dev" "$client"
+trap - EXIT
+```
+
+The filters target server-to-client TURN responses only. Each transport has
+a separate queue with 45 ms added delay, 8 ms jitter, 25% delay correlation,
+0.5% random packet loss and a 4 Mbit/s rate limit. Automatic ICE can take
+a direct path. The counter check requires traffic on every shaped transport
+and at least one actual drop overall. Keep these counters alongside the
+browser results. Linux queue drops include TCP segments that may be
+retransmitted, so compare playback and receiver statistics separately.
+
+## Capacity measurement
+
+`TestRTCCapacityAndSoakRealE2E` drives real authenticated Pion publishers/viewers
+through normal join/publication/subscription/quality/close actions. Its explicit
+stress workload repeats a VP8 640×360 intra frame at 10 video samples/s with
+Opus silence at 50 audio samples/s. Each independent viewing account must receive increasing RTP packet
+counts. It samples administrator `/statistics` once per second and verifies
+terminal sessions and released reservations. It does not claim browser decode
+capacity or model-provider throughput.
+
+```bash
+DAPTIN_REAL_E2E=1 DAPTIN_E2E_BINARY=/tmp/daptin-rtc-candidate \
+DAPTIN_RTC_LOAD=1 DAPTIN_RTC_LOAD_VIEWERS=1,4,8,16 \
+DAPTIN_RTC_LOAD_SECONDS=20 DAPTIN_RTC_LOAD_RESULTS=/tmp/daptin-capacity.json \
+go test ./cmd/daptin -count=1 -v -timeout=15m \
+  -run '^TestRTCCapacityAndSoakRealE2E$'
+```
+
+For a native TURN run, configure the stage's UDP listener and relay range, then
+set `DAPTIN_RTC_LOAD_RELAY=1`. Each peer uses the session-bound UDP credential
+from signaling. The test checks the selected local ICE candidate on every peer,
+positive relay bytes on each closed session and matching `rtc_relay_bytes`
+in the account's metering records. The report records `relay_only`. Leave this
+variable unset to measure direct UDP separately.
+
+For a disposable external stage, additionally set `DAPTIN_RTC_LOAD_URL` and
+`DAPTIN_RTC_LOAD_TOKEN`. It preserves the node's network/TURN configuration but
+sets bounded workload limits through the Config API and waits for matching local application status; it does not invoke a cluster restart. Do not run
+it concurrently with the browser soak on that server. Compare cumulative CPU
+seconds against elapsed seconds (100% is one CPU), RSS, heap, goroutines, media
+flow and admission latency at each viewer level. Hardware, database, packet loss,
+codec rate and sender concurrency materially change the result. A longer run can
+select `DAPTIN_RTC_LOAD_SECONDS=300`; supported counts are 1–32 and duration 5–600
+seconds. The report retains raw samples and ordinary usage records.
+
+Native TURN unit tests additionally cover UDP/TCP/TLS relay, session revocation,
+shared payload ceilings, denied/unadmitted allocations, relay port/CIDR limits,
+four allocations per session and draining unauthenticated TCP connections. An
+upstream limitation for generic very short TURN/TCP ChannelData frames is tracked
+in [pion/turn#642](https://github.com/pion/turn/issues/642); the supported WebRTC
+packet profile and the test's larger datagrams must not be advertised as general
+TURN conformance.
+
+See [application setup and scenarios](WebRTC-Applications.md) for the operator
+configuration, end-user journey and composition recipes.
+
+## Receiver-feedback recovery regression
+
+`TestRTCQualityRecoveryAfterLocalLimitingRealE2E` creates a publisher and two
+ordinary viewing accounts through the shared resource/action fixture. It lowers
+one subscription to 64 kbps for 25 seconds, confirms fresh receiver reports of
+the intentional gaps, then restores 8 Mbps through the Python action harness.
+Video must promptly return to its offered rate while the independent viewer
+continues receiving. An unrelated account's quality update is denied without
+changing the subscription, and all three sessions settle exactly one usage
+record under their intended owners.
+
+```bash
+DAPTIN_REAL_E2E=1 DAPTIN_E2E_BINARY=/tmp/daptin-rtc-candidate \
+go test ./cmd/daptin -count=1 -v -timeout=5m \
+  -run '^TestRTCQualityRecoveryAfterLocalLimitingRealE2E$'
+```
+
+The regression fails against the pre-fix executable. Unit tests independently
+cover real versus local loss, repeated/reordered reports, sequence rollover,
+unknown/overwritten history, and NACKs for originals rejected before the wire.
+The [forwarding guide](WebRTC-Cluster-Forwarding.md) defines the accounting
+boundary. The load harness retains per-sample receiver reports with observation
+counts/timestamps plus terminal RTP/ICE statistics; it keeps the original
+non-advancing-packet assertion.
+
+## Measured deployment envelope — 2026-12-31
+
+A disposable GCP `e2-standard-4` in `us-central1-a` (4 vCPUs, 16 GiB RAM,
+Debian 12, Go 1.27.0, SQLite) served both the browser assets and HTTPS/WSS API.
+Daptin's certificate action supplied its trusted certificate, and Daptin supplied
+TURN/UDP, TURN/TCP and TURN/TLS. The clients ran outside GCP across the public
+network. No external TURN or signaling process was used.
+
+Chromium 153.0.8010.12, Firefox 155.0 and Playwright WebKit 26.6 each passed
+four profiles: automatic ICE, relay-only UDP, relay-only TCP and relay-only TLS.
+The WebKit/TLS viewer additionally passed a 300-second playback soak with 60
+packet/frame samples. Ordinary session closure and released reservations were
+verified afterward. A local three-engine/nine-profile matrix also passed a
+300-second soak. These are synthetic capture and stock Playwright engine results,
+not physical-device or native mobile Safari certification.
+
+The public direct-UDP SFU sweep used one 640×360 intra-only VP8 publisher at
+10 video frames/s, Opus silence at 50 audio samples/s, and independent accounts
+for each viewer. Each level held steady for about 20 seconds after a sequential
+admission ramp. Every viewer continued receiving RTP; all sessions and usage
+reservations settled after each cohort.
+
+| Viewers + one publisher | Mean process CPU (100% = one CPU) | Peak RSS | Median admission → media |
+|---|---:|---:|---:|
+| 1 | 7.2% | 275.1 MiB | 3.46 s |
+| 4 | 12.2% | 276.9 MiB | 3.44 s |
+| 8 | 18.5% | 299.0 MiB | 3.47 s |
+| 16 | 32.2% | 342.1 MiB | 3.45 s |
+
+This establishes the measured envelope for that workload. It does not identify
+maximum participant capacity, qualify a multi-publisher conference at those
+counts, or predict 1080p/full-motion, inference or recording throughput. The
+harness preserves the raw samples, packet counts, admission timings and ordinary
+usage results for review and comparison.
+
+A subsequent **300-second 16-viewer loaded soak failed**. Two viewers repeatedly
+stalled while all 17 sessions remained connected and the other viewers continued
+receiving. There were 77 and 63 non-advancing samples for zero-based viewers 2
+and 9 respectively, out of 238 total process/media samples. Session closure and
+reservation settlement still completed. This exposed the feedback failure tracked in
+[daptin/daptin#402](https://github.com/daptin/daptin/issues/402); the short sweep
+alone did not establish sustained capacity. The harness
+retains the failure and now includes terminal endpoint RTP/ICE statistics for
+subsequent investigations. The original failure remains retained with the subsequent correction evidence.
+
+An additional **300-second eight-viewer loaded soak passed** with the same
+10,420-byte VP8 frame fixture. All eight viewers advanced throughout 239 samples;
+the measured interval was 300.99 seconds. Mean process CPU was 18.5% of one CPU,
+peak RSS was 303.1 MiB, and goroutines returned from 125 before the cohort to
+125 after closure. Terminal endpoint RTP/ICE statistics were retained for all
+nine peers. This is a lower passing observation; it does not resolve #402 or
+establish that viewer count is the cause of the 16-viewer failure.
+
+
+The #402 correction was verified with the unchanged public direct-UDP workload:
+**16 viewers plus one publisher passed 300.77 seconds**, with 238 samples and
+zero non-advancing viewer samples. Mean per-viewer video delivery was
+89.99–90.03 RTP packets/s; the lowest individual sample was 73.75 packets/s.
+Mean process CPU was 33.4% of one CPU, peak RSS 349.2 MiB, and all sessions and
+reservations settled. Control requests used an SSH-forwarded Daptin HTTP
+listener; media crossed the public network. The GCP shape, frame fixture,
+subscription ceilings and stall assertion matched the failed workload.
+
+The action/harness recovery regression fails on the original executable and
+passes with the complete correction. An accounting-only intermediate revision
+recorded one non-advancing sample and remains a failed run in the evidence.
+The complete correction also prevents NACKs from sending never-admitted originals.
+
+The ordinary Go suite, transport race checks and vet passed. The complete-build
+composition selection passed 16 scenarios and hit an intermittent paused-owner
+admission timeout in the cluster-failover scenario; that same scenario passed an
+isolated rerun with the identical executable. This separate qualification issue
+is tracked in [#403](https://github.com/daptin/daptin/issues/403), with both logs
+retained. The follow-up correction bounds permission-cache and HTTP rate-counter
+coordination, and accesses the existing permission cache through the managed
+Olric cluster client so socket deadlines apply during local-owner replica
+lookups. Five consecutive three-node PostgreSQL failover runs passed with the
+stronger three-second admission assertion while the owner/cache member was
+paused. Admission took 0.42–0.94 seconds; takeover took 11.09–11.13 seconds,
+including the intentional 11-second pause. Pending and connected sessions
+retained generation fencing and exactly one settled usage record per account.
+The follow-up composition sweep passed sixteen scenarios and skipped the two
+browser/load opt-ins. The data/file scenario hit a startup UDP bind collision
+tracked in [#404](https://github.com/daptin/daptin/issues/404), then passed an
+isolated rerun with the identical executable. The failed sweep is retained;
+this rerun does not turn it into a clean suite result. The sweep's cluster
+scenario passed, adding a sixth successful failover trial.
+
+After the shared allocator correction for #404, a concurrent rerun passed all
+seventeen RTC/media scenarios, with the browser/load opt-ins skipped. Three
+additional consecutive PostgreSQL/Olric failover trials passed with the same
+assertions. The allocator's occupied-socket and release checks passed 100
+repetitions and 20 race-enabled repetitions. See the
+[shared harness contract](../scripts/testing/GO_TESTS.md#writing-an-http-e2e-test)
+for the availability-check boundary before child startup.
+
+These results qualify the measured workload, not a maximum participant
+count or every network/device profile. Temporary GCP resources were removed.
+
+## Public network requalification after the harness corrections
+
+A fresh disposable GCP e2-standard-4 (4 vCPU, 16 GiB, Debian 12, SQLite)
+passed the local nine-case and public twelve-case Chromium/Firefox/WebKit
+matrices. Daptin served the application, trusted HTTPS/WSS and native
+TURN/UDP, TCP and TLS. The final WebKit/TURN-TLS viewer held for 300 seconds
+with 60 packet/frame samples. Fourteen browser admissions settled with relay
+bytes reconciled against their accounts' generic usage. The harness correction
+for [#405](https://github.com/daptin/daptin/issues/405) retains raw peer-reflexive
+candidate reports and requires matching gathered TURN allocation evidence;
+the two earlier false-negative runs remain in the evidence.
+
+The subsequent unchanged public-UDP workload held 16 viewers plus one publisher
+for **300.59 seconds**, with **236 samples and zero non-advancing samples** for
+every viewer. Mean video delivery was 89.88–89.89 RTP packets/s per viewer.
+Mean server CPU was 38.9% of one CPU; peak sampled RSS was 345.5 MiB. Median
+admission-to-media time was 4.27 seconds, and goroutines were 124 before the
+cohort and 126 after closure. The workload remains 640×360 intra-only VP8 at
+10 video frames/s with Opus silence at 50 audio samples/s. Terminal statistics
+also recorded audio packets for every viewer. Native TURN remained configured;
+this capacity workload used direct public UDP, while the browser matrix
+qualified relay paths.
+
+All 49 stage sessions, including earlier failed-run admissions, closed; no RTC
+usage reservation remained held. Three unchanged PostgreSQL/Olric cluster
+failover repeats passed alongside the initial network setup. Ordinary Go tests,
+native TURN tests, browser proof regressions and vet passed. These measurements
+qualify this synthetic workload and stock browser builds, not maximum capacity
+or physical/mobile devices.
+The disposable VM, firewall rules and VPC were removed after evidence collection.
+
+RTC configuration qualification also runs
+`TestRTCLocalDrainRebindAndHarnessRealE2E` against two real PostgreSQL/Olric nodes.
+It exercises node-local enablement, policy and UDP rebind, pending-admission
+settlement, occupied-listener rollback, disable/re-enable and effective-default
+isolation. Independent peer calls, process groups and the shared restart marker
+are checked across local changes. Existing pause, crash, expiry, fresh-owner
+routing and usage coverage stays in the cluster failover suite.
+
+Configuration receipt coverage also exercises pre-poll stale status, invalid-input
+rejection without echoing input data, recovery to an applied revision, denied
+ordinary-user access and rollback readiness that cannot disguise a failed desired
+configuration. Existing media/GraphQL/CORS setup and explicit process-failure tests
+retain their normal runtime restart where those separate consumers require it.
+
+## Configuration-status release requalification
+
+The configuration-status candidate passed the full Go suite, affected-package
+race/vet checks, parser fuzzing and a clean selection of all 21 core RTC/media
+E2E scenarios with no skips. Three additional consecutive PostgreSQL/Olric
+failover trials retained the original paused-owner admission, fencing, crash,
+drain and settlement assertions. An earlier full selection encountered a
+pre-RTC administrator-claim readiness timeout; it remains recorded in
+[#407](https://github.com/daptin/daptin/issues/407). A clean rerun does not erase
+that intermittent bootstrap finding.
+
+The release gate now also requires
+`TestRTCPostgresBootstrapRestartRealE2E`, which matches the cluster's three-node
+address allocation through administrator replacement before enabling RTC.
+Failed disposable children retain logs, exit state, socket evidence and Go
+stacks under the qualification evidence directory. See the shared
+[executable test harness diagnostics](../scripts/testing/GO_TESTS.md) for local
+reproduction. These diagnostics do not change restart or failover deadlines.
+
+A disposable GCP e2-standard-4 with SQLite and Daptin native TURN passed all
+12 public Chromium/Firefox/Playwright-WebKit profiles over trusted HTTPS/WSS.
+The final WebKit/native-TURN-TLS viewer passed 300 seconds with 60 frame/packet
+samples. All 14 browser admissions settled before the capacity run.
+
+The same synthetic 640×360 VP8/Opus workload then held 16 viewers plus one
+publisher for **301.10 seconds**, with **235 samples and zero non-advancing
+viewer samples**. Mean CPU was **40.2% of one core**, peak sampled RSS was
+**354.43 MiB**, and median admission-to-media was **3.49 seconds**. Mean video
+delivery ranged from 84.13 to 89.98 RTP packets/s across viewers; this is not a
+zero-packet-loss claim. Goroutines were 125 before and 127 after closure.
+All 17 capacity peers selected the public UDP media path. Both browser and
+capacity API/signaling used the public trusted HTTPS origin.
+
+All 31 stage sessions closed and no RTC reservation remained held. The loaded
+harness applied its configuration through matching local receipts without
+changing the RTC runtime ID or shared restart marker. The release evidence
+verifier accepted the complete core, browser and load reports; earlier failed or
+aborted attempts are retained separately. These results retain the existing
+synthetic-device, codec, recording and capacity boundaries.
+
+The disposable VM, boot disk, firewall rules and network were removed after
+evidence collection; temporary credentials and the SSH control forward were
+cleared.
+
+## Delayed failover and relay-only qualification
+
+Three PostgreSQL-backed cluster trials passed with 50 ms of simulated delay
+each way on the Olric link. Admission during suspension took 648–963 ms.
+Owner recovery took 12.88–14.00 seconds including the 11-second pause.
+Readmission after drain took 442–548 ms. These measurements cover a shared
+local database and three processes on one Linux host.
+
+On a dedicated GCE e2-standard-4 with SQLite, all 17 public clients selected
+Daptin's native UDP TURN relay. One VP8 intra-only 640×360 publisher at
+10 frames/s with Opus silence served 16 independent viewer accounts. After an
+87.09-second ramp, the 300.07-second window yielded 233 samples and **zero
+stalls across 3,728 viewer intervals**. Median admission to first media was
+5.29 seconds. Mean CPU was 63.5% of one core and peak sampled RSS was
+342.94 MiB. All 17 sessions closed, billed relay bytes matched per account,
+and no RTC usage remained held. Running a second cluster workload on the same
+VM had ended an earlier run prematurely. Reserve capacity for other workloads.
+
+The load check measures RTP progress. Playback requires its own browser check.
+Before the receiver feedback fix, WebKit over TURN/TLS stopped decoding
+despite advancing packet counts in two public runs, including an isolated
+repeat. The harness retained sender and receiver statistics and rejected both
+runs.
+
+## Single-layer playback requalification
+
+A public reproduction traced the first receiver sequence gap to an original
+video packet withheld by the SFU. With a single-SSRC bandwidth estimate,
+the sender had also been charged for unrelated audio and lost accumulated
+burst credit when the estimate fell. See [adaptive forwarding](WebRTC-Cluster-Forwarding.md)
+for the corrected budget and sustained bandwidth limits.
+
+The corrected server passed the 22 core scenarios and all 12 public profiles
+using Chromium 149, Firefox 151 and WebKit 26.5. WebKit over native TURN/TLS
+completed 60 playback checks in 300 seconds, decoded 6,001 frames and reported
+zero lost video packets. A second full matrix after the load test also passed.
+Its WebKit/TLS run decoded 6,002 frames across 60 checks and reported one
+audio packet lost and zero video packets lost. The test uses synthetic capture.
+Qualify real cameras, devices and network paths separately.
+
+On the same GCE e2-standard-4, the relay-only workload above passed a
+301.10-second measurement after an 86.87-second ramp. The 16 viewers advanced
+in every one of 235 samples, giving 3,760 viewer intervals. Median admission
+to media was 5.30 seconds. Mean CPU was 62.4% of one core and peak sampled
+RSS was 342.55 MiB. All 17 peers used native UDP TURN. All sessions closed,
+relay bytes reconciled by account and no reservation remained held.
+
+## Physical-device and adverse-network measurements
+
+Two separate runs on the same GCE e2-standard-4 build exercised the public
+demo over HTTPS and native TURN. Both passed all 12 browser/profile combinations.
+The last profile in each run was WebKit 26.5 over TURN/TLS for 300 seconds.
+The initial builds stalled under these workloads. The SFU now sends
+[receiver feedback to the single-layer publisher](WebRTC-Cluster-Forwarding.md)
+so the encoder can respond to sustained bandwidth pressure.
+
+| Publisher and path | Playback checks | Decoded frames | Reported video packet loss |
+| --- | ---: | ---: | ---: |
+| MacBook Pro, installed Chrome 159, physical 640×480 camera at 30 fps and 48 kHz microphone, native TURN/TLS | 60 | 7,046 | 262 |
+| Synthetic Chrome capture, separate impaired TURN egress queues | 60 | 3,021 | 31 |
+
+The impaired path dropped 47 UDP packets and 95 TLS transport packets.
+The plain TCP queue carried 654 packets and dropped none in this run.
+The hardware test ran after removing the impairment. Both tests passed
+per-account relay usage reconciliation. Playback progress at each sample
+does not guarantee uninterrupted full-rate playback. These tests did not
+exercise iOS Safari, Android, cellular handoff or a simultaneous physical
+camera and shaped link.

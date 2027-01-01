@@ -408,7 +408,7 @@ func main() {
 
 	olricConfigEnvValue := *olricConfigEnv
 
-	olricConfig1 := olricConfig.New(olricConfigEnvValue)
+	olricConfig1 := newOlricConfig(olricConfigEnvValue)
 	olricConfig1.BindAddr = cacheBindAddr
 	olricConfig1.MemberlistConfig.BindAddr = cacheBindAddr
 	if err := olricConfig1.SetupNetworkConfig(); err != nil {
@@ -761,6 +761,23 @@ func main() {
 			os.Exit(1)
 		}
 	}
+}
+
+func newOlricConfig(env string) *olricConfig.Config {
+	cfg := olricConfig.New(env)
+	// A paused coordinator can miss its own eviction. On return it sees no
+	// membership change, while survivors still route around it. Republish
+	// within the ten-second RTC lock and advertisement lifetime.
+	cfg.RoutingTablePushInterval = 5 * time.Second
+	// Olric contacts previous partition owners under fragment locks. The
+	// default four three-second reads can stall redistribution past takeover.
+	// Bound peer I/O at the embedded client, including internal operations
+	// that run with the member's lifetime rather than an HTTP deadline.
+	cfg.Client.DialTimeout = time.Second
+	cfg.Client.ReadTimeout = time.Second
+	cfg.Client.WriteTimeout = time.Second
+	cfg.Client.MaxRetries = 1
+	return cfg
 }
 
 func olricListenerAddress(bindAddr, peers, seed string) (string, error) {

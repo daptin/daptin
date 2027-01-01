@@ -31,3 +31,9 @@ func newAuthSessionToken(secret []byte, tokenLifeTime int, jwtTokenIssuer string
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString(secret)
 }
+
+// NewWorkerSessionToken uses the normal session-token authority for a selected
+// backend action account. It adds no groups, roles or permission claims.
+func NewWorkerSessionToken(secret []byte, issuer string, user map[string]interface{}, issuedAt time.Time) (string, error) {
+	return newAuthSessionToken(secret, 0, issuer, user, issuedAt, map[string]interface{}{"exp": issuedAt.Add(40 * time.Second).Unix()})
+}
