@@ -163,7 +163,9 @@ curl "http://localhost:6336/api/todo?page[number]=2&page[size]=20" \
 
 ## Update (PATCH)
 
-Update only the fields you want to change:
+Update only the fields you want to change. Changing a record's permission mask
+or ownership also requires owner or administrator authority. See
+[Change a Record's Access](Permissions.md#change-a-records-access).
 
 ```bash
 curl -X PATCH http://localhost:6336/api/todo/REFERENCE_ID \

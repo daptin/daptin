@@ -139,6 +139,10 @@ PATCH /api/{entity}/{reference_id}
 Content-Type: application/vnd.api+json
 ```
 
+Changing a record's permission mask or ownership also requires owner or
+administrator authority. See
+[Change a Record's Access](Permissions.md#change-a-records-access).
+
 **Body:**
 
 ```json

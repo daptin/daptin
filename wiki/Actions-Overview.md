@@ -415,8 +415,9 @@ for version validation and action transaction behavior.
 ### Constrained Record Edits
 
 Use a named action when callers should change selected fields without receiving
-direct resource Update access. The full permission contract is described in
-[[Permissions#update-access-includes-permission-changes|Update Access Includes Permission Changes]].
+direct resource Update access. See
+[[Permissions#change-a-records-access|Change a Record's Access]] for the rules
+that apply to permission and ownership changes in PATCH outcomes.
 
 For an existing `todo` table with a `title` column, this top-level schema action
 maps only a validated title into the update. Provision the `editors` usergroup

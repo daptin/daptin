@@ -290,13 +290,23 @@ func LoadUserGroups(queryer sqlx.Queryer, id int64, ref daptinid.DaptinReference
 }
 
 func loadSessionUser(db database.DatabaseConnection, ref daptinid.DaptinReferenceId, version int64) (*SessionUser, error) {
-	query, args, err := sessionAccountQuery.Where(goqu.Ex{
+	return readSessionUser(db, sessionAccountQuery.Where(goqu.Ex{
 		"u.reference_id": ref[:], "u." + AuthVersionColumn: version,
-	}).ToSQL()
+	}), ref, version)
+}
+
+// LoadPersistedUser reloads the active account and its current groups in one
+// lookup. Callers already have an authenticated account reference.
+func LoadPersistedUser(queryer sqlx.Queryer, ref daptinid.DaptinReferenceId) (*SessionUser, error) {
+	return readSessionUser(queryer, sessionAccountQuery.Where(goqu.Ex{"u.reference_id": ref[:]}), ref, 0)
+}
+
+func readSessionUser(queryer sqlx.Queryer, account *goqu.SelectDataset, ref daptinid.DaptinReferenceId, version int64) (*SessionUser, error) {
+	query, args, err := account.ToSQL()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Queryx(query, args...)
+	rows, err := queryer.Queryx(query, args...)
 	if err != nil {
 		return nil, err
 	}

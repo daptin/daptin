@@ -147,12 +147,24 @@ func (pc *ObjectAccessPermissionChecker) InterceptBefore(dr *DbResource, req *ap
 		sessionUser = user.(*auth.SessionUser)
 	}
 
+	if req.PlainRequest.Method == http.MethodPatch && len(results) == 1 {
+		if original, ok := req.PlainRequest.Context().Value(originalUpdateAccessKey{}).(*originalUpdateAccess); ok && original.resource == dr {
+			checked, err := pc.checkRowAccessChange(dr, sessionUser, results[0], original, transaction)
+			if err != nil {
+				return nil, err
+			}
+			if checked && !dr.isRelationshipMutation(req.PlainRequest) {
+				return results, nil
+			}
+		}
+	}
+
 	// Direct Mail GETs below check persisted memberships before the row is loaded.
 	if !(req.PlainRequest.Method == "GET" && mailHasScopedReads(dr.model.GetTableName())) && IsAdminWithTransaction(sessionUser, transaction) {
 		return results, nil
 	}
 
-	relationshipMutation := req.PlainRequest.Method != "GET" && dr.isRelationshipMutation(req.PlainRequest)
+	relationshipMutation := req.PlainRequest.Method != http.MethodGet && dr.isRelationshipMutation(req.PlainRequest)
 	returnMap := make([]map[string]interface{}, 0)
 
 	notIncludedMapCache := make(map[daptinid.DaptinReferenceId]bool)

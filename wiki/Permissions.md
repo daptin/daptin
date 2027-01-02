@@ -51,34 +51,32 @@ Every table and every record has permissions controlling:
 | **Peek** | See that something exists (appears in lists) |
 | **Read** | View the full data |
 | **Create** | Make new records |
-| **Update** | Change writable fields of existing records, including `permission` |
+| **Update** | Edit writable fields on existing records. Changing access or ownership also requires owner or administrator authority |
 | **Delete** | Remove records |
 | **Execute** | Run actions |
 | **Refer** | Use a record as a relationship target. On a parent table, Refer with Peek also allows relationship-route mutations, subject to the record checks. |
 
-### Update Access Includes Permission Changes
+### Change a Record's Access
 
-Direct resource Update permission allows the caller to change the record's
-writable fields, including its `permission` bitmask. This applies whether access
-comes from owner, group, or guest permissions, after the normal table and row
-checks pass. An authorized editor can therefore change who may access the row,
-including making it readable by guests. Update is not a field-level grant or an
-owner-only permission-management capability; server-managed fields and normal
-validation and relationship checks still apply.
+The record owner can PATCH its `permission` bitmask or change its ownership
+when the normal table and row Update checks pass. Daptin administrators can
+make these changes using their persisted administrator membership. A group or
+guest editor can still change writable content and can send back the current
+permission value. If an editor submits a change to the access rules together
+with an edit, Daptin rejects the whole update.
 
-Creation assigns server-controlled initial permissions. The `permission` field
-is writable afterward through PATCH, as shown in [[Permissions#make-a-record-public-readable-by-guests|Make a Record Public]].
-Changing a table's `DefaultPermission` affects new records, not the permissions
-of existing records.
+The same rule applies to a generic PATCH outcome in a named action. Temporary
+administrator privileges used to run action outcomes do not confer authority
+to change access. Existing workflows that relied on direct Update rights
+alone to change access must make those changes as the owner or an administrator.
+Update hooks cannot change the target record, its permissions, or its ownership.
 
-Grant direct Update access only to callers trusted to edit the row's writable
-fields and access policy. If users should edit selected fields while sharing
-policy remains administrator-controlled, withhold direct resource Update access
-and expose a named action with validated inputs and explicit update-field
-mappings. Configure its table, action, and subject-row execution permissions for
-the intended callers. Hiding fields in a client UI does not restrict the API.
-See [[Actions-Overview#constrained-record-edits|Constrained Record Edits]] for an
-example.
+Creation assigns the initial permission from the resource configuration.
+Changing a table's `DefaultPermission` affects new rows. Existing rows keep
+their stored values until explicitly updated. See
+[[Permissions#make-a-record-public-readable-by-guests|Make a Record Public]] for
+an example and [[Actions-Overview#constrained-record-edits|Constrained Record
+Edits]] for limiting which content fields a caller can edit.
 
 ### Who Gets Checked
 
@@ -300,19 +298,32 @@ curl "http://localhost:6336/api/todo/RECORD_ID" \
 
 ### Make a Record Public (Readable by Guests)
 
+First configure the table to allow guest access. Use a token for the record
+owner with table and row Update access, or for a Daptin administrator.
+
+Add GuestPeek (`1`) and GuestRead (`2`) to the current mask with bitwise OR.
+Send the version read with the mask so a concurrent edit returns HTTP 409.
+
 ```bash
-curl -X PATCH "http://localhost:6336/api/todo/RECORD_ID" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/vnd.api+json" \
-  -d '{
-    "data": {
-      "type": "todo",
-      "id": "RECORD_ID",
-      "attributes": {
-        "permission": 33026
-      }
-    }
-  }'
+RECORD_ID=your_record_reference_id
+record_url="http://localhost:6336/api/todo/$RECORD_ID"
+
+record=$(curl -fsS "$record_url" -H "Authorization: Bearer $TOKEN") &&
+mask=$(jq -er '.data.attributes.permission | numbers' <<< "$record") &&
+version=$(jq -er '.data.attributes.version | numbers' <<< "$record") &&
+jq -n --arg id "$RECORD_ID" --argjson permission "$((mask | 3))" \
+  --argjson version "$version" \
+  '{data: {type: "todo", id: $id, attributes: {permission: $permission, version: $version}}}' |
+  curl -fsS -X PATCH "$record_url" \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/vnd.api+json" \
+    --data-binary @-
+```
+
+Verify that a guest can read the record with an unauthenticated request.
+
+```bash
+curl -fsS "$record_url"
 ```
 
 ### Share with a Group
@@ -397,7 +408,7 @@ Permissions are stored as numbers. Here are common values:
 | 2 | Guest can read |
 | 256 | Owner can read |
 | 32768 | GroupRead on a matching resource–group relation |
-| 33026 | Everyone can read |
+| 33026 | GuestRead and UserRead plus the GroupRead bit |
 | 16256 | Owner has full access |
 | 561441 | Generic public-action profile |
 | 2097151 | Full access for everyone |
@@ -415,7 +426,7 @@ function permission(guest, owner, group) {
 
 permission(2, 127, 0);    // 16258 - Guest read, owner full
 permission(0, 127, 127);  // 2097024 - Packed owner/group bits, no guest
-permission(2, 2, 2);      // 33026 - Everyone can read
+permission(2, 2, 2);      // 33026 - GuestRead, UserRead, GroupRead
 ```
 
 ---

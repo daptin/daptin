@@ -95,6 +95,12 @@ func (pc *TableAccessPermissionChecker) InterceptBefore(dr *DbResource, req *api
 
 	//log.Printf("Table owner: %v", tableOwnership.UserId)
 	//log.Printf("Table groups: %v", tableOwnership.UserGroupId)
+	if req.PlainRequest.Method == "PATCH" {
+		if original, ok := req.PlainRequest.Context().Value(originalUpdateAccessKey{}).(*originalUpdateAccess); ok && original.resource == dr {
+			original.tablePermission = tableOwnership
+			original.hasTablePermission = true
+		}
+	}
 
 	//log.Printf("[TableAccessPermissionChecker] PermissionInstance check for type: [%v] on [%v] @%v", req.PlainRequest.Method, dr.model.GetName(), tableOwnership)
 	if req.PlainRequest.Method == "GET" {

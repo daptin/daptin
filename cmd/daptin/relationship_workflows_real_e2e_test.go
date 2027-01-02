@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/daptin/daptin/server/auth"
@@ -400,7 +401,19 @@ func testRelationshipGrant(t *testing.T, options transportE2EDaptinOptions) {
     Columns:
       - Name: title
         DataType: varchar(100)
-`, entity, auth.GuestPeek|auth.GuestRead|auth.GuestCreate|auth.GuestUpdate|auth.GuestRefer, auth.UserCRUD)
+Actions:
+  - Name: change_row_access
+    OnType: grant_probe
+    InstanceOptional: false
+    Permission: 32
+    OutFields:
+      - Type: grant_probe
+        Method: PATCH
+        Attributes:
+          reference_id: "~grant_probe_id"
+          title: "Action update"
+          permission: %d
+`, entity, auth.GuestPeek|auth.GuestRead|auth.GuestCreate|auth.GuestUpdate|auth.GuestRefer|auth.GuestExecute, auth.UserCRUD|auth.GuestExecute, auth.UserCRUD|auth.GuestExecute|auth.GuestRead)
 	fixture := startDaptinE2E(t, options)
 	admin := fixture.SignupAdmin(t)
 	member := accessGroupsE2ESignupSigninUser(t, fixture.Client, fixture.URL, admin, "grant-member")
@@ -462,6 +475,41 @@ func testRelationshipGrant(t *testing.T, options transportE2EDaptinOptions) {
 	checkGrant(doc, secondGroup, editor)
 	checkGrant(second, group, viewer)
 	request(http.MethodPatch, entity+"/"+doc, member, updateTitle, http.StatusOK)
+	// An editor can round-trip the existing mask. A forbidden access change
+	// must also roll back the content edit and leave related grants alone.
+	path := entity + "/" + doc
+	attrs := func() map[string]interface{} {
+		row := request(http.MethodGet, path, admin, nil, http.StatusOK).(map[string]interface{})
+		return row["data"].(map[string]interface{})["attributes"].(map[string]interface{})
+	}
+	row := attrs()
+	request(http.MethodPatch, path, member, accessGroupsE2ERecordPayload(entity, doc,
+		map[string]interface{}{"title": "Round-trip edit", "permission": row["permission"]}), http.StatusOK)
+	row = attrs()
+	request(http.MethodPatch, path, member, accessGroupsE2ERecordPayload(entity, doc,
+		map[string]interface{}{"title": "Denied edit", "permission": 0}), http.StatusForbidden)
+	request(http.MethodPatch, path, member, accessGroupsE2ERecordPayload(entity, doc,
+		map[string]interface{}{"user_account_id": account}), http.StatusForbidden)
+	actionURL := fixture.URL + "/action/" + entity + "/change_row_access"
+	actionInput := map[string]interface{}{"attributes": map[string]interface{}{entity + "_id": doc}}
+	denial := accessGroupsE2ERequestJSON(t, fixture.Client, http.MethodPost, actionURL, member, actionInput, http.StatusForbidden)
+	message, _ := transportE2EFindString(denial, "message")
+	if !strings.Contains(message, "changing row permissions or ownership requires the owner or an administrator") {
+		t.Fatalf("expected the row access check to deny the action outcome, got %#v", denial)
+	}
+	after := attrs()
+	for _, key := range []string{"title", "permission", "version", "user_account_id"} {
+		if after[key] != row[key] {
+			t.Fatalf("denied update changed %s from %v to %v", key, row[key], after[key])
+		}
+	}
+	checkGrant(doc, group, editor)
+	accessGroupsE2EAssertStatus(t, fixture.Client, http.MethodPost, actionURL, admin, actionInput, http.StatusOK)
+	if got := attrs()["title"]; got != "Action update" {
+		t.Fatalf("administrator action did not update the row: %v", got)
+	}
+	request(http.MethodPatch, path, admin, accessGroupsE2ERecordPayload(entity, doc,
+		map[string]interface{}{"permission": row["permission"]}), http.StatusOK)
 	request(http.MethodPatch, forward, member, identifier("usergroup", group, map[string]interface{}{"permission": auth.GroupCRUD}), http.StatusForbidden)
 	request(http.MethodPatch, forward, admin, identifier("usergroup", group, map[string]interface{}{"permission": 0}), http.StatusNoContent)
 	checkGrant(doc, group, auth.None)
@@ -486,6 +534,24 @@ func testRelationshipGrant(t *testing.T, options transportE2EDaptinOptions) {
 		map[string]interface{}{"permission": auth.GuestPeek | auth.GuestRefer}), http.StatusOK)
 	request(http.MethodPost, ownedLink, other, viewerGrant, http.StatusNoContent)
 	checkGrant(owned, group, viewer)
+	request(http.MethodPatch, ownedLink, other, identifier("usergroup", group, map[string]interface{}{"permission": editor}), http.StatusNoContent)
+	checkGrant(owned, group, editor)
+	request(http.MethodPatch, entity+"/"+owned, other, accessGroupsE2ERecordPayload(entity, owned,
+		map[string]interface{}{"permission": auth.UserCRUD | auth.GuestExecute}), http.StatusOK)
+	request(http.MethodPatch, entity+"/"+owned, other, accessGroupsE2ERecordPayload(entity, owned,
+		map[string]interface{}{"permission": auth.UserCRUD}), http.StatusOK)
+
+	// Ownership is still required when Update comes from a sharing grant.
+	ownerAccount := accessGroupsE2EFindResourceID(t, fixture.Client, fixture.URL, admin, "user_account", "email", "grant-other@test.local")
+	ownerMembership := "user_account/" + ownerAccount + "/relationships/usergroup_id"
+	request(http.MethodPost, ownerMembership, admin, identifier("usergroup", group, nil), http.StatusNoContent)
+	request(http.MethodPatch, entity+"/"+owned, admin, accessGroupsE2ERecordPayload(entity, owned,
+		map[string]interface{}{"permission": auth.UserPeek | auth.UserRead}), http.StatusOK)
+	request(http.MethodPatch, entity+"/"+owned, other, accessGroupsE2ERecordPayload(entity, owned,
+		map[string]interface{}{"permission": auth.UserPeek | auth.UserRead | auth.UserExecute}), http.StatusOK)
+	request(http.MethodDelete, ownerMembership, admin, identifier("usergroup", group, nil), http.StatusNoContent)
+	request(http.MethodPatch, entity+"/"+owned, other, accessGroupsE2ERecordPayload(entity, owned,
+		map[string]interface{}{"permission": auth.UserCRUD}), http.StatusForbidden)
 }
 
 func TestRelationshipLinkFieldsRealE2E(t *testing.T) {

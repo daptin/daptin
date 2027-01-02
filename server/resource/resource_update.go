@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"context"
 	"database/sql"
 	"github.com/daptin/daptin/server/actionresponse"
 	daptinid "github.com/daptin/daptin/server/id"
@@ -34,7 +35,7 @@ func (err versionConflictError) Error() string { return string(err) }
 
 func (versionConflictError) Is(target error) bool { return target == ErrVersionConflict }
 
-// Update an object
+// UpdateWithoutFilters persists an authorized update without running middleware.
 // Possible Responder status codes are:
 // - 200 OK: Update successful, however some field(s) were changed, returns updates source
 // - 202 Accepted: Processing is delayed, return nothing
@@ -1128,6 +1129,7 @@ func (dbResource *DbResource) UpdateWithTransaction(obj interface{}, req api2go.
 		dbResource.UpdateWithoutFilters)
 }
 
+// The caller authorizes the operation and supplies its writable fields.
 func (dbResource *DbResource) updateAfterAuthorizationWithTransaction(obj interface{}, req api2go.Request, transaction *sqlx.Tx) (api2go.Responder, error) {
 	return dbResource.updateWithTransaction(obj, req, transaction,
 		lifecycleInterceptors(dbResource.ms.BeforeUpdate), lifecycleInterceptors(dbResource.ms.AfterUpdate),
@@ -1152,7 +1154,10 @@ func (dbResource *DbResource) updateWithTransaction(obj interface{}, req api2go.
 		Method: "PATCH",
 		URL:    req.PlainRequest.URL,
 	}
-	updateRequest = updateRequest.WithContext(req.PlainRequest.Context())
+	original := &originalUpdateAccess{
+		resource: dbResource, fields: getRowAccessFields(data.GetUnmodifiedAttributes(), nil), versioned: data.HasVersion(),
+	}
+	updateRequest = updateRequest.WithContext(context.WithValue(req.PlainRequest.Context(), originalUpdateAccessKey{}, original))
 	updateAPIRequest := api2go.Request{PlainRequest: updateRequest, QueryParams: req.QueryParams, Header: req.Header, Pagination: req.Pagination}
 
 	data.SetType(dbResource.model.GetName())
@@ -1161,6 +1166,7 @@ func (dbResource *DbResource) updateWithTransaction(obj interface{}, req api2go.
 		//log.Printf("Invoke BeforeUpdate [%v][%v] on FindAll Request", bf.String(), dbResource.model.GetName())
 
 		attributes := data.GetAllAsAttributes()
+		access := getRowAccessFields(attributes, nil)
 		if data.HasVersion() {
 			attributes["created_at"] = data.GetColumnOriginalValue("created_at")
 			attributes["updated_at"] = data.GetColumnOriginalValue("updated_at")
@@ -1177,7 +1183,14 @@ func (dbResource *DbResource) updateWithTransaction(obj interface{}, req api2go.
 			return nil, api2go.NewHTTPError(nil, bf.String(), http.StatusForbidden)
 		}
 		res := finalData[0]
+		if nextReference, supplied := res["reference_id"]; supplied && daptinid.InterfaceToDIR(nextReference) != daptinid.DaptinReferenceId(ref) {
+			return nil, api2go.NewHTTPError(nil, "update middleware cannot change the target record", http.StatusForbidden)
+		}
 		data.SetAttributes(res)
+		// Access changes belong to the operation that authorized this update.
+		if dbResource.middlewareChangedRowAccess(access, getRowAccessFields(res, data.GetUnmodifiedAttributes())) {
+			return nil, api2go.NewHTTPError(nil, "update middleware cannot change permissions or ownership", http.StatusForbidden)
+		}
 	}
 
 	updatedResource, err := persist(data, req, transaction)
