@@ -282,6 +282,15 @@ burst. Retained credit is also capped at one second of the receiver estimate,
 subject to the existing 4,800-byte minimum burst. This helps bridge short
 dips. Use simulcast when the path cannot sustain a single encoding.
 
+A positive, finite REMB for a single SSRC on a single-layer video keeps
+feedback current even below 32 kbps. Daptin applies the existing 32 kbps
+floor to that estimate before enforcing the connection and subscription
+limits. This prevents a congested receiver that continues to report a low
+rate from appearing silent and triggering a return to full camera bitrate.
+Image detail or frame rate may decrease while the receiver reports pressure.
+A higher estimate can raise the rate again. Without valid reports, the
+estimate still expires after ten seconds.
+
 For a publisher sending one single-layer video, the SFU also sends RTCP
 bandwidth feedback to the encoder. It uses the highest fresh video estimate
 among live viewers, so a slower viewer cannot dictate the rate for a faster

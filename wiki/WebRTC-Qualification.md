@@ -775,9 +775,45 @@ server. Follow the [coordinated rollout](#sfu-client-rollout-and-rollback).
 In the isolated failure, audio packets and video packets continued to arrive
 while decoded video stopped advancing. The TLS queue dropped 193 packets
 and the viewer's selected pair reached 2.729 seconds of round-trip time.
-The publisher continued encoding. These counters do not identify the first
-point of loss. Keep this combination out of the qualified envelope until the
-same five-minute check passes under impairment. No hardware run saved video
+The publisher continued encoding. The [follow-up investigation](#impaired-camera-playback-requalification)
+identified the loss sequence and repeated this check after the fix. No hardware run saved video
 or screenshots. Audio packet progress does not establish audible quality.
 Physical iOS, switching between two physical inputs and OS picker cancellation
 still need device-specific runs.
+
+## Impaired camera playback requalification
+
+On 2 January 2027 the focused regression reproduced the WebKit/TLS failure
+with a physical Mac camera and microphone. Audio advanced by 253 packets
+and video by 534 packets while decoded frames stayed at 696. Publisher
+ingress had no sequence gaps. Once the receiver estimate expired, the
+camera went from about 25 kbps to 1.7 Mbps. The server's TLS send queue
+grew beyond 350 KB. A TURN write blocked for 1.407 seconds and the kernel
+reported UDP receive buffer drops before the SFU started withholding
+packets. The resulting retransmissions competed with new frames.
+
+WebKit was sending positive single-SSRC estimates below 32 kbps. The
+previous filter ignored those reports for long enough to release the
+encoder cap. The [feedback fix](WebRTC-Cluster-Forwarding.md) keeps the
+estimate current at the existing floor. The instrumented trial counted
+651 such reports and passed 60 playback checks. The SFU harness also
+replays 9,130 and 17,916 bps from two viewers, then verifies that a higher
+estimate restores the shared camera rate.
+
+The release build without instrumentation repeated the public matrix
+with a 640×480, 30 fps camera and 48 kHz microphone in Chrome 159.
+All 12 profiles passed under the same impairment. The UDP, TCP and TLS
+queues dropped 25, 6 and 219 packets respectively. WebKit 26.5 over native
+TURN/TLS on TCP 443 completed 60 checks in 300 seconds and decoded 2,829
+frames. It reported two lost video packets and zero lost audio packets.
+The final video was 320×240. All 14 sessions settled and 39,036,132 relay
+bytes reconciled by account. This qualifies sustained playback on this
+path, without guaranteeing the original resolution or frame rate.
+
+The unshaped control passed the same 12 profiles. WebKit decoded 8,000
+frames in 300 seconds across 60 checks, reporting three lost video packets
+and zero lost audio packets. All 14 sessions settled with 129,483,619 relay
+bytes reconciled. Neither hardware run retained screenshots or recordings.
+Native Safari 18.4 also passed the separate synthetic TURN/TLS playback
+and reconnect check with all three sessions settled. Android was unavailable
+for this rerun. The earlier Samsung result applies to the previous build.

@@ -237,7 +237,14 @@ func (f *forwarder) feedbackBudget(packet rtcp.Packet) {
 			applies = applies || id == ssrc
 		}
 		bitrate := float64(report.Bitrate)
-		if applies && !math.IsNaN(bitrate) && !math.IsInf(bitrate, 0) && bitrate >= 32000 {
+		// WebKit can keep reporting a positive estimate below the rate floor.
+		// Dropping those reports expires the single-layer encoder cap just
+		// when the receiver is most congested. Keep the normal expiry for silence.
+		const minREMB = 32000
+		if len(report.SSRCs) == 1 && f.stream.Kind == "video" && len(f.stream.Encodings) == 0 && bitrate > 0 {
+			bitrate = max(bitrate, minREMB)
+		}
+		if applies && !math.IsNaN(bitrate) && !math.IsInf(bitrate, 0) && bitrate >= minREMB {
 			estimate := int64(math.Min(bitrate, float64(p.service.config.EgressBPS)))
 			// A report naming only this sender budgets its own payload.
 			// Charging other subscriptions against it a second time can

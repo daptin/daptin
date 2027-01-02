@@ -2,6 +2,7 @@ package rtc
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -191,6 +192,32 @@ func TestVideoREMBDoesNotPayForUnreportedAudio(t *testing.T) {
 	video.feedbackBudget(&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: 8000000, SSRCs: []uint32{ssrc + 1}})
 	if video.bandwidth.limit != 64000 {
 		t.Fatal("unrelated feedback changed video")
+	}
+	// WebKit kept reporting positive estimates below the feedback floor.
+	// They must refresh the lease instead of restoring full rate after 10s.
+	for _, rate := range []float32{17916, 9130, 31999, 32000} {
+		video.rembUntil = time.Now().Add(-time.Second)
+		video.feedbackBudget(&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: rate, SSRCs: []uint32{ssrc}})
+		if !video.rembUntil.After(time.Now()) || video.remb != 32000 || video.bandwidth.limit != 32000 || audio.bandwidth.limit != 64000 {
+			t.Fatalf("low video REMB %v did not maintain the feedback floor", rate)
+		}
+	}
+	until := video.rembUntil
+	for _, rate := range []float32{0, -1, float32(math.NaN()), float32(math.Inf(1))} {
+		video.feedbackBudget(&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: rate, SSRCs: []uint32{ssrc}})
+		if video.rembUntil != until || video.remb != 32000 {
+			t.Fatalf("invalid feedback %v refreshed the estimate", rate)
+		}
+	}
+	// The floor is specific to a single-layer video estimate. It must not
+	// refresh another source or turn a low shared estimate into a video cap.
+	video.feedbackBudget(&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: 9130, SSRCs: []uint32{ssrc + 1}})
+	video.feedbackBudget(&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: 9130, SSRCs: []uint32{ssrc, ssrc + 1}})
+	video.stream.Encodings = []resource.RTCEncoding{{RID: "low", Bitrate: 64000}}
+	video.feedbackBudget(&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: 9130, SSRCs: []uint32{ssrc}})
+	video.stream.Encodings = nil
+	if video.rembUntil != until || p.estimate != 0 {
+		t.Fatal("unrelated or shared low report changed feedback")
 	}
 	video.rembUntil = time.Now().Add(-time.Second)
 	p.adapt()

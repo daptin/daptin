@@ -525,6 +525,24 @@ func TestRTCStreamsSFUCaptionsAndHarnessRealE2E(t *testing.T) {
 	if got := publisher.remb.Load(); got != 1200000 {
 		t.Fatalf("publisher received REMB %d, want 1200000", got)
 	}
+	// Replay the sub-floor estimates observed on impaired WebKit TURN/TLS.
+	// Both viewers must report pressure before the shared camera slows down.
+	for _, rate := range []int64{17916, 1200000} {
+		if err := first.pc.WriteRTCP([]rtcp.Packet{&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: 9130, SSRCs: []uint32{header.SSRC}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := second.pc.WriteRTCP([]rtcp.Packet{&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: float32(rate), SSRCs: []uint32{other.SSRC}}}); err != nil {
+			t.Fatal(err)
+		}
+		want := max(rate, 32000)
+		deadline := time.Now().Add(3 * time.Second)
+		for publisher.remb.Load() != want && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if got := publisher.remb.Load(); got != want {
+			t.Fatalf("shared camera REMB %d, want %d", got, want)
+		}
+	}
 	// A late publisher joins the same path; existing viewers renegotiate.
 	late := newSFUE2EPeer(t, f, admin, room, frame)
 	viewerRecord := accessGroupsE2ERequestJSON(t, f.Client, http.MethodGet, f.URL+"/api/rtc_session/"+first.session, admin, nil, http.StatusOK)

@@ -110,6 +110,9 @@ if (require.main === module) (async () => {
       const row = rows.filter({hasText:kind});
       await row.getByRole('button', {name:'Subscribe', exact:true}).click();
       await row.getByRole('button', {name:'Unsubscribe', exact:true}).waitFor();
+      // The remote video is above the buttons and starts hidden. Its first
+      // metadata event can move the audio button between pointer down and up.
+      if (kind === 'video:') await page.locator('#videos video:not(#local):visible').first().waitFor();
     }
     await page.waitForFunction(() => [...document.querySelectorAll('#videos video:not(#local)')].some(video => video.videoWidth > 0 && video.currentTime > 0), null, {timeout: 20000});
   }
