@@ -167,7 +167,16 @@ The Olric lock lasts ten seconds. Renewals maintain SQL and monotonic media dead
 with at least a three-second safety margin. SQL deadlines are rounded to whole
 seconds and local deadlines use their actual remaining interval, preserving
 fencing on databases with second-precision timestamp columns. RTC uses its local
-Olric member's current routing and membership. A missing operational lock during
+Olric member's current routing and membership. The first claim locks the room
+reference. Each takeover appends the previous committed SQL generation to
+that reference. Contenders for the same transition share a key, while an old
+token migrating from a rejoining node cannot overwrite its successor.
+
+If a renewal reply stalls during
+a partition move, the owner reserves half of the existing one-second refresh
+budget for one more attempt with the same token. Both attempts share the
+locked SQL generation and the original deadline. An unconfirmed renewal
+cannot extend media authority. A missing operational lock during
 rebalancing can be replaced only while the local deadline is live and the same
 unexpired SQL generation is locked and verified. The replacement becomes live
 only after the resource update commits. Other coordination failures, deadline

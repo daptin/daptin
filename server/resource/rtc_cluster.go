@@ -30,6 +30,7 @@ type RTCOwner struct {
 }
 type rtcRoomLease struct {
 	lock      olric.LockContext
+	lockKey   string
 	owner     RTCOwner
 	until     time.Time
 	confirmed bool
@@ -266,7 +267,14 @@ func (s *RTCService) roomOwner(ctx context.Context, room daptinid.DaptinReferenc
 	defer func() { c.mu.Lock(); c.claiming--; c.mu.Unlock() }()
 	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	lock, err := c.values.LockWithTimeout(lockCtx, room.String(), rtcOwnerTTL, time.Second)
+	// All contenders for the same SQL transition must use the same key.
+	// A rejoining member can migrate a retired generation's token back
+	// into the DMap. Keep that token out of the successor's lease.
+	lockKey := room.String()
+	if row != nil {
+		lockKey += ":" + StringOrEmpty(row["generation"])
+	}
+	lock, err := c.values.LockWithTimeout(lockCtx, lockKey, rtcOwnerTTL, time.Second)
 	if err != nil {
 		log.WithError(err).Warn("RTC room claim coordination failed")
 		return RTCOwner{}, rtcError(503, "RTC room coordination unavailable")
@@ -286,7 +294,7 @@ func (s *RTCService) roomOwner(ctx context.Context, room daptinid.DaptinReferenc
 	owner.Until = until
 	// A rolled-back admission leaves only a short operational lock. It cannot
 	// authorize anything without the matching committed SQL generation.
-	lease := &rtcRoomLease{lock: lock, owner: owner, until: started.Add(until.Sub(now) - time.Millisecond), born: started}
+	lease := &rtcRoomLease{lock: lock, lockKey: lockKey, owner: owner, until: started.Add(until.Sub(now) - time.Millisecond), born: started}
 	c.mu.Lock()
 	if s.stopping.Load() {
 		c.mu.Unlock()
@@ -502,12 +510,28 @@ func (s *RTCService) writeRoomLease(ctx context.Context, lease *rtcRoomLease, re
 		if !s.RoomLeaseValid(room.String(), lease.owner.Generation) {
 			return false, 0, rtcError(409, "RTC room ownership lost")
 		}
-		err = lease.lock.Lease(ctx, rtcOwnerTTL)
-		if errors.Is(err, olric.ErrNoSuchLock) {
+		// A moving partition can strand a remote renewal until the caller's
+		// deadline. Reserve half of the existing budget to resolve the new
+		// route with the same token, under the same locked SQL generation.
+		attempt, cancel := context.WithTimeout(ctx, rtcLeaseRefreshTimeout/2)
+		err = lease.lock.Lease(attempt, rtcOwnerTTL)
+		timedOut := errors.Is(attempt.Err(), context.DeadlineExceeded)
+		cancel()
+		if err != nil && timedOut && ctx.Err() == nil && s.RoomLeaseValid(room.String(), lease.owner.Generation) {
+			err = lease.lock.Lease(ctx, rtcOwnerTTL)
+		}
+		// A partition move can also lose the key between token lookup and expiry update.
+		if errors.Is(err, olric.ErrNoSuchLock) || errors.Is(err, olric.ErrKeyNotFound) {
 			// Rebalancing can discard an operational lock. The locked,
 			// unexpired SQL generation and live local deadline above are
 			// required before replacing it; an expired owner cannot revive.
-			replacement, err = s.cluster.values.LockWithTimeout(ctx, room.String(), rtcOwnerTTL, time.Second)
+			// Try once. Migration may have restored the key since Lease.
+			// Waiting for it to expire would exhaust the refresh budget.
+			replacement, err = s.cluster.values.LockWithTimeout(ctx, lease.lockKey, rtcOwnerTTL, 0)
+			if errors.Is(err, olric.ErrLockNotAcquired) && ctx.Err() == nil && s.RoomLeaseValid(room.String(), lease.owner.Generation) {
+				// Only the original token can confirm a restored lock.
+				err = lease.lock.Lease(ctx, rtcOwnerTTL)
+			}
 		}
 		if err != nil {
 			return false, 0, err
@@ -542,7 +566,7 @@ func (s *RTCService) writeRoomLease(ctx context.Context, lease *rtcRoomLease, re
 		if c.rooms[lease.owner.Room] == lease {
 			owner := lease.owner
 			owner.Until = until
-			c.rooms[lease.owner.Room] = &rtcRoomLease{lock: replacement, owner: owner, until: started.Add(validity), confirmed: true, born: lease.born}
+			c.rooms[lease.owner.Room] = &rtcRoomLease{lock: replacement, lockKey: lease.lockKey, owner: owner, until: started.Add(validity), confirmed: true, born: lease.born}
 			installed = true
 		}
 		c.mu.Unlock()

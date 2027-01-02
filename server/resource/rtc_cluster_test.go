@@ -26,11 +26,15 @@ type rtcTestLock struct {
 	released bool
 	renewals int
 	onLease  func()
+	renew    func(context.Context) error
 }
 
 func (l *rtcTestLock) Unlock(context.Context) error { l.released = true; return nil }
-func (l *rtcTestLock) Lease(context.Context, time.Duration) error {
+func (l *rtcTestLock) Lease(ctx context.Context, _ time.Duration) error {
 	l.renewals++
+	if l.renew != nil {
+		return l.renew(ctx)
+	}
 	if l.onLease != nil {
 		l.onLease()
 	}
@@ -39,19 +43,92 @@ func (l *rtcTestLock) Lease(context.Context, time.Duration) error {
 
 type rtcTestDMap struct {
 	olric.DMap
-	locks  []*rtcTestLock
-	calls  int
-	onLock func()
+	locks   []*rtcTestLock
+	keys    []string
+	calls   int
+	onLock  func()
+	failure error
 }
 
-func (d *rtcTestDMap) LockWithTimeout(context.Context, string, time.Duration, time.Duration) (olric.LockContext, error) {
+func (d *rtcTestDMap) LockWithTimeout(_ context.Context, key string, _, _ time.Duration) (olric.LockContext, error) {
+	d.keys = append(d.keys, key)
 	d.calls++
 	l := &rtcTestLock{}
 	d.locks = append(d.locks, l)
 	if d.onLock != nil {
 		d.onLock()
 	}
+	if d.failure != nil {
+		return nil, d.failure
+	}
 	return l, nil
+}
+
+func TestRTCRoomLockReturnsDuringRepair(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		f := newRTCFixture(t)
+		room := f.room(t, f.user)
+		locks := &rtcTestDMap{}
+		f.service.cluster = &rtcCluster{values: locks, key: "local", rooms: map[string]*rtcRoomLease{}, max: 2}
+		session, err := f.join(t, room, "moving-lock", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original := locks.locks[0]
+		original.failure = olric.ErrNoSuchLock
+		locks.onLock = func() {
+			if same {
+				original.failure = nil
+			}
+			locks.failure = olric.ErrLockNotAcquired
+		}
+		err = f.service.RefreshRoomLeases(context.Background())
+		if (err == nil) != same || f.service.RoomLeaseValid(room.String(), session.Generation) != same || original.renewals != 2 || locks.calls != 2 {
+			t.Fatalf("same token %t: renewals=%d locks=%d error=%v", same, original.renewals, locks.calls, err)
+		}
+	}
+}
+
+func TestRTCRoomRenewalLostReply(t *testing.T) {
+	for _, outcome := range []string{"recovered", "partition", "expired"} {
+		t.Run(outcome, func(t *testing.T) {
+			f := newRTCFixture(t)
+			room := f.room(t, f.user)
+			locks := &rtcTestDMap{}
+			f.service.cluster = &rtcCluster{values: locks, key: "local", rooms: map[string]*rtcRoomLease{}, max: 2}
+			session, err := f.join(t, room, "lost-reply", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock := locks.locks[0]
+			lock.renew = func(ctx context.Context) error {
+				if lock.renewals == 2 {
+					return nil
+				}
+				<-ctx.Done()
+				if outcome == "expired" {
+					f.service.cluster.rooms[room.String()].until = time.Now().Add(-time.Second)
+				}
+				// Remote Olric errors need not preserve the context sentinel.
+				return errors.New("lost renewal reply")
+			}
+			if outcome == "partition" {
+				lock.renew = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+			}
+			err = f.service.RefreshRoomLeases(context.Background())
+			want := outcome == "recovered"
+			if (err == nil) != want || f.service.RoomLeaseValid(room.String(), session.Generation) != want || locks.calls != 1 {
+				t.Fatalf("unexpected renewal outcome %v after %d attempts", err, lock.renewals)
+			}
+			attempts := 2
+			if outcome == "expired" {
+				attempts = 1
+			}
+			if lock.renewals != attempts {
+				t.Fatalf("unexpected attempts %d", lock.renewals)
+			}
+		})
+	}
 }
 
 func TestRTCLockRecoveryRollbackReleasesReplacement(t *testing.T) {
@@ -76,6 +153,12 @@ func TestRTCLockRecoveryRollbackReleasesReplacement(t *testing.T) {
 }
 
 func TestRTCLockRebalanceRetainsOnlyLiveSQLGeneration(t *testing.T) {
+	for _, missing := range []error{olric.ErrNoSuchLock, olric.ErrKeyNotFound} {
+		t.Run(missing.Error(), func(t *testing.T) { checkRTCLockRebalance(t, missing) })
+	}
+}
+
+func checkRTCLockRebalance(t *testing.T, missing error) {
 	for _, invalid := range []string{"", "local-deadline", "sql-expiry", "sql-generation", "network-error"} {
 		t.Run(invalid, func(t *testing.T) {
 			f := newRTCFixture(t)
@@ -87,7 +170,7 @@ func TestRTCLockRebalanceRetainsOnlyLiveSQLGeneration(t *testing.T) {
 				t.Fatal(err)
 			}
 			lease := f.service.cluster.rooms[room.String()]
-			locks.locks[0].failure = olric.ErrNoSuchLock
+			locks.locks[0].failure = missing
 			switch invalid {
 			case "local-deadline":
 				lease.until = time.Now().Add(-time.Second)
@@ -113,7 +196,7 @@ func TestRTCLockRebalanceRetainsOnlyLiveSQLGeneration(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || locks.calls != 2 || !f.service.RoomLeaseValid(room.String(), session.Generation) {
+			if err != nil || locks.calls != 2 || locks.keys[0] != locks.keys[1] || !f.service.RoomLeaseValid(room.String(), session.Generation) {
 				t.Fatalf("live generation did not recover: locks=%d error=%v", locks.calls, err)
 			}
 			if _, err = f.service.Claim(context.Background(), session.Reference, f.user); err != nil {
@@ -202,6 +285,9 @@ func TestRTCRoomOwnershipFencesAndRetiresThroughResources(t *testing.T) {
 	}()
 	if err != nil || replacement.Generation == session.Generation || replacement.Node != other.node {
 		t.Fatalf("takeover %+v %v", replacement, err)
+	}
+	if len(locks.keys) != 2 || locks.keys[0] != room.String() || locks.keys[1] != room.String()+":"+session.Generation {
+		t.Fatalf("unexpected ownership lock keys %v", locks.keys)
 	}
 	if _, err = f.service.Authorize(context.Background(), session.Reference, f.user); err == nil {
 		t.Fatal("stale generation authorized")

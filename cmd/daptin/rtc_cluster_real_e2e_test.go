@@ -31,6 +31,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtcp"
+	"github.com/pion/webrtc/v4"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -109,11 +110,19 @@ func TestRTCAdaptiveForwardingAndHarnessRealE2E(t *testing.T) {
 }
 
 func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
+	rtcClusterFailures(t, false)
+}
+
+func TestRTCNativeTURNClusterFailuresAndHarnessRealE2E(t *testing.T) {
+	rtcClusterFailures(t, true)
+}
+
+func rtcClusterFailures(t *testing.T, relay bool) {
 	requireRealE2E(t)
 	if os.Getenv("DAPTIN_E2E_MAIL_POSTGRES_BIN") == "" {
 		t.Skip("private PostgreSQL fixture required for multi-node RTC")
 	}
-	options := mailProtocolDatabase(t)
+	options, interrupt := disposableProtocolDatabase(t)
 	used := map[int]bool{}
 	type node struct {
 		http, https, cache int
@@ -146,7 +155,22 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 		}
 	})
 	admin := a.SignupAdmin(t)
-	cfg, _ := json.Marshal(map[string]interface{}{"udp_address": "127.0.0.1:0", "session_seconds": 180, "setup_seconds": 30})
+	config := map[string]interface{}{"udp_address": "127.0.0.1:0", "session_seconds": 180, "setup_seconds": 30}
+	if relay {
+		config["turn"] = rtcLocalLoadTURN(t, a, admin)
+	}
+	cfg, _ := json.Marshal(config)
+	peer := func(f *daptinE2EFixture, token, room string, frame []byte) *sfuE2EPeer {
+		t.Helper()
+		p := newSFUE2EPeerOn(t, f, token, room, frame, "127.0.0.1:0", relay)
+		if relay {
+			pair, err := p.pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair()
+			if err != nil || pair == nil || pair.Local.Typ != webrtc.ICECandidateTypeRelay {
+				t.Fatalf("cluster peer did not use native TURN: %v %v", pair, err)
+			}
+		}
+		return p
+	}
 	ftpE2ESetConfig(t, a.Client, a.URL, admin, "rtc.config", string(cfg))
 	ftpE2ESetConfig(t, a.Client, a.URL, admin, "rtc.enabled", "true")
 	mediaHarness(t, a, admin, "config", "--endpoint", a.URL)
@@ -157,7 +181,21 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 		raw, _ := json.Marshal(map[string]string{"endpoint": routes[member]})
 		ftpE2ESetConfig(t, a.Client, a.URL, admin, "rtc.node."+member, string(raw))
 	}
+	// A mixed-build drill starts only the member scheduled for drain on
+	// the previous binary. Its replacement uses the same candidate as A/C.
+	candidate := os.Getenv("DAPTIN_E2E_BINARY")
+	previous := os.Getenv("DAPTIN_RTC_PREVIOUS_BINARY")
+	if relay && previous != "" {
+		if candidate == "" || candidate == previous {
+			t.Fatal("rolling upgrade needs distinct candidate and previous binaries")
+		}
+		t.Setenv("DAPTIN_E2E_BINARY", previous)
+	}
 	b := start(1)
+	if relay && previous != "" {
+		t.Setenv("DAPTIN_E2E_BINARY", candidate)
+		t.Log("started draining member on previous build")
+	}
 	waitForLLME2ECluster(t, a.Client, a.URL, b.URL, admin)
 	c := start(2)
 	t.Cleanup(func() {
@@ -191,9 +229,9 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 	ivf := mediaFixtureBytes(t, "ivf")
 	size := int(binary.LittleEndian.Uint32(ivf[32:36]))
 	frame := ivf[44 : 44+size]
-	pub := newSFUE2EPeer(t, a, admin, room, frame)
-	first := newSFUE2EPeer(t, b, admin, room, nil)
-	second := newSFUE2EPeer(t, c, admin, room, nil)
+	pub := peer(a, admin, room, frame)
+	first := peer(b, admin, room, nil)
+	second := peer(c, admin, room, nil)
 	rtcE2EAction(t, b, admin, "rtc_session", "subscribe", first.session, map[string]interface{}{"stream_id": pub.streams["video"]})
 	rtcE2EAction(t, c, admin, "rtc_session", "subscribe", second.session, map[string]interface{}{"stream_id": pub.streams["video"]})
 	waitSFUPackets(t, first, pub.streams["video"])
@@ -209,7 +247,13 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 	var routed atomic.Int64
 	origin, _ := url.Parse(a.URL)
 	proxy := httputil.NewSingleHostReverseProxy(origin)
-	alias := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { routed.Add(1); proxy.ServeHTTP(w, r) }))
+	alias := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routed.Add(1)
+		if relay {
+			time.Sleep(100 * time.Millisecond)
+		}
+		proxy.ServeHTTP(w, r)
+	}))
 	t.Cleanup(alias.Close)
 	type anchor struct {
 		peer             *sfuE2EPeer
@@ -218,7 +262,7 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 	anchors := []anchor{}
 	for _, f := range []*daptinE2EFixture{b, c} {
 		ownRoom := accessGroupsE2ECreateRecord(t, f.Client, f.URL, admin, "rtc_room", map[string]interface{}{"name": "node-local anchor", "enable": true})
-		p := newSFUE2EPeer(t, f, admin, ownRoom, frame)
+		p := peer(f, admin, ownRoom, frame)
 		record := row(a, "rtc_session", p.session)
 		anchors = append(anchors, anchor{peer: p, node: record["node_id"], generation: record["generation"]})
 	}
@@ -230,7 +274,7 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 	bad, _ := json.Marshal(map[string]string{"endpoint": "https://user:secret@invalid"})
 	ftpE2ESetConfig(t, a.Client, a.URL, admin, "rtc.node."+rtcE2ELocalMember(t, a, admin), string(bad))
 	time.Sleep(2 * time.Second)
-	late := newSFUE2EPeer(t, b, admin, room, nil)
+	late := peer(b, admin, room, nil)
 	rtcE2EAction(t, b, admin, "rtc_session", "subscribe", late.session, map[string]interface{}{"stream_id": pub.streams["video"]})
 	waitSFUPackets(t, late, pub.streams["video"])
 	if routed.Load() == 0 {
@@ -314,7 +358,7 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 	}
 	t.Logf("admission with paused cache member: %s", time.Since(paused))
 	time.Sleep(time.Until(paused.Add(11 * time.Second)))
-	replacement := newSFUE2EPeer(t, b, admin, room, frame)
+	replacement := peer(b, admin, room, frame)
 	newer := row(c, "rtc_session", replacement.session)
 	if newer["node_id"] == original["node_id"] || newer["generation"] == original["generation"] {
 		t.Fatal("takeover reused stale generation")
@@ -322,7 +366,7 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 	t.Logf("owner recovery including 11s pause: %s", time.Since(paused))
 	// A survivor must discover the replacement while the old owner is still paused.
 	rtcE2EAdvertisement(t, nodes[2].cache, newer["node_id"].(string), b.URL)
-	discoveredViewer := newSFUE2EPeer(t, c, admin, room, nil)
+	discoveredViewer := peer(c, admin, room, nil)
 	rtcE2EAction(t, c, admin, "rtc_session", "subscribe", discoveredViewer.session, map[string]interface{}{"stream_id": replacement.streams["video"]})
 	waitSFUPackets(t, discoveredViewer, replacement.streams["video"])
 	rtcE2EAdvertisement(t, nodes[1].cache, original["node_id"].(string), "")
@@ -381,13 +425,13 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 	// no existing PeerConnection is promised transparent migration.
 	time.Sleep(11 * time.Second)
 	rtcE2ECheckPartitionOwners(t, nodes[0].cache, nodes[1].cache, nodes[2].cache)
-	rejoined := newSFUE2EPeer(t, c, admin, room, frame)
-	next := newSFUE2EPeer(t, a, admin, room, nil)
+	rejoined := peer(c, admin, room, frame)
+	next := peer(a, admin, room, nil)
 	rtcE2EAction(t, a, admin, "rtc_session", "subscribe", next.session, map[string]interface{}{"stream_id": rejoined.streams["video"]})
 	waitSFUPackets(t, next, rejoined.streams["video"])
 	// Rolling drain releases a currently owned room before SQL/Olric shutdown.
 	rollingRoom := accessGroupsE2ECreateRecord(t, b.Client, b.URL, admin, "rtc_room", map[string]interface{}{"name": "rolling drain", "enable": true})
-	rolling := newSFUE2EPeer(t, b, admin, rollingRoom, frame)
+	rolling := peer(b, admin, rollingRoom, frame)
 	rollingRow := row(c, "rtc_session", rolling.session)
 	b.Process.stopProcess()
 	rtcE2EAdvertisement(t, nodes[0].cache, rollingRow["node_id"].(string), "")
@@ -399,7 +443,7 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 		t.Fatalf("drain did not release room %+v", finalRow)
 	}
 	// A hard crash is reconciled even without a client joining that room.
-	crashed := newSFUE2EPeer(t, c, admin, rollingRoom, frame)
+	crashed := peer(c, admin, rollingRoom, frame)
 	crashedRow := row(a, "rtc_session", crashed.session)
 	_ = c.Process.stopWithSignal(syscall.SIGKILL) // cmd.Wait reports the intentional signal.
 	time.Sleep(11 * time.Second)
@@ -422,11 +466,120 @@ func TestRTCClusterOwnershipFailoverAndHarnessRealE2E(t *testing.T) {
 	}
 	rtcE2EAdvertisement(t, nodes[0].cache, crashedRow["node_id"].(string), "")
 	rtcE2EAdvertisement(t, nodes[0].cache, freshRow["node_id"].(string), a.URL)
+	if relay {
+		// Replace the drained member at the same address while A serves media.
+		source := peer(a, admin, rollingRoom, frame)
+		b = start(1)
+		waitForLLME2ECluster(t, a.Client, a.URL, b.URL, admin)
+		viewer := peer(b, admin, rollingRoom, nil)
+		for _, stream := range source.streams {
+			rtcE2EAction(t, b, admin, "rtc_session", "subscribe", viewer.session, map[string]interface{}{"stream_id": stream})
+			waitSFUPackets(t, viewer, stream)
+		}
+		old := row(b, "rtc_session", source.session)
+		if old["generation"] != freshRow["generation"] {
+			t.Fatal("replacement disrupted live owner")
+		}
+		// Drop only the disposable room's Olric lock. Membership, SQL and
+		// both transports stay up. Renewal must restore coordination before
+		// the existing local media deadline expires.
+		rtcLoseRoomLock(t, nodes[0].cache, rollingRoom+":"+crashedRow["generation"].(string))
+		for _, stream := range source.streams {
+			waitSFUPackets(t, viewer, stream)
+		}
+		if row(b, "rtc_session", source.session)["generation"] != old["generation"] {
+			t.Fatal("lock replacement changed generation")
+		}
+		restore := interrupt()
+		down := time.Now()
+		body, _ := json.Marshal(map[string]interface{}{"attributes": map[string]interface{}{"rtc_room_id": rollingRoom, "request_id": uuid.NewString()}})
+		denied := davE2ERequest(bounded.Client, "POST", b.URL+"/action/rtc_room/join", admin, "application/json", string(body), nil)
+		if denied.err != nil || denied.status < 400 {
+			t.Fatalf("join during database loss: %d %v", denied.status, denied.err)
+		}
+		time.Sleep(time.Until(down.Add(11 * time.Second)))
+		video, audio := viewer.count(source.streams["video"]), viewer.count(source.streams["audio"])
+		time.Sleep(time.Second)
+		if viewer.count(source.streams["video"]) != video || viewer.count(source.streams["audio"]) != audio {
+			t.Fatal("media escaped expired database lease")
+		}
+		restore()
+		recovered := rtcE2EJoinAfterFailure(t, b, admin, rollingRoom)
+		if row(a, "rtc_session", recovered)["generation"] == old["generation"] {
+			t.Fatal("database recovery reused expired generation")
+		}
+		t.Logf("database loss through fresh admission: %s", time.Since(down))
+		until := time.Now().Add(12 * time.Second)
+		for row(b, "rtc_session", source.session)["state"] != "closed" || row(b, "rtc_session", viewer.session)["state"] != "closed" {
+			if time.Now().After(until) {
+				t.Fatal("database outage left unsettled media")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		assertSettledUsage(b, old["user_account_id"].(string), rollingRoom, source.requestID, viewer.requestID)
+		after := peer(b, admin, rollingRoom, frame)
+		consumer := peer(a, admin, rollingRoom, nil)
+		for _, stream := range after.streams {
+			rtcE2EAction(t, a, admin, "rtc_session", "subscribe", consumer.session, map[string]interface{}{"stream_id": stream})
+			waitSFUPackets(t, consumer, stream)
+		}
+	}
 	c = a
 	// Ownership is backend state even for administrators.
 	owners := accessGroupsE2ERequestJSON(t, c.Client, "GET", c.URL+"/api/rtc_owner", admin, nil, 200).(map[string]interface{})["data"].([]interface{})
 	ownerRef := owners[0].(map[string]interface{})["id"].(string)
 	accessGroupsE2EAssertStatus(t, c.Client, "PATCH", c.URL+"/api/rtc_owner/"+ownerRef, admin, accessGroupsE2ERecordPayload("rtc_owner", ownerRef, map[string]interface{}{"generation": uuid.NewString()}), 403)
+}
+
+func rtcLoseRoomLock(t *testing.T, cache int, room string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err := olric.NewClusterClientContext(ctx, []string{fmt.Sprintf("127.0.0.1:%d", cache)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close(ctx)
+	locks, err := client.NewDMap("rtc-rooms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A real rebalance can itself lose the key before this injection.
+	// Observe it before and after the delete under the same five-second budget.
+	present := func() string {
+		for {
+			if value, err := locks.Get(ctx, room); err == nil {
+				token, err := value.String()
+				if err != nil || token == "" {
+					t.Fatal("invalid room lock", err)
+				}
+				return token
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("room lock unavailable")
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+	before := present()
+	// ClusterDMap.Delete picks a random member and a forwarded delete
+	// reports zero. Pipelines route commands to the partition owner.
+	pipe, err := locks.Pipeline()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pipe.Close()
+	removed := pipe.Delete(ctx, room)
+	if err = pipe.Exec(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := removed.Result(); err != nil || n != 1 {
+		t.Fatalf("room lock removal: %d %v", n, err)
+	}
+	if present() == before {
+		t.Fatal("room lock was not replaced")
+	}
 }
 
 // Membership/routing-table convergence can lag a process exit. Retry the same

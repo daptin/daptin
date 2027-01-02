@@ -149,6 +149,44 @@ go test ./cmd/daptin -count=1 -v -timeout=8m \
 ```
 
 
+### Multi-host failure drill
+
+Use an isolated three-host deployment with shared PostgreSQL, per-member
+`rtc.node.<member>` endpoints and native UDP TURN on every node. Expose only
+the required media ports to the generator. Forward each HTTP control port to
+a distinct loopback port over SSH. A, B and C below are in tunnel order. Set
+`DAPTIN_RTC_CLUSTER_TOKEN` securely for a disposable administrator. Provide
+a second trusted HTTP origin for A on the private network and verify its
+traffic counters. The media harness applies that endpoint live and restores
+the original after the subscriber attaches.
+
+```bash
+export DAPTIN_REAL_E2E=1
+export DAPTIN_RTC_CLUSTER_URLS=http://127.0.0.1:58621,http://127.0.0.1:58622,http://127.0.0.1:58623
+export DAPTIN_RTC_REPLACEMENT_ENDPOINT=http://10.125.0.3:6337
+export DAPTIN_RTC_FAULT_DRIVER=/absolute/path/to/isolated-stage-driver
+go test ./cmd/daptin -count=1 -v -timeout=20m -run '^TestDistributedRTCNativeTURNRealE2E$'
+```
+
+Use a trusted executable scoped to the disposable hosts. It receives exactly
+one operation per invocation, has 30 seconds to finish and must fail on an
+incorrect process or unsuccessful operation. Keep the controller independent
+of Daptin and the shared database so recovery works during an outage.
+
+| Operation | Driver contract |
+| --- | --- |
+| `pause`, `resume` | Suspend A's Daptin process including renewals, then continue the same process. |
+| `crash`, `restart` | Kill B without graceful shutdown, then start it with the same identity and await readiness. |
+| `db-stop`, `db-start` | Stop the private PostgreSQL instance and restart the same data directory. |
+| `drain`, `upgrade` | Terminate C gracefully and wait for exit. Start its replacement with the candidate and await readiness. |
+
+Start C on the prior build for upgrade coverage. Record hashes, shaping
+filters and queue counters independently. On separate hosts apply 50 ms of
+outbound delay on each side to peer Olric command and membership traffic only
+for the 100 ms added RTT profile. Preserve the test log and verify actual
+execution. A skipped test provides no qualification evidence. Remove the
+filters, tunnels and disposable infrastructure even if a test fails.
+
 ### Qualifying a delayed cluster link
 
 Use the same PostgreSQL-backed `TestRTCClusterOwnershipFailoverAndHarnessRealE2E`
@@ -458,6 +496,76 @@ flow and admission latency at each viewer level. Hardware, database, packet loss
 codec rate and sender concurrency materially change the result. A longer run can
 select `DAPTIN_RTC_LOAD_SECONDS=300`; supported counts are 1–32 and duration 5–600
 seconds. The report retains raw samples and ordinary usage records.
+
+### Phase 9E capacity and failure drills
+
+Use [the capacity runner](../scripts/testing/test-webrtc-capacity.sh) from
+the repository root with Go, Python 3 and FFmpeg with libvpx. Each invocation
+prints its private evidence directory. By default it builds Daptin and starts
+an isolated database and loopback native TURN listener. No separate TURN
+server or machine-wide settings are needed. To reuse an exact build set
+`DAPTIN_E2E_BINARY` to its absolute path.
+
+```bash
+export DAPTIN_REAL_E2E=1
+scripts/testing/test-webrtc-capacity.sh gate
+scripts/testing/test-webrtc-capacity.sh churn
+scripts/testing/test-webrtc-capacity.sh conference
+scripts/testing/test-webrtc-capacity.sh rooms
+DAPTIN_E2E_MAIL_POSTGRES_BIN=/path/to/postgresql/bin \
+  scripts/testing/test-webrtc-capacity.sh cluster
+```
+
+| Profile | Publishers | Viewers | Rooms | Audio + video subscriptions | Measured time |
+| --- | ---: | ---: | ---: | ---: | --- |
+| gate | 1 | 16 | 1 | 32 | 5 minutes |
+| webinar16 / webinar32 / webinar64 | 1 | 16 / 32 / 64 | 1 | 32 / 64 / 128 | 30 minutes |
+| conference | 4 | 12 | 1 | 96 | 5 minutes |
+| rooms | 4 | 12 | 4 | 24 | 5 minutes |
+| churn | 1 | 4 | 1 | 8 | six 10-second waves |
+| endurance8h / endurance24h | 1 | 16 | 1 | 32 | 16 / 48 half-hour blocks |
+
+Each conference viewer subscribes to every publisher. The rooms test puts
+one publisher and three viewers in each room. Churn closes and settles the
+whole wave before fresh admission. Endurance signs the participants back in
+and creates fresh rooms and sessions per block. Allow extra wall time for
+setup, ramp and settlement. Half-hour measurements use a one-hour session
+policy to include ramp time. The gate keeps its original limits and deadlines.
+
+For an external **disposable** deployment set `DAPTIN_RTC_LOAD_URL` to its
+HTTPS origin and supply `DAPTIN_RTC_LOAD_TOKEN` from your secret store. Use
+an administrator token valid through teardown. The runner changes shared RTC
+limits and creates accounts, grants, rooms and usage. Destroy the stage after
+collecting evidence. Run profiles separately. Increase load only after checking
+the previous run's CPU, memory, generator and relay headroom. One session per
+publisher or viewer needs at least one available relay port. The example
+49160–49215 pool cannot serve 65 simultaneous allocations. Configure a larger
+range in `rtc.config.turn` and open that same UDP range before webinar64.
+
+Inspect `events.jsonl`, `load.json` and `summary.json`. Endurance writes
+per-block samples beside the manifest. Regenerate the summary with
+`python3 scripts/testing/webrtc-capacity.py /path/to/load.json`. CPU is mean
+cores consumed over the sampled interval. Generator rates measure selected
+ICE pair bytes, excluding TURN and wire overhead. Port counts cover selected
+allocations only. Compare server RSS and goroutines before admission and
+three seconds after close. Record the host, build, database, other workloads
+and first saturated resource with each result. Keep raw evidence private.
+A failed check stops qualification. Preserve the log and diagnose the first
+failure before advancing to a larger workload.
+
+The cluster profile always creates three local Daptin processes sharing a
+private PostgreSQL socket. It runs direct failover, native TURN failover and
+node-local drain/rebind. The TURN case adds 100 ms to the replacement HTTP
+route, restarts the drained member, drops a single live
+room lock, and stops the disposable database past lease expiry. Verify that
+media stops during the outage, that the old publisher and viewer each settle
+once and that a fresh generation delivers both tracks. The proxy delay covers
+signaling. For a rolling upgrade set `DAPTIN_RTC_PREVIOUS_BINARY` to an
+absolute path to the previous Daptin server. Only the member selected for drain
+starts on that build. Its replacement and the other members use the candidate.
+Without that setting all processes run the candidate. Record both binary
+hashes. Separate-host link delay and network partitions require independent
+deployment evidence.
 
 Native TURN unit tests additionally cover UDP/TCP/TLS relay, session revocation,
 shared payload ceilings, denied/unadmitted allocations, relay port/CIDR limits,

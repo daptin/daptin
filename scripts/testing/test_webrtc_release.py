@@ -20,6 +20,45 @@ def module(path):
 release = module(ROOT / 'check-webrtc-release.py')
 harness = module(ROOT.parent.parent / 'examples/webrtc/media_harness.py')
 
+capacity = module(ROOT / 'webrtc-capacity.py')
+
+
+class CapacityTests(unittest.TestCase):
+    def test_per_track_and_per_cycle_evidence(self):
+        runtime = dict(cpu_seconds=1, rss_bytes=10, goroutines=3)
+        samples = [dict(seconds=i, audio_packets=[i, i], video_packets=[i, i], runtime=runtime,
+                        generator_cpu_seconds=i, generator_rss_bytes=50, generator_rx_bytes=i * 1000000,
+                        generator_tx_bytes=i * 1000) for i in (1, 2)]
+        block = dict(viewers=1, sessions=3, subscriptions=4, selected_relay_ports=3, passed=True,
+                     measured_seconds=2, samples=samples, admission_to_media_ms=[10],
+                     before=runtime, after_close=runtime)
+        report = dict(cycles=1, publishers=2, rooms=1, sample_duration_seconds=2, generator_cpus=4,
+                      relay_min_port=49000, relay_max_port=49015, passed=True, relay_only=True,
+                      results=[dict(evidence='load.json.01.json')])
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / 'load.json'
+            path.write_text(json.dumps(report))
+            part = path.with_name('load.json.01.json')
+            with self.assertRaises(FileNotFoundError):
+                list(capacity.summarize(path))
+            part.write_text(json.dumps(block))
+            result, = capacity.summarize(path)
+            self.assertEqual((result['pool_size'], result['generator_rx_mbps']), (16, 8))
+            for change in [dict(selected_relay_ports=2), dict(measured_seconds=1), dict(subscriptions=2),
+                           dict(passed=False), dict(samples=[samples[0], dict(samples[1], audio_packets=[2, 1])])]:
+                part.write_text(json.dumps(dict(block, **change)))
+                with self.assertRaises(ValueError):
+                    list(capacity.summarize(path))
+
+    def test_invalid_workload_does_not_start(self):
+        for name in ('unknown', 'webinar16'):
+            result = subprocess.run(['bash', ROOT / 'test-webrtc-capacity.sh', name],
+                                    env=dict(os.environ, DAPTIN_REAL_E2E='1', DAPTIN_RTC_LOAD_URL='http://invalid',
+                                             DAPTIN_RTC_LOAD_TOKEN='fixture'), capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Choose gate' if name == 'unknown' else 'HTTPS', result.stderr)
+
+
 class NativeTurnTests(unittest.TestCase):
     def test_stage_uses_consistent_relay_and_sfu_address_family(self):
         cases = [('192.0.2.1', '10.0.0.1', [], '0.0.0.0:5349', ['192.0.2.1/32', '10.0.0.1/32']),
@@ -205,6 +244,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
 
     def test_release_requires_bootstrap_first_call_and_recipes(self):
         for test in ('TestRTCPostgresBootstrapRestartRealE2E', 'TestRTCFirstCallAndProvisioningRealE2E',
+                     'TestRTCNativeTURNClusterFailuresAndHarnessRealE2E',
                      'TestRTCAnswerAppliedCompatibilityRealE2E',
                      'TestRTCCollaborationRealE2E',
                      'TestRTCMediaIntelligenceRealE2E',

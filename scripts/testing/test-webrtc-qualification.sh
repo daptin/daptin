@@ -45,7 +45,7 @@ export DAPTIN_RTC_LOAD=1 DAPTIN_RTC_LOAD_RELAY=1 DAPTIN_RTC_LOAD_VIEWERS=16 DAPT
 export DAPTIN_RTC_LOAD_RESULTS="$qualification_dir/soak-16.json"
 go test -json ./cmd/daptin -count=1 -timeout=20m \
   -run '^TestRTC.*RealE2E$|^TestRTPCameraSourceSnapshotTranscriptionAndHarnessRealE2E$|^TestMediaSnapshotsDecisionsAndAutomaticTranscriptionRealE2E$' \
-  -skip '^TestRTCBrowserNetworkAndNativeTURNRealE2E$|^TestRTCCapacityAndSoakRealE2E$' > "$qualification_dir/core.jsonl"
+  -skip '^TestRTCBrowserNetworkAndNativeTURNRealE2E$|^TestRTCCapacityAndSoakRealE2E$|^TestRTCExtendedCapacityRealE2E$' > "$qualification_dir/core.jsonl"
 go test -json ./cmd/daptin -count=1 -timeout=13m -run '^TestRTCBrowserNetworkAndNativeTURNRealE2E$' > "$qualification_dir/browser.jsonl"
 go test -json ./cmd/daptin -count=1 -timeout=12m -run '^TestRTCCapacityAndSoakRealE2E$' > "$qualification_dir/load.jsonl"
 python3 scripts/testing/check-webrtc-release.py "$qualification_dir" > "$qualification_dir/release.json"
