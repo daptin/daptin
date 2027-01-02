@@ -7,7 +7,6 @@ import (
 	daptinid "github.com/daptin/daptin/server/id"
 	"net/http"
 	"net/url"
-	"strconv"
 
 	"github.com/artpar/api2go/v2"
 	"github.com/doug-martin/goqu/v9"
@@ -339,19 +338,6 @@ func (dbResource *DbResource) insertResource(obj interface{}, req api2go.Request
 				}
 			}
 
-		} else if col.ColumnType == "measurement" {
-			valString, ok := columnValue.(string)
-			if ok {
-
-				if columnValue == "" || columnValue == "-" || strings.ToLower(valString) == "na" {
-					columnValue = 0
-				}
-				if BeginsWith(strings.ToLower(col.DataType), "int") {
-					floatVal, _ := strconv.ParseFloat(valString, 64)
-					intVal := int(floatVal)
-					columnValue = fmt.Sprintf("%d", intVal)
-				}
-			}
 		} else if col.ColumnType == "encrypted" {
 
 			secret, err := dbResource.ConfigStore.GetConfigValueForWithTransaction("encryption.secret", "backend", createTransaction)

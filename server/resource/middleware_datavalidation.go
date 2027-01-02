@@ -14,6 +14,8 @@ import (
 	"gopkg.in/go-playground/validator.v9"
 )
 
+type updateOriginalAttributesKey struct{}
+
 type DataValidationMiddleware struct {
 	config       *CmsConfig
 	tableInfoMap map[string]table_info.TableInfo
@@ -43,20 +45,17 @@ func (dvm *DataValidationMiddleware) InterceptBefore(dr *DbResource, req *api2go
 		fallthrough
 	case "patch":
 		isCreate := strings.EqualFold(req.PlainRequest.Method, "post")
-		validations := dvm.tableInfoMap[dr.model.GetName()].Validations
-		conformations := dvm.tableInfoMap[dr.model.GetName()].Conformations
+		table := dvm.tableInfoMap[dr.model.GetName()]
+		original, _ := req.PlainRequest.Context().Value(updateOriginalAttributesKey{}).(map[string]interface{})
+		var columnTypes map[string]ColumnType
+		if ColumnManager != nil {
+			columnTypes = ColumnManager.ColumnMap
+		}
 
 		//log.Printf("We have %d objects to validate", len(objects))
 
 		for i, obj := range objects {
-			for _, column := range dvm.tableInfoMap[dr.model.GetName()].Columns {
-				if value, ok := obj[column.ColumnName]; ok {
-					if err := validateAssetColumnValue(strings.ToLower(column.ColumnType), value); err != nil {
-						return nil, api2go.NewHTTPError(err, fmt.Sprintf("invalid asset for %s: %v", column.ColumnName, err), 400)
-					}
-				}
-			}
-			for _, columnTag := range conformations {
+			for _, columnTag := range table.Conformations {
 				colValue, ok := obj[columnTag.ColumnName]
 				if !ok {
 					continue
@@ -70,7 +69,28 @@ func (dvm *DataValidationMiddleware) InterceptBefore(dr *DbResource, req *api2go
 				objects[i][columnTag.ColumnName] = transformedValue
 			}
 
-			for _, validate := range validations {
+			for _, column := range table.Columns {
+				value, present := obj[column.ColumnName]
+				if !present {
+					continue
+				}
+				columnType := strings.ToLower(column.ColumnType)
+				definition := columnTypes[columnType]
+				switch {
+				case columnType == "decimal" || definition.BlueprintType == "number":
+					if stored, ok := original[column.ColumnName]; !isCreate && ok && api2go.AreValuesEqual(stored, value) {
+						continue
+					}
+					if err := validateNumericWrite(column, columnType, value, definition.Validations); err != nil {
+						return nil, err
+					}
+				case isRestrictedAssetColumnType(columnType):
+					if err := validateAssetColumnValue(columnType, value); err != nil {
+						return nil, api2go.NewHTTPError(err, fmt.Sprintf("invalid asset for %s: %v", column.ColumnName, err), 400)
+					}
+				}
+			}
+			for _, validate := range table.Validations {
 
 				colValue, ok := obj[validate.ColumnName]
 				if !ok {

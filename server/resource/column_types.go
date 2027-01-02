@@ -275,6 +275,7 @@ var ColumnTypes = []ColumnType{
 		Name:          "hour",
 		BlueprintType: "number",
 		ReclineType:   "string",
+		Validations:   []string{"min=0,max=23"},
 		DataTypes:     []string{"int(4)"},
 		GraphqlType:   graphql.Int,
 	},

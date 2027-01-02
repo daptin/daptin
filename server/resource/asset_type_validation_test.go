@@ -61,8 +61,11 @@ func TestAssetTypeRejectsSVGImageAcrossResourceValues(t *testing.T) {
 		if err := validateAssetColumnValue("image", []map[string]interface{}{file}); err == nil {
 			t.Errorf("accepted resource image %s", name)
 		}
-		for _, column := range []string{"file", "file.*", "file.svg|svgz"} {
-			if err := validateAssetColumnValue(column, []map[string]interface{}{file}); err != nil {
+		if err := validateAssetColumnValue("file.svg|svgz", []map[string]interface{}{file}); err != nil {
+			t.Errorf("file.svg|svgz %s: %v", name, err)
+		}
+		for _, column := range []string{"file", "file.*"} {
+			if err := ValidateAssetType(column, name, "image/svg+xml", ""); err != nil {
 				t.Errorf("%s %s: %v", column, name, err)
 			}
 		}

@@ -8,6 +8,8 @@ import (
 	"github.com/artpar/api2go/v2"
 	"github.com/daptin/daptin/server/columns"
 	"github.com/daptin/daptin/server/table_info"
+	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 )
 
 func TestDataValidationMiddlewareConformsBeforeValidation(t *testing.T) {
@@ -147,5 +149,66 @@ func TestDataValidationMiddlewareAssetTypes(t *testing.T) {
 	}}, nil)
 	if err != nil {
 		t.Fatalf("internal YJS state rejected: %v", err)
+	}
+}
+
+func TestUpdateValidatesOnlyChangedNumericFields(t *testing.T) {
+	const entity = "numeric_probe"
+	table := table_info.TableInfo{
+		TableName: entity,
+		Columns: []api2go.ColumnInfo{
+			{ColumnName: "price", ColumnType: "decimal", DataType: "double"},
+			{ColumnName: "name", ColumnType: "label", DataType: "varchar(100)"},
+		},
+	}
+	crud := &DbResource{model: api2go.NewApi2GoModel(entity, table.Columns, 0, nil), tableInfo: &table}
+	crud.ms = &MiddlewareSet{BeforeUpdate: []DatabaseRequestInterceptor{
+		NewDataValidationMiddleware(&CmsConfig{Tables: []table_info.TableInfo{table}}, nil),
+	}}
+	request := api2go.Request{PlainRequest: &http.Request{Method: http.MethodPatch}}
+	ref := uuid.New().String()
+
+	for _, test := range []struct {
+		name        string
+		changes     map[string]interface{}
+		wantPrice   interface{}
+		wantFailure bool
+	}{
+		{name: "unrelated edit", changes: map[string]interface{}{"name": "Updated"}, wantPrice: "legacy"},
+		{name: "invalid replacement", changes: map[string]interface{}{"price": "invalid"}, wantFailure: true},
+		{name: "repair", changes: map[string]interface{}{"price": 2.5}, wantPrice: 2.5},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			model := api2go.NewApi2GoModelWithData(entity, table.Columns, 0, nil, map[string]interface{}{
+				"reference_id": ref, "version": int64(1), "price": "legacy", "name": "Original",
+			})
+			model.SetAttributes(test.changes)
+			persisted := false
+			persist := func(obj interface{}, _ api2go.Request, _ *sqlx.Tx) (map[string]interface{}, error) {
+				persisted = true
+				attrs := obj.(api2go.Api2GoModel).GetAllAsAttributes()
+				if attrs["price"] != test.wantPrice {
+					t.Errorf("persisted price = %#v, want %#v", attrs["price"], test.wantPrice)
+				}
+				if name, changed := test.changes["name"]; changed && attrs["name"] != name {
+					t.Errorf("persisted name = %#v, want %#v", attrs["name"], name)
+				}
+				return attrs, nil
+			}
+			_, err := crud.updateWithTransaction(model, request, nil, crud.ms.BeforeUpdate, nil, persist)
+			if !test.wantFailure {
+				if err != nil || !persisted {
+					t.Fatalf("update did not reach persistence: %v", err)
+				}
+				return
+			}
+			var httpErr api2go.HTTPError
+			if persisted || !errors.As(err, &httpErr) || httpErr.Status() != http.StatusUnprocessableEntity {
+				t.Fatalf("invalid update: persisted=%v, error=%v; want HTTP 422 before persistence", persisted, err)
+			}
+			if got := httpErr.Errors[0].Source.Pointer; got != "/data/attributes/price" {
+				t.Fatalf("invalid price pointer = %q", got)
+			}
+		})
 	}
 }

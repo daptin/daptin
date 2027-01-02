@@ -1154,10 +1154,17 @@ func (dbResource *DbResource) updateWithTransaction(obj interface{}, req api2go.
 		Method: "PATCH",
 		URL:    req.PlainRequest.URL,
 	}
+	originalAttributes := data.GetUnmodifiedAttributes()
 	original := &originalUpdateAccess{
-		resource: dbResource, fields: getRowAccessFields(data.GetUnmodifiedAttributes(), nil), versioned: data.HasVersion(),
+		resource: dbResource, fields: getRowAccessFields(originalAttributes, nil), versioned: data.HasVersion(),
 	}
-	updateRequest = updateRequest.WithContext(context.WithValue(req.PlainRequest.Context(), originalUpdateAccessKey{}, original))
+	// An unversioned model can contain only submitted attributes.
+	if !original.versioned {
+		originalAttributes = nil
+	}
+	ctx := context.WithValue(req.PlainRequest.Context(), originalUpdateAccessKey{}, original)
+	ctx = context.WithValue(ctx, updateOriginalAttributesKey{}, originalAttributes)
+	updateRequest = updateRequest.WithContext(ctx)
 	updateAPIRequest := api2go.Request{PlainRequest: updateRequest, QueryParams: req.QueryParams, Header: req.Header, Pagination: req.Pagination}
 
 	data.SetType(dbResource.model.GetName())

@@ -60,14 +60,16 @@ var assetMediaTypes = map[string]string{
 	".zip":  "application/zip",
 }
 
+func isRestrictedAssetColumnType(columnType string) bool {
+	return columnType == "image" || columnType == "video" ||
+		(strings.HasPrefix(columnType, "file.") && columnType != "file.*")
+}
+
 // ValidateAssetType checks the metadata supplied for a restricted asset column.
 // It does not inspect file contents.
 func ValidateAssetType(columnType, name, declaredType, content string) error {
 	columnType = strings.ToLower(columnType)
-	if columnType != "image" && columnType != "video" && !strings.HasPrefix(columnType, "file.") {
-		return nil
-	}
-	if columnType == "file.*" {
+	if !isRestrictedAssetColumnType(columnType) {
 		return nil
 	}
 
@@ -126,10 +128,7 @@ func ValidateAssetType(columnType, name, declaredType, content string) error {
 }
 
 func validateAssetColumnValue(columnType string, value interface{}) error {
-	if columnType != "image" && columnType != "video" && !strings.HasPrefix(columnType, "file.") {
-		return nil
-	}
-	if columnType == "file.*" || value == nil {
+	if value == nil {
 		return nil
 	}
 	switch raw := value.(type) {

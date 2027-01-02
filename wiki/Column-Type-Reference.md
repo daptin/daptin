@@ -234,6 +234,14 @@ Columns:
 
 ## Numeric Types
 
+Resource POST and PATCH accept JSON numbers and numeric strings for
+`decimal` and numeric column types in the registry, including numeric date
+components and location coordinates. For integer SQL columns such as
+`int(11)` or `bigint`, use whole numbers within the column's range or
+base-10 integer strings. Values must also satisfy any ranges defined for
+the column type. PATCH checks numeric values that change. Invalid values
+return HTTP 422 with a JSON:API source pointer identifying the attribute.
+
 ### measurement
 
 Integer measurement value.
