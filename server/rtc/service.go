@@ -112,16 +112,50 @@ func (s *Service) Start(parent context.Context) {
 		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-		for {
-			select {
-			case <-s.ctx.Done():
-				return
-			case <-s.store.Wakeups():
-			case <-ticker.C:
-			}
-			s.refresh()
-		}
+		runRefresh(s.ctx, ticker.C, s.store.Wakeups(), s.refreshPeers, s.maintain)
 	}()
+}
+
+// Each worker coalesces ticks and committed changes while it is busy.
+// A source admission or settlement can consume its two-second budget
+// without blocking the next peer authorization pass.
+func runRefresh(ctx context.Context, ticks <-chan time.Time, wake <-chan struct{}, peers, maintain func()) {
+	var workers sync.WaitGroup
+	start := func(run func()) chan struct{} {
+		pending := make(chan struct{}, 1)
+		workers.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-pending:
+					if ctx.Err() != nil {
+						return
+					}
+					run()
+				}
+			}
+		})
+		return pending
+	}
+	refresh, reconcile := start(peers), start(maintain)
+	defer workers.Wait()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		case <-wake:
+		}
+		select {
+		case refresh <- struct{}{}:
+		default:
+		}
+		select {
+		case reconcile <- struct{}{}:
+		default:
+		}
+	}
 }
 func (s *Service) Quiesce() {
 	s.mu.Lock()
@@ -199,7 +233,7 @@ func refreshBatch[T any](ctx context.Context, items []T, run func(T)) {
 	workers.Wait()
 }
 
-func (s *Service) refresh() {
+func (s *Service) maintain() {
 	if err := s.store.RefreshNodeAdvertisement(s.ctx); err != nil && s.ctx.Err() == nil {
 		log.WithError(err).Error("RTC node advertisement refresh failed")
 	}
@@ -212,38 +246,6 @@ func (s *Service) refresh() {
 	s.startPendingSources(sourceCtx)
 	sourceCancel()
 
-	s.mu.Lock()
-	peers := make([]*peer, 0, len(s.peers))
-	for _, p := range s.peers {
-		peers = append(peers, p)
-	}
-	s.mu.Unlock()
-	refreshBatch(s.ctx, peers, func(p *peer) {
-		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
-		validatedAt := time.Now()
-		connected, bytes, relayBytes := p.usage()
-		err := p.authenticate(ctx)
-		if err == nil {
-			err = s.store.Checkpoint(ctx, p.session.Reference, p.session.User, connected, bytes, relayBytes)
-		}
-		if err == nil && p.session.Topology == "p2p" {
-			err = p.checkDirect(ctx)
-		}
-		if err == nil && p.session.Topology != "p2p" {
-			err = p.syncStreams(ctx)
-		}
-		if err == nil && p.session.Topology != "p2p" {
-			err = p.syncData(ctx)
-		}
-		cancel()
-		if err != nil {
-			p.stop("access_or_limit")
-		} else {
-			p.mu.Lock()
-			p.validUntil = validatedAt.Add(3 * time.Second)
-			p.mu.Unlock()
-		}
-	})
 	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 	defer cancel()
 	if err := s.store.SweepFiles(ctx); err != nil && s.ctx.Err() == nil {
@@ -282,6 +284,51 @@ func (s *Service) refresh() {
 			log.WithError(err).Error("RTC abandoned session settlement failed")
 		}
 	}
+}
+
+func (s *Service) refreshPeers() {
+	s.mu.Lock()
+	peers := make([]*peer, 0, len(s.peers))
+	for _, p := range s.peers {
+		peers = append(peers, p)
+	}
+	s.mu.Unlock()
+	refreshBatch(s.ctx, peers, func(p *peer) {
+		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+		validatedAt := time.Now()
+		until := validatedAt.Add(3 * time.Second)
+		err := p.refreshAccess(ctx, until)
+		if err == nil {
+			err = ctx.Err()
+		}
+		cancel()
+		if err != nil {
+			p.stop("access_or_limit")
+		} else {
+			p.mu.Lock()
+			p.validUntil = until
+			p.mu.Unlock()
+		}
+	})
+}
+
+func (p *peer) refreshAccess(ctx context.Context, until time.Time) error {
+	if err := p.authenticate(ctx); err != nil {
+		return err
+	}
+	connected, bytes, relayBytes := p.usage()
+	view, err := p.service.store.RefreshPeer(ctx, p.session, connected, bytes, relayBytes)
+	if err != nil {
+		return err
+	}
+	if p.session.Topology == "p2p" {
+		return p.checkDirect(ctx)
+	}
+	if err = p.applyStreams(ctx, view.Publications, view.Subscriptions, until); err != nil {
+		return err
+	}
+	p.applyData(view.Channels, until)
+	return nil
 }
 
 func (s *Service) origin(r *http.Request) bool {
@@ -441,7 +488,12 @@ func (p *peer) consume(bytes int) bool {
 }
 func (p *peer) takeBytes(bytes int, relay bool) bool {
 	p.mu.Lock()
-	if bytes < 0 || !p.service.store.RoomLeaseValid(p.session.Room, p.session.Generation) || p.ctx.Err() != nil || time.Now().After(p.validUntil) || int64(bytes) > p.session.MaxBytes-p.bytes-p.relayBytes {
+	if !time.Now().Before(p.validUntil) {
+		p.mu.Unlock()
+		p.stop("authorization_expired")
+		return false
+	}
+	if bytes < 0 || !p.service.store.RoomLeaseValid(p.session.Room, p.session.Generation) || p.ctx.Err() != nil || int64(bytes) > p.session.MaxBytes-p.bytes-p.relayBytes {
 		p.mu.Unlock()
 		p.stop("access_or_byte_limit")
 		return false

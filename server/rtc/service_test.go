@@ -238,3 +238,62 @@ func TestRTCRefreshBatchProgressAndCancellation(t *testing.T) {
 	cancel()
 	refreshBatch(ctx, []string{"cancelled"}, func(string) { t.Error("started work after cancellation") })
 }
+
+// Neither source/settlement work nor a slow peer pass may starve the other.
+// Feed explicit ticks to exercise the real scheduler without timer races.
+func TestRTCRefreshIndependentProgress(t *testing.T) {
+	for _, blockPeers := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ticks := make(chan time.Time)
+		wake := make(chan struct{})
+		started, progress, done := make(chan struct{}, 2), make(chan struct{}, 2), make(chan struct{})
+		slow := func() { started <- struct{}{}; <-ctx.Done() }
+		fast := func() { progress <- struct{}{} }
+		if blockPeers {
+			slow, fast = fast, slow
+		}
+		go func() { defer close(done); runRefresh(ctx, ticks, wake, fast, slow) }()
+		select {
+		case ticks <- time.Now():
+		case <-ctx.Done():
+			t.Fatal("missing tick")
+		}
+		for _, event := range []chan struct{}{started, progress} {
+			select {
+			case <-event:
+			case <-ctx.Done():
+				t.Fatal("refresh did not start")
+			}
+		}
+		select {
+		case wake <- struct{}{}:
+		case <-ctx.Done():
+			t.Fatal("wake blocked")
+		}
+		select {
+		case <-progress:
+		case <-ctx.Done():
+			t.Fatal("independent renewal blocked")
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("refresh workers did not drain")
+		}
+		if len(started) != 0 {
+			t.Fatal("overlapping or post-cancellation refresh")
+		}
+	}
+}
+
+func TestRTCExpiredAuthorizationStopsMediaAndRelay(t *testing.T) {
+	for _, relay := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		p := &peer{ctx: ctx, cancel: cancel, validUntil: time.Now().Add(-time.Millisecond), session: resource.RTCSession{MaxBytes: 1024}}
+		if p.takeBytes(1, relay) || ctx.Err() == nil || p.closeReason() != "authorization_expired" || p.bytes != 0 || p.relayBytes != 0 {
+			t.Fatal("expired access admitted bytes or obscured the close reason")
+		}
+		cancel()
+	}
+}

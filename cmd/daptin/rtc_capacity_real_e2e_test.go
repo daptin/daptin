@@ -230,7 +230,7 @@ func rtcMeasureLoad(t *testing.T, w rtcWorkload, levels []int, seconds int) {
 					for {
 						row := rtcQualificationRow(t, f, admin, "rtc_session", p.session)
 						if row["state"] == "closed" {
-							closed[p.session] = map[string]interface{}{"index": i, "reason": row["reason"], "used_seconds": row["used_seconds"], "relay_bytes": row["relay_bytes"]}
+							closed[p.session] = map[string]interface{}{"index": i, "reason": row["reason"], "used_seconds": row["used_seconds"], "used_bytes": row["used_bytes"], "relay_bytes": row["relay_bytes"], "max_bytes": row["max_bytes"]}
 							if relay {
 								n, _ := row["relay_bytes"].(float64)
 								if n <= 0 || row["user_account_id"] != users[i].Reference {
@@ -365,7 +365,11 @@ func rtcMeasureLoad(t *testing.T, w rtcWorkload, levels []int, seconds int) {
 					}
 					reports = append(reports, current)
 				}
+				// Separate a slow statistics request from a delayed generator tick.
+				// The database pool counters include waits from live authorization.
+				statsStarted := time.Now()
 				stats := accessGroupsE2ERequestJSON(t, f.Client, "GET", f.URL+"/statistics", admin, nil, 200).(map[string]interface{})
+				statsSeconds := time.Since(statsStarted).Seconds()
 				cpu, e := generator.Times()
 				if e != nil {
 					t.Fatal(e)
@@ -383,7 +387,7 @@ func rtcMeasureLoad(t *testing.T, w rtcWorkload, levels []int, seconds int) {
 					rx += pair.BytesReceived
 					tx += pair.BytesSent
 				}
-				samples = append(samples, map[string]interface{}{"generator_cpu_seconds": cpu.User + cpu.System, "generator_rss_bytes": mem.RSS, "generator_rx_bytes": rx, "generator_tx_bytes": tx, "seconds": time.Since(at).Seconds(), "video_packets": counts["video"], "audio_packets": counts["audio"], "reception_reports": reports, "runtime": stats["runtime"]})
+				samples = append(samples, map[string]interface{}{"generator_cpu_seconds": cpu.User + cpu.System, "generator_rss_bytes": mem.RSS, "generator_rx_bytes": rx, "generator_tx_bytes": tx, "seconds": time.Since(at).Seconds(), "video_packets": counts["video"], "audio_packets": counts["audio"], "reception_reports": reports, "runtime": stats["runtime"], "db": stats["db"], "statistics_seconds": statsSeconds})
 				result["samples"] = samples
 				result["measured_seconds"] = time.Since(at).Seconds()
 			}

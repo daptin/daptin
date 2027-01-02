@@ -191,6 +191,10 @@ func (s *RTCService) StreamView(ctx context.Context, reference string, active *a
 	if err != nil {
 		return nil, nil, err
 	}
+	return s.streamView(ref, session, user, tx)
+}
+
+func (s *RTCService) streamView(ref daptinid.DaptinReferenceId, session map[string]interface{}, user *auth.SessionUser, tx *sqlx.Tx) ([]RTCStream, []RTCSubscription, error) {
 	id, err := ResourceRowInt64(session["id"])
 	if err != nil {
 		return nil, nil, err

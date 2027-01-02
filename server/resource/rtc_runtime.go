@@ -154,9 +154,30 @@ func (s *RTCService) Claim(ctx context.Context, reference string, active *auth.S
 	return s.session(row, user), nil
 }
 
+// RTCPeerView carries only the bindings authorized by the committed checkpoint.
+type RTCPeerView struct {
+	Publications  []RTCStream
+	Subscriptions []RTCSubscription
+	Channels      []RTCDataBinding
+}
+
+// RefreshPeer resolves identity, room and session once per peer. No media
+// negotiation or transport work runs inside the resource transaction.
+func (s *RTCService) RefreshPeer(ctx context.Context, session RTCSession, connected time.Time, bytes, relayBytes int64) (RTCPeerView, error) {
+	var view RTCPeerView
+	if err := s.checkpoint(ctx, session.Reference, session.User, connected, bytes, relayBytes, &view); err != nil {
+		return RTCPeerView{}, err
+	}
+	return view, nil
+}
+
 // Checkpoint both refreshes access and persists measured usage. A failed refresh
 // must stop forwarding before any additional provider/transport work is allowed.
 func (s *RTCService) Checkpoint(ctx context.Context, reference string, active *auth.SessionUser, connected time.Time, bytes, relayBytes int64) error {
+	return s.checkpoint(ctx, reference, active, connected, bytes, relayBytes, nil)
+}
+
+func (s *RTCService) checkpoint(ctx context.Context, reference string, active *auth.SessionUser, connected time.Time, bytes, relayBytes int64, view *RTCPeerView) error {
 	ref, err := rtcReference(reference)
 	if err != nil {
 		return err
@@ -177,6 +198,16 @@ func (s *RTCService) Checkpoint(ctx context.Context, reference string, active *a
 	}
 	if bytes < 0 || relayBytes < 0 || bytes > max || relayBytes > max-bytes {
 		return rtcError(429, "RTC byte limit exceeded")
+	}
+	if view != nil && row["topology"] != "p2p" {
+		view.Publications, view.Subscriptions, err = s.streamView(ref, row, user, tx)
+		if err != nil {
+			return err
+		}
+		view.Channels, err = s.channels(ctx, row, user, tx)
+		if err != nil {
+			return err
+		}
 	}
 	attrs := map[string]interface{}{"used_bytes": bytes, "relay_bytes": relayBytes}
 	if !connected.IsZero() {

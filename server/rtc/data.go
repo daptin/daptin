@@ -178,12 +178,7 @@ func (d *dataChannel) close() {
 		d.p.mu.Unlock()
 	})
 }
-func (p *peer) syncData(ctx context.Context) error {
-	until := time.Now().Add(3 * time.Second)
-	bindings, err := p.service.store.Channels(ctx, p.session.Reference, p.session.User)
-	if err != nil {
-		return err
-	}
+func (p *peer) applyData(bindings []resource.RTCDataBinding, until time.Time) {
 	allowed := map[string]int64{"echo": 0}
 	for _, b := range bindings {
 		allowed[b.Reference] = b.Version
@@ -202,7 +197,6 @@ func (p *peer) syncData(ctx context.Context) error {
 	for _, d := range closeChannels {
 		d.close()
 	}
-	return nil
 }
 func (d *dataChannel) enqueue(ctx context.Context, data []byte, text, wait bool) error {
 	if len(data) > 64<<10 || !d.allowed() {

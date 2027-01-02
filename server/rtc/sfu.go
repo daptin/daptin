@@ -55,11 +55,15 @@ func (p *peer) syncStreams(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return p.applyStreams(ctx, publications, subscriptions, leaseUntil)
+}
+
+func (p *peer) applyStreams(ctx context.Context, publications []resource.RTCStream, subscriptions []resource.RTCSubscription, leaseUntil time.Time) error {
 	if p.broadcast != nil && p.broadcast.protocol == "whep" && (len(subscriptions) != 1 || subscriptions[0].Stream.Reference != p.broadcast.source) {
 		p.stop("broadcast_source_unavailable")
 		return nil
 	}
-	if err = ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	p.negotiation.Lock()

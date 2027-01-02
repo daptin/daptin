@@ -83,6 +83,15 @@ func TestRTCDataBindingsFilesAndMeteringCompose(t *testing.T) {
 	if _, err = f.service.Channel(context.Background(), session.Reference, channel, f.user); err != nil {
 		t.Fatal(err)
 	}
+	view, err := f.service.RefreshPeer(context.Background(), session, time.Time{}, 0, 0)
+	if err != nil || len(view.Channels) != 1 || view.Channels[0].Reference != channel {
+		t.Fatalf("checkpoint lost authorized channel: %+v %v", view, err)
+	}
+	denied := session
+	denied.User = f.admin
+	if view, err = f.service.RefreshPeer(context.Background(), denied, time.Time{}, 1, 0); err == nil || len(view.Channels) != 0 {
+		t.Fatal("checkpoint disclosed another account's bindings")
+	}
 	data := []byte("bounded evidence artifact")
 	sum := sha256.Sum256(data)
 	attrs := map[string]interface{}{"channel_id": channel, "request_id": "file-1", "name": "evidence.txt", "mime_type": "text/plain", "sha256": hex.EncodeToString(sum[:]), "size": int64(len(data))}
@@ -176,6 +185,9 @@ func TestRTCDataBindingsFilesAndMeteringCompose(t *testing.T) {
 	}
 	if _, err = f.service.Channel(context.Background(), session.Reference, channel, f.user); err == nil {
 		t.Fatal("unbound channel stayed executable")
+	}
+	if view, err = f.service.RefreshPeer(context.Background(), session, time.Time{}, 0, 0); err != nil || len(view.Channels) != 0 {
+		t.Fatalf("checkpoint retained unbound channel: %+v %v", view, err)
 	}
 	// Durable sweep settles files which never started a transport.
 	attrs["request_id"] = uuid.NewString()

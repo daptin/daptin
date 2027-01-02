@@ -553,6 +553,16 @@ and first saturated resource with each result. Keep raw evidence private.
 A failed check stops qualification. Preserve the log and diagnose the first
 failure before advancing to a larger workload.
 
+For a stalled call, inspect the first stalled track, the publisher (index
+zero for a webinar) and each session's `closed` entry in the load report.
+An `authorization_expired` close means media or relay traffic reached the
+three-second access deadline. A later TURN permission error can follow the
+session closure. Compare `used_bytes` plus `relay_bytes` with `max_bytes`,
+then check sample spacing, `statistics_seconds` and changes in the cumulative
+`db.WaitCount` and `db.WaitDuration` counters. These cover the whole server.
+SQLite serializes database work on one connection. Keep the same deadlines
+when reproducing a stall on an isolated host.
+
 The cluster profile always creates three local Daptin processes sharing a
 private PostgreSQL socket. It runs direct failover, native TURN failover and
 node-local drain/rebind. The TURN case adds 100 ms to the replacement HTTP

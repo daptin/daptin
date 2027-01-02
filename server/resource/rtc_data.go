@@ -390,6 +390,10 @@ func (s *RTCService) Channels(ctx context.Context, sessionRef string, active *au
 	if err != nil {
 		return nil, err
 	}
+	return s.channels(ctx, session, user, tx)
+}
+
+func (s *RTCService) channels(ctx context.Context, session map[string]interface{}, user *auth.SessionUser, tx *sqlx.Tx) ([]RTCDataBinding, error) {
 	id, err := ResourceRowInt64(session["id"])
 	if err != nil {
 		return nil, err
