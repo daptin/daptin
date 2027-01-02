@@ -1,11 +1,35 @@
 """Summarize native TURN measurements. Raw reports stay in the private run directory."""
+import argparse
+import ipaddress
 import json
 import math
 import pathlib
-import sys
 
 
-def summarize(path):
+def verify_public_relays(endpoints, sessions, public_ip, low, high):
+    address = ipaddress.ip_address(public_ip)
+    if not address.is_global or address.is_multicast:
+        raise ValueError("expected a public TURN address")
+    ports = set()
+    peers = set()
+    for endpoint in endpoints:
+        stats = endpoint["stats"]
+        pairs = [item for item in stats.values() if item["type"] == "candidate-pair"
+                 and item["nominated"] and item["state"] == "succeeded"]
+        if endpoint["connection_state"] != "connected" or len(pairs) != 1:
+            raise ValueError("expected one connected, nominated ICE pair per peer")
+        candidate = stats[pairs[0]["localCandidateId"]]
+        if (candidate["type"] != "local-candidate" or candidate["candidateType"] != "relay"
+                or candidate["protocol"] != "udp" or ipaddress.ip_address(candidate["ip"]) != address
+                or not low <= candidate["port"] <= high):
+            raise ValueError("selected candidate is outside the public UDP relay pool")
+        peers.add(endpoint["session"])
+        ports.add(candidate["port"])
+    if len(endpoints) != sessions or len(peers) != sessions or len(ports) != sessions:
+        raise ValueError("missing or duplicate public TURN sessions or ports")
+
+
+def summarize(path, public_ip=None):
     report = json.loads(path.read_text())
     if not report.get("passed") or not report["relay_only"] or len(report["results"]) != report["cycles"]:
         raise ValueError("incomplete native TURN measurement")
@@ -20,6 +44,9 @@ def summarize(path):
                 or result["subscriptions"] != 2 * tracks or result["sessions"] != sessions
                 or result["selected_relay_ports"] != sessions):
             raise ValueError("incomplete session, subscription or relay evidence")
+        if public_ip is not None:
+            verify_public_relays(result["endpoints"], sessions, public_ip,
+                                 report["relay_min_port"], report["relay_max_port"])
         samples = result["samples"]
         previous = dict(audio_packets=[0] * tracks, video_packets=[0] * tracks)
         for sample in samples:
@@ -47,4 +74,8 @@ def summarize(path):
 
 
 if __name__ == "__main__":
-    print(json.dumps(list(summarize(pathlib.Path(sys.argv[1]))), indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=pathlib.Path)
+    parser.add_argument("--public-ip", help="verify each nominated UDP relay against this public stage IP")
+    args = parser.parse_args()
+    print(json.dumps(list(summarize(args.report, args.public_ip)), indent=2))

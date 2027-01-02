@@ -50,6 +50,26 @@ class CapacityTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     list(capacity.summarize(path))
 
+    def test_public_relay_evidence(self):
+        address = '8.8.8.8'
+        pair = dict(type='candidate-pair', state='succeeded', nominated=True, localCandidateId='local')
+        local = dict(type='local-candidate', candidateType='relay', protocol='udp', ip=address, port=49160)
+        peer = dict(session='a', connection_state='connected', stats=dict(pair=pair, local=local))
+
+        def verify(other):
+            capacity.verify_public_relays([peer, other], 2, address, 49160, 49287)
+
+        second = dict(peer, session='b', stats=dict(pair=pair, local=dict(local, port=49287)))
+        verify(second)
+        for change in [dict(port=49160), dict(port=49288), dict(ip='127.0.0.1'),
+                       dict(candidateType='host'), dict(protocol='tcp')]:
+            with self.assertRaises(ValueError):
+                verify(dict(second, stats=dict(pair=pair, local=dict(second['stats']['local'], **change))))
+        for change in [dict(session='a'), dict(connection_state='failed'),
+                       dict(stats=dict(pair=dict(pair, nominated=False), local=local))]:
+            with self.assertRaises(ValueError):
+                verify(dict(second, **change))
+
     def test_invalid_workload_does_not_start(self):
         for name in ('unknown', 'webinar16'):
             result = subprocess.run(['bash', ROOT / 'test-webrtc-capacity.sh', name],
@@ -61,7 +81,8 @@ class CapacityTests(unittest.TestCase):
 
 class NativeTurnTests(unittest.TestCase):
     def test_stage_uses_consistent_relay_and_sfu_address_family(self):
-        cases = [('192.0.2.1', '10.0.0.1', [], '0.0.0.0:5349', ['192.0.2.1/32', '10.0.0.1/32']),
+        cases = [('192.0.2.1', '10.0.0.1', ['--turn-max-port', '49287'], '0.0.0.0:5349', ['192.0.2.1/32', '10.0.0.1/32']),
+                 ('192.0.2.1', '10.0.0.1', [], '0.0.0.0:5349', ['192.0.2.1/32', '10.0.0.1/32']),
                  ('2001:db8::1', '2001:db8::1', ['--turn-tls-port', '443'], '[2001:db8::1]:443', ['2001:db8::1/128'])]
         for public, private, args, listener, peers in cases:
             with self.subTest(public=public), tempfile.TemporaryDirectory() as root:
@@ -78,11 +99,22 @@ class NativeTurnTests(unittest.TestCase):
                 requests = [call.args[0] for call in urlopen.call_args_list]
                 config, = [json.loads(req.data) for req in requests
                            if getattr(req, 'full_url', '').endswith('/_config/backend/rtc.config')]
+                self.assertEqual(config['turn']['min_port'], 49160)
+                self.assertEqual(config['turn']['max_port'], 49287 if '--turn-max-port' in args else 49215)
                 self.assertEqual(config['turn']['tls_listen'], listener)
                 self.assertEqual(config['turn']['peers'], peers)
                 self.assertEqual(config['turn']['credential_id'], 'credential-ref')
                 self.assertEqual(config['advertised_ips'], [cidr.split('/')[0] for cidr in peers])
                 self.assertEqual(config['udp_address'], listener.rsplit(':', 1)[0] + ':7882')
+
+    def test_invalid_stage_range_never_contacts_server(self):
+        for port in ('49159', '53256'):
+            argv = ['stage', 'configure', '--state', 'unused', '--turn-max-port', port,
+                    '--hostname', 'rtc.example', '--public-ip', '192.0.2.1', '--private-ip', '10.0.0.1']
+            with patch('sys.argv', argv), patch('sys.stderr'), patch('urllib.request.urlopen') as urlopen:
+                with self.assertRaises(SystemExit):
+                    runpy.run_path(str(ROOT / 'webrtc-stage.py'))
+                urlopen.assert_not_called()
 
     def test_impairment_checks_match_configured_turn_port(self):
         # Simulate tc output in the shell. Never touch a real interface.

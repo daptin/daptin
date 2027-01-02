@@ -539,8 +539,22 @@ limits and creates accounts, grants, rooms and usage. Destroy the stage after
 collecting evidence. Run profiles separately. Increase load only after checking
 the previous run's CPU, memory, generator and relay headroom. One session per
 publisher or viewer needs at least one available relay port. The example
-49160–49215 pool cannot serve 65 simultaneous allocations. Configure a larger
-range in `rtc.config.turn` and open that same UDP range before webinar64.
+49160–49215 pool cannot serve 65 simultaneous allocations. For a 128-port
+pool, pass `--turn-max-port 49287` to `scripts/testing/webrtc-stage.py configure`
+with the usual stage arguments. This sets `rtc.config.turn` through the
+administrator API. Allow UDP 49160–49287 on the disposable stage. Run
+`scripts/testing/test-webrtc-capacity.sh webinar32` from a separate network,
+verify the public relay address and 33 distinct ports, then run
+`scripts/testing/test-webrtc-capacity.sh webinar64` and check for 65.
+Each profile measures 30 minutes after ramp-up and retains its 45-minute
+test timeout. Use a fresh administrator token if needed between runs.
+After each run, set `PUBLIC_IP` to the advertised TURN address and `RUN`
+to the printed evidence directory. Verify the nominated UDP relay for
+every participant, including the publisher.
+
+```bash
+python3 scripts/testing/webrtc-capacity.py "$RUN/load.json" --public-ip "$PUBLIC_IP"
+```
 
 Inspect `events.jsonl`, `load.json` and `summary.json`. Endurance writes
 per-block samples beside the manifest. Regenerate the summary with
@@ -935,3 +949,25 @@ bytes reconciled. Neither hardware run retained screenshots or recordings.
 Native Safari 18.4 also passed the separate synthetic TURN/TLS playback
 and reconnect check with all three sessions settled. Android was unavailable
 for this rerun. The earlier Samsung result applies to the previous build.
+
+### Public native TURN capacity on c2cb9638
+
+One Mac running the Pion load generator connected over public HTTPS/WSS
+to a disposable e2-standard-4 in us-central1-a running Debian 12, SQLite
+and Daptin's native UDP TURN. The two workloads ran consecutively. Both
+used one publisher, a 10,420-byte VP8 keyframe at 10 fps, Opus silence
+and the 128-port pool described in [Phase 9E](#phase-9e-capacity-and-failure-drills).
+
+| Viewers | Measured seconds | Checks | Subscriptions | Relay ports | Admission p95 | Mean server cores | Peak server RSS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 1,800.55 | 1,372 | 64 | 33 | 6.10 s | 1.04 | 434 MiB |
+| 64 | 1,800.78 | 1,279 | 128 | 65 | 6.61 s | 1.82 | 605 MiB |
+
+Every peer remained connected at the final sample and nominated a distinct
+UDP relay on the stage's public address. All 98 sessions completed billing
+and reconciled 23,347,041,445 relay bytes. The largest intervals between
+samples were 3.28 and 3.35 seconds, including remote statistics collection.
+Every check required advancing audio and video and receiver reports no more
+than three seconds old. These results cover synthetic UDP fan-out on this
+network. Browser decoding, TCP/TLS capacity and multi-hour endurance need
+separate measurements.

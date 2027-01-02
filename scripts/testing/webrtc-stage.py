@@ -17,7 +17,11 @@ parser.add_argument('--hostname')
 parser.add_argument('--public-ip')
 parser.add_argument('--private-ip')
 parser.add_argument('--turn-tls-port', type=int, choices=(443, 5349), default=5349)
+parser.add_argument('--turn-max-port', type=int, default=49215,
+                    help='last UDP relay port in the stage range starting at 49160')
 args = parser.parse_args()
+if not 49160 <= args.turn_max_port <= 49160 + 4095:
+    parser.error('TURN relay range must contain 1 to 4096 ports starting at 49160')
 state = {}
 if os.path.exists(args.state):
     with open(args.state) as source:
@@ -83,7 +87,7 @@ elif args.operation == 'configure':
     configure('rtc.enabled', 'true')
     configure('rtc.config', {'udp_address': f'{listen}:7882', 'advertised_ips': addresses, 'session_seconds': 1800, 'setup_seconds': 30,
         'max_sessions': 64, 'max_bytes': 2*1024**3, 'egress_bps': 100000000, 'origins': ['https://' + args.hostname + ':6338'],
-        'turn': {'public_ip': args.public_ip, 'hostname': args.hostname, 'listen': f'{listen}:3478', 'tls_listen': f'{listen}:{args.turn_tls_port}', 'min_port': 49160, 'max_port': 49215, 'credential_id': state['turn_credential'],
+        'turn': {'public_ip': args.public_ip, 'hostname': args.hostname, 'listen': f'{listen}:3478', 'tls_listen': f'{listen}:{args.turn_tls_port}', 'min_port': 49160, 'max_port': args.turn_max_port, 'credential_id': state['turn_credential'],
             'peers': [f'{ip}/{public.max_prefixlen}' for ip in addresses]}})
     state['hostname'] = args.hostname
     restart()
