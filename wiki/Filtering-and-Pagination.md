@@ -147,6 +147,11 @@ is not trimmed.
 | `after` | Greater than (alias) |
 | `before` | Less than (alias) |
 
+For `datetime` columns, these operators accept timestamp strings in the same
+formats as resource writes, including RFC 3339 strings with offsets and
+fractional seconds. Bounds are converted to UTC. Both comparisons exclude
+records exactly at the bound. Invalid bounds return HTTP 400.
+
 ### Boolean Operators
 
 | Operator | Description |

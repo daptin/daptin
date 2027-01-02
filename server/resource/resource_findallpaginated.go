@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/daptin/daptin/server/auth"
+	fieldtypes "github.com/daptin/daptin/server/columntypes"
 	"github.com/doug-martin/goqu/v9"
 	"github.com/doug-martin/goqu/v9/exp"
 
@@ -1610,6 +1611,18 @@ func (dbResource *DbResource) processQueryFilter(filterQuery Query, prefix strin
 	query := goqu.I(prefix + columnName)
 
 	actualvalue = filterQuery.Value
+
+	if !colInfo.IsForeignKey && colInfo.ColumnType == "datetime" && (opValue == "gt" || opValue == "lt") {
+		value, ok := filterQuery.Value.(string)
+		if !ok {
+			return nil, api2go.NewHTTPError(nil, "invalid datetime filter value for "+columnName, http.StatusBadRequest)
+		}
+		bound, err := fieldtypes.ParseLocalDateTime(value)
+		if err != nil {
+			return nil, api2go.NewHTTPError(nil, "invalid datetime filter value for "+columnName, http.StatusBadRequest)
+		}
+		actualvalue = bound.UTC()
+	}
 
 	if columnName == "reference_id" {
 		if opValue == "in" || opValue == "notIn" {
